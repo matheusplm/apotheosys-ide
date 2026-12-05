@@ -1,6 +1,7 @@
 'use strict';
 const path = require('path');
 const proc = require('./lib/proc');
+const modelPolicy = require('./lib/model-policy');
 const { findClaude } = require('./engines/claude');
 const { findAgy } = require('./engines/gemini');
 const { findOnPath, onPath } = require('./engines/locate');
@@ -18,17 +19,17 @@ const CLAUDE_MODELS = [
   { id: 'haiku', name: 'Haiku 5.5', description: 'O mais rápido, para respostas rápidas' },
 ];
 
-const EFFORT_SUFFIX = /-(low|medium|high|xhigh)$/;
-const EFFORT_ORDER = ['low', 'medium', 'high', 'xhigh', 'max'];
+const EFFORT_SUFFIX = /-(minimal|low|medium|high|xhigh|max|ultra)$/;
+const EFFORT_ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 
 function groupAgyModels(rows) {
   const fams = new Map();
   rows.forEach(({ id, name }) => {
     const m = id.match(EFFORT_SUFFIX);
     const fam = m ? id.slice(0, -m[0].length) : id;
-    const famName = name.replace(/\s*\((Low|Medium|High|XHigh)\)\s*$/i, '').trim();
+    const famName = name.replace(/\s*\((Minimal|Low|Medium|High|XHigh|Max|Ultra)\)\s*$/i, '').trim();
     if (!fams.has(fam)) fams.set(fam, { fam, name: famName, efforts: [] });
-    if (m) fams.get(fam).efforts.push(m[1]);
+    if (m && !fams.get(fam).efforts.includes(m[1])) fams.get(fam).efforts.push(m[1]);
   });
   return [...fams.values()].map((f) => {
     const own = /^gemini/i.test(f.fam);
@@ -113,7 +114,7 @@ const PROVIDERS = {
     name: 'GPT',
     via: 'Codex (conta do ChatGPT)',
     installUrl: 'https://developers.openai.com/codex/cli',
-    installCommand: 'npm install -g @openai/codex @agentclientprotocol/codex-acp',
+    installCommand: 'npm install -g @openai/codex',
     exe: (cfg) => findOnPath('codex', cfg.get('codexPath')),
     acpExe: (cfg) => findOnPath('codex-acp', cfg.get('codexAcpPath')),
     loginArgs: ['login'],
@@ -125,8 +126,9 @@ const PROVIDERS = {
       if (/not logged in/i.test(text) || !/logged in/i.test(text)) return { status: 'disconnected', detail: 'Não conectado' };
       const how = (text.match(/logged in (?:using|with) ([^\r\n]+)/i) || [])[1] || 'ChatGPT';
       const cached = ctx && ctx.cachedModels && ctx.cachedModels.length ? ctx.cachedModels : null;
-      const models = cached || [{ value: 'gpt:default', name: 'GPT (padrão do Codex)', description: 'O modelo configurado no seu Codex', group: 'GPT' }];
-      if (ctx && ctx.native) return { status: 'connected', detail: `${how.trim()} · Codex CLI`, loggedIn: true, native: true, models };
+      const live = await fetchGptModels(exe, ctx && ctx.env);
+      const models = live.length ? live : cached || [{ value: 'gpt:default', name: 'GPT (padrão do Codex)', description: 'O modelo configurado no seu Codex', group: 'GPT' }];
+      if (!ctx || ctx.native !== false) return { status: 'connected', detail: `${how.trim()} · Codex CLI`, loggedIn: true, native: true, models };
       const acpExe = ctx && ctx.acpExe;
       const acpOk = !!acpExe && (path.isAbsolute(acpExe) ? proc.isFile(acpExe) : !!onPath(acpExe));
       if (!acpOk) return { status: 'missing', detail: 'Logado, mas falta o adaptador codex-acp', loggedIn: true };
@@ -135,7 +137,7 @@ const PROVIDERS = {
   },
 };
 
-const MODEL_EFFORT = /[-/](minimal|low|medium|high|xhigh)$/i;
+const MODEL_EFFORT = /[-/](minimal|low|medium|high|xhigh|max|ultra)$/i;
 
 function groupGptModels(list) {
   const fams = new Map();
@@ -144,23 +146,29 @@ function groupGptModels(list) {
     if (!id) return;
     const e = id.match(MODEL_EFFORT);
     const fam = e ? id.slice(0, -e[0].length) : id;
-    const name = String(m.name || id).replace(/\s*[(/]\s*(minimal|low|medium|high|xhigh)\s*\)?\s*$/i, '').trim();
+    const name = String(m.displayName || m.name || id).replace(/\s*[(/]\s*(minimal|low|medium|high|xhigh|max|ultra)\s*\)?\s*$/i, '').trim();
     if (!fams.has(fam)) fams.set(fam, { fam, name, efforts: [], ids: {} });
     const f = fams.get(fam);
     const lv = e ? e[1].toLowerCase() : 'default';
-    if (e) f.efforts.push(lv);
+    if (e && !f.efforts.includes(lv)) f.efforts.push(lv);
+    for (const effort of m.supportedReasoningEfforts || []) {
+      const level = effort.reasoningEffort;
+      if (level && !f.efforts.includes(level)) f.efforts.push(level);
+    }
+    if (m.defaultReasoningEffort) f.defaultEffort = m.defaultReasoningEffort;
+    if (m.description) f.description = m.description;
     f.ids[lv] = id;
   });
-  const ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh'];
+  const ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
   return [...fams.values()].map((f) => {
     const efforts = f.efforts.sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b));
     return {
       value: 'gpt:' + f.fam,
       name: f.name,
-      description: 'via Codex',
+      description: f.description || 'via Codex',
       group: 'GPT',
       efforts,
-      defaultEffort: efforts.includes('medium') ? 'medium' : efforts[0] || null,
+      defaultEffort: f.defaultEffort || (efforts.includes('medium') ? 'medium' : efforts[0] || null),
       ids: f.ids,
     };
   });
@@ -181,7 +189,9 @@ function unifiedChoice(connectedIds) {
 }
 
 async function fetchClaudeUsage(exe, env) {
-  const r = await run(exe, ['-p', '/usage', '--output-format', 'json', '--no-session-persistence'], 40000, undefined, env);
+  const limits = modelPolicy.fromEnv(env || {});
+  const selection = modelPolicy.restricted(limits.policy, 'claude') ? modelPolicy.resolve('claude', 'haiku', 'low', limits.catalog, limits.policy) : null;
+  const r = await run(exe, ['-p', '/usage', '--output-format', 'json', '--no-session-persistence', ...(selection ? ['--model', selection.model, ...(selection.effort ? ['--effort', selection.effort] : []), '--tools', ''] : [])], 40000, undefined, selection ? { ...env, CLAUDE_CODE_EFFORT_LEVEL: selection.effort || '' } : env);
   let text = '';
   try {
     text = JSON.parse(r.out.slice(r.out.indexOf('{'))).result || '';
@@ -244,7 +254,7 @@ async function fetchGeminiUsage(exe, env) {
 // permissão na pasta global do npm (Linux/WSL sem sudo), tenta de novo em ~/.local. Antigravity:
 // só pelo site. Cada passo traz o comando para a pessoa rodar na mão se tudo falhar.
 const NO_PERMISSION = /EACCES|EPERM|permission denied|access is denied|acesso negado|operation not permitted/i;
-const GPT_PACKAGES = ['@openai/codex', '@agentclientprotocol/codex-acp'];
+const GPT_PACKAGES = ['@openai/codex'];
 
 function installSteps(id, platform, home) {
   const win = platform === 'win32';
@@ -355,4 +365,18 @@ async function fetchGptUsage(exe, env) {
   return parseGptRateLimits(m.result);
 }
 
-module.exports = { PROVIDERS, run, groupAgyModels, groupGptModels, fetchClaudeUsage, fetchGeminiUsage, fetchGptUsage, parseGptRateLimits, codexAppServer, installSteps, NO_PERMISSION, UNIFIED_CHOICE, unifiedChoice };
+async function fetchGptModels(exe, env) {
+  const rows = [];
+  let cursor = null;
+  for (let page = 0; page < 10; page++) {
+    const got = await codexAppServer(exe, [{ id: 2, method: 'model/list', params: { includeHidden: false, ...(cursor ? { cursor } : {}) } }], env, 15000);
+    const result = got[2] && got[2].result;
+    if (!result || !Array.isArray(result.data)) break;
+    rows.push(...result.data.filter((m) => !m.hidden));
+    if (!result.nextCursor || result.nextCursor === cursor) break;
+    cursor = result.nextCursor;
+  }
+  return groupGptModels(rows);
+}
+
+module.exports = { PROVIDERS, run, groupAgyModels, groupGptModels, fetchGptModels, fetchClaudeUsage, fetchGeminiUsage, fetchGptUsage, parseGptRateLimits, codexAppServer, installSteps, NO_PERMISSION, UNIFIED_CHOICE, unifiedChoice };

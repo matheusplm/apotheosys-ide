@@ -67,6 +67,71 @@ const { WorktreeManager } = require('../worktrees');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const tmp = (p) => fs.mkdtempSync(path.join(os.tmpdir(), p));
 
+test('limites de modelos aguardam o turno ativo sem interromper outros trabalhos', async () => {
+  const messages=[];
+  const p=Object.assign(Object.create(ApotheosysProvider.prototype),{engine:{},postSession(){},postMentions(){},engineBusy:()=>true,post:m=>messages.push(m),restartKeepingChat(){throw Error('não deve reiniciar no meio do turno');}});
+  await p.onModelPolicyChanged();
+  assert.equal(p.pendingAccessRestart,true);
+  assert.match(messages[0].text,/após o turno ativo/);
+});
+
+test('sessão retomada recebe atualização e remoção dos limites de modelos uma única vez', () => {
+  let policy={gpt:{enabled:true,models:{'gpt:luna':{enabled:true,efforts:['low']}}}};
+  const p=Object.assign(Object.create(ApotheosysProvider.prototype),{session:{},modelPolicy:()=>policy,modelCatalog:()=>[{value:'gpt:luna',efforts:['low']}]});
+  assert.match(p.modelPolicyNote(),/Limites de modelos/);
+  assert.equal(p.modelPolicyNote(),null);
+  policy={};
+  assert.match(p.modelPolicyNote(),/limites adicionais.*removidos/);
+  assert.equal(p.modelPolicyNote(),null);
+});
+
+test('sessão retomada recebe revogação quando a opção de credenciais é desligada', () => {
+  const p = Object.assign(Object.create(ApotheosysProvider.prototype), { session: { chatCredentialsEnabled: true } });
+  assert.match(p.credentialPolicyNote(), /permissão anterior.*revogada/);
+  assert.equal(p.session.chatCredentialsEnabled, false);
+  assert.equal(p.credentialPolicyNote(), null);
+});
+
+test('fila do projeto executa cada canal na própria sessão, inclusive depois de reabrir', async () => {
+  const calls = [];
+  const make = (id, history) => Object.assign(Object.create(ApotheosysProvider.prototype), {
+    channelId: id, tabs: new Set(), transcript: history,
+    prompt: async function (text) { calls.push({ id: this.channelId, history: this.transcript, text }); this.turnText = this.transcript[0]; },
+    applyEnginePending: async () => {},
+  });
+  const principal = make('chat-1', ['teste 1 + 1']);
+  const task = make('chat-2', ['implementar pipeline Dagu']);
+  principal.tabs.add(task);
+  assert.equal((await principal.executeProjectTurn({ channelId: 'chat-2', text: 'Continua...' }, {}, '')).text, 'implementar pipeline Dagu');
+  await principal.executeProjectTurn({ channelId: 'chat-1', text: 'quanto foi?' }, {}, '');
+  assert.deepEqual(calls.map(c => c.history), [['implementar pipeline Dagu'], ['teste 1 + 1']]);
+  assert.equal(principal._projectExecutor, null);
+  await assert.rejects(principal.executeProjectTurn({ channelId: 'desconhecido', text: 'continue' }, {}, ''), /contexto deste chat/);
+  await assert.rejects(principal.executeProjectTurn({ channelId: 'chat-1', isRemote: true }, {}, ''), /histórico isolado/);
+  assert.equal(calls.length, 2);
+});
+
+test('restauração antiga abandona thread compartilhada e recupera Livro sem apagar o original', async () => {
+  const { Ledger } = require('../lib/ledger');
+  const dir = tmp('apo-restore-isolated-');
+  try {
+    const old = { id: 'sess-dagu', engines: { unified: 'sessao-do-teste' }, transcript: [{ role: 'user', text: '1 + 1' }],
+      events: [{ type: 'user', text: 'Implemente o pipeline Dagu.' }, { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { text: 'Inspeção feita.' } } }, { type: 'turnEnd' }] };
+    new Ledger(path.join(dir, 'livro'), old.id).append({ user: '1 + 1', answer: '2' });
+    const p = Object.assign(Object.create(ApotheosysProvider.prototype), {
+      storageDir: dir, store: { load: () => old }, busy: false, parent: null,
+      subWarned: new Set(), pendingKills: new Map(),
+      clearSaveTimer() {}, saveSession() {}, stop() {}, writeLedgerPointer() {}, setTitle() {}, post() {}, postSession() {}, postRecent() {}, postContextStats() {},
+      postWorktrees: async () => {}, orchestratorChoices: () => [],
+    });
+    assert.equal(p.restoreSession(old.id), true);
+    assert.deepEqual(p.pendingResume.engines, {});
+    assert.equal(p.transcript[0].text, 'Implemente o pipeline Dagu.');
+    assert.equal(new Ledger(path.join(dir, 'livro'), old.id).entries()[0].user, '1 + 1');
+    assert.equal(new Ledger(path.join(dir, 'livro'), old.ledgerId).entries()[0].user, 'Implemente o pipeline Dagu.');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 // ---------- provider montado à mão, só com o que o fluxo de prompt usa ----------
 function makeEngine(kind, behavior) {
   const e = {
@@ -163,6 +228,73 @@ function makeProvider(engines) {
   p.cleanup = () => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   return p;
 }
+
+test('chats independentes executam demandas simultâneas sem passar pela fila global', async () => {
+  let active = 0, maximum = 0, release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const run = async () => { active++; maximum = Math.max(maximum, active); await gate; active--; return { stopReason: 'end_turn' }; };
+  const a = makeProvider({ 'claude:sonnet': makeEngine('claude', run) });
+  const b = makeProvider({ 'claude:sonnet': makeEngine('claude', run) });
+  try {
+    const first = a.prompt('Implemente a demanda em one-api e one-portal.');
+    const second = b.prompt('Implemente a outra demanda no c-care.');
+    await sleep(30);
+    assert.equal(maximum, 2);
+    assert.equal(a.busy, true);
+    assert.equal(b.busy, true);
+    release();
+    await Promise.all([first, second]);
+    assert.match(a.transcript[0].text, /one-api/);
+    assert.match(b.transcript[0].text, /c-care/);
+    assert.notEqual(a.session.id, b.session.id);
+    assert.equal(require('../package.json').contributes.configuration.properties['apotheosys.orchestrator.singlePerProject'].default, false);
+  } finally { release(); a.cleanup(); b.cleanup(); }
+});
+
+test('pausar preserva pedido, progresso e fila; continuar após reabrir retoma só esse chat', async () => {
+  let finish;
+  const engine = makeEngine('claude', () => new Promise(resolve => { finish = resolve; }));
+  const p = makeProvider({ 'claude:sonnet': engine });
+  const other = makeProvider({ 'claude:sonnet': makeEngine('claude', async () => ({ stopReason: 'end_turn' })) });
+  p.saveSession = () => { if (p.session) p.store.save({ ...p.session, transcript: p.transcript }); };
+  try {
+    const run = p.prompt('Corrija a integração dos laboratórios.');
+    await sleep(20);
+    p.turnText = 'Arquivo de configuração já conferido.';
+    p.queue = [{ text: 'depois revise o diff', attachments: [] }];
+    p.pauseExecution();
+    assert.equal(engine.cancelled, true);
+    assert.equal(other.engine.cancelled, false);
+    assert.equal(p.session.paused.text, 'Corrija a integração dos laboratórios.');
+    assert.equal(p.session.paused.queue.length, 1);
+    finish({ stopReason: 'cancelled' });
+    await run;
+    const saved = p.store.load(p.session.id);
+    assert.equal(saved.paused.text, 'Corrija a integração dos laboratórios.');
+    assert.ok(saved.transcript.some(e => e.text.includes('configuração já conferido')));
+    assert.equal(p.queue.length, 0);
+    other.session = saved;
+    other.transcript = saved.transcript;
+    other.drainNext = () => {};
+    await other.resumePausedExecution();
+    assert.equal(other.session.paused, null);
+    assert.equal(other.engine.calls.length, 1);
+    assert.match(other.engine.calls[0][0].text, /Pedido original:\nCorrija a integração dos laboratórios/);
+    assert.equal(other.queue[0].text, 'depois revise o diff');
+  } finally { if (finish) finish({ stopReason: 'cancelled' }); p.cleanup(); other.cleanup(); }
+});
+
+test('continuar pausa repassa a escolha de anexar editor ao prompt', async () => {
+  const p=makeProvider({});
+  try {
+    p.saveSession=()=>{};const calls=[];p.prompt=async(...args)=>calls.push(args);
+    for(const attach of [true,false]) {
+      p.session={paused:{text:'Continue',attach,label:'arquivo',queue:[]}};
+      await p.resumePausedExecution();assert.equal(calls.at(-1)[1],attach);
+      assert.equal(calls.at(-1)[2],'arquivo');
+    }
+  } finally {p.cleanup();}
+});
 
 test('failover: prompt novo durante a troca de engine vai para a fila, sem rodar em paralelo', async () => {
   let active = 0;
@@ -657,6 +789,28 @@ test('IA sem cota: uma notificação por bloqueio, dizendo quando volta e com qu
   } finally {
     vscodeMock.window.showInformationMessage = orig;
   }
+});
+
+test('uso das pontes conserva modelos e lê cada recibo somente uma vez', () => {
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'apo-bridge-models-'));
+  try {
+    const p = Object.create(ApotheosysProvider.prototype);
+    p._bridgeUsageFile = path.join(dir, 'usage.jsonl');
+    const records = [
+      { engine: 'gpt', model: 'gpt-6.2-astra', input: 100, cacheRead: 200, output: 10, costUsd: null },
+      { engine: 'gpt', model: 'gpt-6-luna', input: 20, output: 5, costUsd: null },
+    ];
+    fs.writeFileSync(p._bridgeUsageFile, JSON.stringify(records[0]) + '\n' + JSON.stringify(records[1]).slice(0, 10));
+    const first = p.takeBridgeUsage();
+    assert.equal(first.gpt.byModel['gpt-6.2-astra'].tokens, 310);
+    assert.equal(first.gpt.costIncomplete, true);
+    assert.equal(p.takeBridgeUsage(), null);
+    fs.appendFileSync(p._bridgeUsageFile, JSON.stringify(records[1]).slice(10) + '\n');
+    const next = p.takeBridgeUsage();
+    assert.equal(next.gpt.byModel['gpt-6-luna'].tokens, 25);
+    assert.equal(next.gpt.byModel['gpt-6.2-astra'], undefined);
+    assert.equal(p.takeBridgeUsage(), null);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('contexto das consultas: grava a conversa de quem pediu, com o pedido atual, e apaga ao fechar', () => {

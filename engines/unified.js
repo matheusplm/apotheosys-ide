@@ -1,4 +1,5 @@
 'use strict';
+const modelPolicy = require('../lib/model-policy');
 const { MEMBER_IDS, QUOTA_OF, ENGINE_NAME, engineIdOf, createEngine } = require('./index');
 
 const TIERS = ['rapido', 'construcao', 'critico'];
@@ -93,10 +94,7 @@ function pick(list, re) {
 }
 
 function effortFrom(choice, want) {
-  const efforts = (choice && choice.efforts) || [];
-  if (!efforts.length) return null;
-  if (want && efforts.includes(want)) return want;
-  return choice.defaultEffort || efforts[0];
+  return modelPolicy.effortFor(choice, want);
 }
 
 function modelsFromChoices(choices) {
@@ -109,9 +107,9 @@ function modelsFromChoices(choices) {
     const sonnet = pick(viaAgy, /sonnet/i) || viaAgy[0];
     const opus = pick(viaAgy, /opus/i) || sonnet;
     out.agyc = {
-      rapido: { model: sonnet.value.slice(7), effort: 'low' },
+      rapido: { model: sonnet.value.slice(7), effort: effortFrom(sonnet, 'low') },
       construcao: { model: sonnet.value.slice(7), effort: effortFrom(sonnet, 'medium') || 'medium' },
-      critico: { model: opus.value.slice(7), effort: 'high' },
+      critico: { model: opus.value.slice(7), effort: effortFrom(opus, 'high') },
     };
   }
   if (gem.length) {
@@ -126,9 +124,9 @@ function modelsFromChoices(choices) {
   }
   const gpt = list.filter((c) => /^gpt:/.test(c.value) && c.value !== 'gpt:default');
   if (gpt.length) {
-    const fast = pick(gpt, /mini|nano/i) || gpt[0];
-    const build = pick(gpt, /codex/i) || gpt.find((c) => !/mini|nano/i.test(c.value)) || gpt[0];
-    const crit = gpt.find((c) => !/mini|nano|codex/i.test(c.value)) || build;
+    const fast = pick(gpt, /luna|mini|nano/i) || pick(gpt, /sol/i) || gpt[0];
+    const build = pick(gpt, /sol/i) || pick(gpt, /codex/i) || gpt.find((c) => !/luna|mini|nano|astra/i.test(c.value)) || fast;
+    const crit = pick(gpt, /astra/i) || gpt.find((c) => !/luna|mini|nano|codex/i.test(c.value)) || build;
     out.codex = {
       rapido: { model: fast.value.slice(4), effort: effortFrom(fast, 'low') || 'low' },
       construcao: { model: build.value.slice(4), effort: effortFrom(build, 'medium') || 'medium' },
@@ -218,6 +216,13 @@ class UnifiedEngine {
     const out = [];
     (raw || []).forEach((x) => {
       const id = engineIdOf(x);
+      const provider = modelPolicy.providerOf(id);
+      if (modelPolicy.restricted(this.opts.modelPolicy, id)) {
+        let choices = (this.opts.modelCatalog || []).filter(c => c.value.startsWith(provider + ':'));
+        if (id === 'agyc') choices = choices.filter(c => /^gemini:claude/i.test(c.value));
+        else if (id === 'agy') choices = choices.filter(c => /^gemini:gemini/i.test(c.value));
+        if (!modelPolicy.filterChoices(choices, this.opts.modelPolicy, id).length) return;
+      }
       if (id && !out.includes(id)) out.push(id);
     });
     return out;
@@ -272,7 +277,8 @@ class UnifiedEngine {
     const custom = this.opts.models && this.opts.models[id] && this.opts.models[id][tier];
     const base = (DEFAULT_MODELS[id] && DEFAULT_MODELS[id][tier]) || {};
     const chosen = { ...base, ...((fromChoices && fromChoices[tier]) || {}), ...(custom || {}) };
-    return { model: chosen.model || null, effort: chosen.effort || null };
+    const family = id === 'agyc' ? /^gemini:claude/i : id === 'agy' ? /^gemini:gemini/i : null;
+    return modelPolicy.resolve(id, chosen.model, chosen.effort, this.opts.modelCatalog, this.opts.modelPolicy, { family });
   }
 
   plan(text) {
@@ -440,8 +446,11 @@ class UnifiedEngine {
             context: this.contextFor(id, partial),
             freshContext: () => this.contextFor(id, partial, true),
             cwd: this.opts.cwd,
+            pathMappings: this.opts.pathMappings,
             model: step.model,
             effort: step.effort,
+            modelPolicy: this.opts.modelPolicy,
+            modelCatalog: this.opts.modelCatalog,
             systemPrompt: this.systemPromptFor(id),
             mcpServers: typeof this.opts.mcpServers === 'function' ? this.opts.mcpServers(id) : this.opts.mcpServers,
             allowedTools: this.opts.allowedTools ? this.opts.allowedTools(id) : undefined,

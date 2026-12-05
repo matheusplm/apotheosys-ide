@@ -7,7 +7,11 @@ const cp = require('child_process');
 const crypto = require('crypto');
 const { ClaudeEngine } = require('./engines/claude');
 const { GeminiEngine } = require('./engines/gemini');
+const { CodexEngine } = require('./engines/codex');
 const { orchestratorPrompt } = require('./orchestrator/prompt');
+const { credentialGuidance } = require('./lib/credential-policy');
+const modelPolicy = require('./lib/model-policy');
+const { JsonlTail, promptKey } = require('./lib/codex-agents');
 const { PROVIDERS, run, fetchClaudeUsage, fetchGeminiUsage, fetchGptUsage, groupGptModels, unifiedChoice, installSteps, NO_PERMISSION } = require('./providers');
 const { UnifiedEngine } = require('./engines/unified');
 const { modelLabel } = require('./engines/agy-subagents');
@@ -18,7 +22,7 @@ const { AccountStore, PROVIDERS: ACCOUNT_PROVIDERS, MACHINE: MACHINE_ACCOUNT, or
 const accountStore = new AccountStore(process.env.NODE_TEST_CONTEXT ? path.join(os.tmpdir(), `apo-accounts-test-${process.pid}`) : undefined);
 const { QUOTA_OF, ENGINE_NAME } = require('./engines/index');
 const { QUOTA_NAME, quotaOf, quotaStatus, isLimitError, pickFallback, untilText, windowsFor, MODEL_WINDOW } = require('./limits');
-const { SessionStore } = require('./sessions');
+const { SessionStore, transcriptFromEvents } = require('./sessions');
 const { RulesPanel } = require('./rules-panel');
 const { GitGraphPanel, GitContentProvider, GIT_CONTENT_SCHEME } = require('./git-graph-panel');
 const { ProjectOrchestrator } = require('./project-orchestrator');
@@ -561,7 +565,8 @@ class ApotheosysProvider {
       }),
       vscode.workspace.onDidCloseTextDocument(() => this.postActiveFile()),
       vscode.workspace.onDidChangeConfiguration((e) => {
-        if (e.affectsConfiguration('apotheosys.access') && !this.applyingAccess) this.onAccessChanged().catch((err) => this.postError(err));
+        if (e.affectsConfiguration('apotheosys.models.policy')) this.onModelPolicyChanged().catch((err) => this.postError(err));
+        if ((e.affectsConfiguration('apotheosys.access') || e.affectsConfiguration('apotheosys.security.allowChatCredentials')) && !this.applyingAccess) this.onAccessChanged().catch((err) => this.postError(err));
         if (e.affectsConfiguration('apotheosys.limits') || e.affectsConfiguration('apotheosys.subagents')) {
           this.postSettings();
           this.postSession();
@@ -626,8 +631,8 @@ class ApotheosysProvider {
       ? new ProjectOrchestrator({
           cwd: workspaceCwd(),
           executor: (req, sink, ctxNote) => this.executeProjectTurn(req, sink, ctxNote),
-          onCancelActive: () => this.cancelLocalEngine(),
-          onAnswerPermission: (reqId, optionId) => this.answerLocalPermission(reqId, optionId),
+          onCancelActive: () => (this._projectExecutor || this).cancelLocalEngine(),
+          onAnswerPermission: (reqId, optionId) => (this._projectExecutor || this).answerLocalPermission(reqId, optionId),
           getOrchestratorLabel: () => this.orchestratorName(),
           onStateChange: () => this.scheduleSideViews(),
         })
@@ -1217,6 +1222,7 @@ class ApotheosysProvider {
     const prev = this.agentLog.get(u.toolCallId);
     const done = (u.status === 'completed' && !u.asyncAgent) || u.status === 'failed';
     const entry = prev || { id: u.toolCallId, startedAt: Date.now(), role: '', task: '', status: 'running', steps: 0, activity: '', engine: '', session: (this.session && this.session.title) || '' };
+    if (u.nativePromptKey) entry.nativePromptKey = u.nativePromptKey;
     entry.role = ri.subagent_type || entry.role || u.kind || 'agente';
     entry.task = ri.description || u.title || entry.task;
     entry.engine = entry.engine || (/^(gemini|claude|gpt)$/.test(u.kind || '') ? u.kind : '');
@@ -1462,7 +1468,7 @@ class ApotheosysProvider {
   }
 
   singlePerProjectEnabled() {
-    return hasProjectWorkspace() && !!this.projectOrchestrator && config().get('orchestrator.singlePerProject', true) !== false;
+    return hasProjectWorkspace() && !!this.projectOrchestrator && config().get('orchestrator.singlePerProject', false) === true;
   }
 
   postLocal(msg) {
@@ -1505,6 +1511,7 @@ class ApotheosysProvider {
 
   newSessionRecord() {
     this.session = this.store.create({ cwd: workspaceCwd(), orchestrator: this.orchestrator, orchestratorName: this.orchestratorName() });
+    this.session.contextIsolation = 1;
     this.writeLedgerPointer();
   }
 
@@ -1552,6 +1559,30 @@ class ApotheosysProvider {
     this.pendingKills.clear();
     this.saveSession();
     this.stop();
+    this.activeRequest = null;
+    if (s.contextIsolation !== 1 && Array.isArray(s.events)) {
+      const recovered = transcriptFromEvents(s.events);
+      if (recovered.length) s.transcript = recovered;
+      // Legacy native threads and ledgers may contain turns from other tabs.
+      // Keep the original files; rebuild a separate ledger from visible events.
+      s.engines = {};
+      s.contextIsolation = 1;
+      s.ledgerId = `${s.id}-isolated`;
+      const led = new Ledger(this.ledgerDir(), s.ledgerId);
+      if (!led.entries().length) {
+        let user = '';
+        for (const entry of s.transcript || []) {
+          if (entry.role === 'user') {
+            if (user) led.append({ user, answer: '' });
+            user = entry.text;
+          } else if (user) {
+            led.append({ user, answer: entry.text });
+            user = '';
+          }
+        }
+        if (user) led.append({ user, answer: '' });
+      }
+    }
     this.session = s;
     this.writeLedgerPointer();
     this.transcript = s.transcript || [];
@@ -1780,12 +1811,47 @@ class ApotheosysProvider {
     if (config().get('unified.claudeViaAntigravity', true) === false) return false;
     if (this.disabledProviders().has('gemini')) return false;
     const g = this.providers.gemini;
-    return !!(g && g.status === 'connected' && (g.models || []).some((m) => /^gemini:claude/i.test(m.value)));
+    return !!(g && g.status === 'connected' && this.allowedModels('gemini').some((m) => /^gemini:claude/i.test(m.value)));
   }
 
   unifiedMembers() {
     const dis = this.disabledProviders();
-    return ['claude', 'gpt', 'gemini'].filter((id) => !dis.has(id) && this.providers[id] && (this.providers[id].status === 'connected' || this.providers[id].loggedIn));
+    return ['claude', 'gpt', 'gemini'].filter((id) => !dis.has(id) && this.allowedModels(id).length && this.providers[id] && (this.providers[id].status === 'connected' || this.providers[id].loggedIn));
+  }
+
+  modelPolicy() { return config().get('models.policy', {}) || {}; }
+
+  modelCatalog() { return Object.values(this.providers || {}).flatMap(p => p.models || []); }
+
+  modelPolicyEnv() { return { APO_MODEL_POLICY: JSON.stringify(this.modelPolicy()), APO_MODEL_CATALOG: JSON.stringify(this.modelCatalog()) }; }
+
+  allowedModels(id) { return modelPolicy.filterChoices((this.providers[id] && this.providers[id].models) || [], this.modelPolicy(), id); }
+
+  async setModelPolicy(action) {
+    const root = this.parent || this;
+    const save = async () => {
+      const actions = Array.isArray(action) ? action : [action];
+      if (!actions.length || actions.length > 1000) throw new Error('Quantidade inválida de alterações de modelos.');
+      const next = actions.reduce((policy, item) => modelPolicy.patch(policy, this.modelCatalog(), item), this.modelPolicy());
+      await config().update('models.policy', next, vscode.ConfigurationTarget.Global);
+      this.post({ type: 'modelPolicySaved', policy: next });
+      this.postSession();
+    };
+    root._modelPolicyUpdate = (root._modelPolicyUpdate || Promise.resolve()).catch(() => {}).then(save);
+    try { await root._modelPolicyUpdate; }
+    catch (e) { this.post({ type: 'modelPolicySaveError' }); throw e; }
+  }
+
+  async onModelPolicyChanged() {
+    this.postSession();
+    this.postMentions();
+    if (!this.engine) return;
+    if (this.engineBusy()) {
+      this.pendingAccessRestart = true;
+      this.post({ type: 'note', text: 'Limites de modelos salvos. Serão aplicados após o turno ativo, sem interromper o trabalho.' });
+      return;
+    }
+    await this.restartKeepingChat();
   }
 
   orchestratorChoices() {
@@ -1793,7 +1859,7 @@ class ApotheosysProvider {
     const u = unifiedChoice(this.unifiedMembers());
     if (u) list.push(u);
     Object.keys(PROVIDERS).forEach((id) => {
-      if (this.connected(id)) list.push(...(this.providers[id].models || []));
+      if (this.connected(id)) list.push(...this.allowedModels(id));
     });
     return list;
   }
@@ -1828,7 +1894,8 @@ class ApotheosysProvider {
   resolveOrchestrator() {
     const choices = this.orchestratorChoices();
     if (choices.some((c) => c.value === this.orchestrator)) return true;
-    const fallback = choices.find((c) => c.value === DEFAULT_ORCHESTRATOR) || choices[0];
+    const previousProvider = this.orchestrator.split(':')[0];
+    const fallback = choices.find(c => c.value.startsWith(previousProvider + ':')) || choices.find((c) => c.value === DEFAULT_ORCHESTRATOR) || choices[0];
     if (!fallback) return false;
     this.orchestrator = fallback.value;
     return true;
@@ -1882,6 +1949,7 @@ class ApotheosysProvider {
 
   detectCtx(p) {
     return {
+      native: p.id === 'gpt',
       acpExe: p.acpExe ? p.acpExe(config()) : null,
       cachedModels: p.id === 'gpt' ? this.context.globalState.get('gptModels', []) : null,
       // a conta da vez nesta janela (conta extra de Claude ou GPT)
@@ -2148,7 +2216,7 @@ class ApotheosysProvider {
       }
       const maxAge = Number.isFinite(maxAgeMs) ? maxAgeMs : force ? 5 * 60000 : 60000;
       if (last && Date.now() - last.at < maxAge) return;
-      this.usageFetch[id] = USAGE_FETCHERS[id](PROVIDERS[id].exe(config()), acct ? this.acctStore().env(id, acct) : undefined)
+      this.usageFetch[id] = USAGE_FETCHERS[id](PROVIDERS[id].exe(config()), { ...(acct ? this.acctStore().env(id, acct) : {}), ...this.modelPolicyEnv() })
         .then((u) => {
           if (u.ok) {
             if (acct) {
@@ -2303,7 +2371,7 @@ class ApotheosysProvider {
         });
         const exe = PROVIDERS[provider].exe(config());
         for (const id of stale) {
-          const u = await USAGE_FETCHERS.claude(exe, this.acctStore().env('claude', id)).catch(() => null);
+          const u = await USAGE_FETCHERS.claude(exe, { ...this.acctStore().env('claude', id), ...this.modelPolicyEnv() }).catch(() => null);
           if (u && u.ok) {
             this.rememberAccountUsage('claude', id, u);
             changed = true;
@@ -2411,12 +2479,15 @@ class ApotheosysProvider {
     const kind = this.orchestrator.split(':')[0];
     this.post({
       type: 'session',
+      paused: !!(this.session && this.session.paused),
       configOptions: opts,
       orchestrators: choices,
+      modelPolicy: this.modelPolicy(),
+      modelCatalog: Object.entries(this.providers).map(([id, p]) => ({ id, name: PROVIDERS[id] ? PROVIDERS[id].name : id, status: p.status, models: p.models || [] })),
       orchestrator: choices.length ? this.orchestrator : null,
       orchestratorName: this.orchestratorName(),
       effort: this.currentEffort(),
-      subtitle: choices.length ? '' : 'Conecte uma IA para começar',
+      subtitle: choices.length ? '' : Object.keys(this.providers).some(id => this.connected(id)) ? 'Nenhum modelo permitido. Ajuste Configurações → Modelos.' : 'Conecte uma IA para começar',
       engine: kind,
       plans: {
         claude: (this.providers.claude && this.providers.claude.plan) || '',
@@ -3392,6 +3463,7 @@ class ApotheosysProvider {
   }
 
   engineIdleForCompact() {
+    if (this.session && this.session.paused) return false;
     const po = this.projectOrchestrator;
     return !(
       this.engineBusy() ||
@@ -3853,11 +3925,24 @@ class ApotheosysProvider {
         this.verifyCycle = 0;
         this.cancel();
         break;
+      case 'pause':
+        this.pauseExecution();
+        break;
+      case 'resumePaused':
+        await this.resumePausedExecution();
+        break;
       case 'permission':
         this.answerPermission(m.reqId, m.optionId);
         break;
       case 'setConfig':
         await this.setConfig(m.configId, m.value);
+        break;
+      case 'setModelPolicy':
+        await this.setModelPolicy(m.actions || m.action || {});
+        break;
+      case 'refreshModelCatalog':
+        await this.refreshProviders();
+        this.postSession();
         break;
       case 'newChat':
         await this.newChat();
@@ -3924,6 +4009,7 @@ class ApotheosysProvider {
       dirs: wholeComputer ? driveRoots() : folders,
       admin: !!c.get('access.admin', false),
       web: c.get('access.web', true) !== false,
+      chatCredentials: c.get('security.allowChatCredentials', false) === true,
       isAdmin: !!this.isAdmin,
     };
   }
@@ -4173,6 +4259,7 @@ class ApotheosysProvider {
       folders: 'access.folders',
       admin: 'access.admin',
       web: 'access.web',
+      chatCredentials: 'security.allowChatCredentials',
       autoSwitch: 'limits.autoSwitch',
       threshold: 'limits.threshold',
       maxMinutes: 'subagents.maxMinutes',
@@ -4257,6 +4344,10 @@ class ApotheosysProvider {
     };
     const repoMap = hasProj ? buildRepoMap(cwd) : null;
     this.lastRepoMap = repoMap;
+    const limitsPolicy = this.modelPolicy();
+    const fullCatalog = this.modelCatalog();
+    const policyNote = modelPolicy.guidance(limitsPolicy, fullCatalog);
+    const policyEnv = { APO_MODEL_POLICY: JSON.stringify(limitsPolicy), APO_MODEL_CATALOG: JSON.stringify(fullCatalog) };
     const systemPrompt = orchestratorPrompt({
       cwd,
       lead: kind,
@@ -4273,7 +4364,7 @@ class ApotheosysProvider {
       leanTools: c.get('tools.lean', true) !== false,
       ledger: c.get('livro.enabled', true) !== false,
     });
-    this.lastSystemPromptLen = systemPrompt.length;
+    this.lastSystemPromptLen = systemPrompt.length + policyNote.length;
     const addDirsEnv = bridgeAccess.dirs.join('|');
     const apoServerEnv = {
       APO_CWD: cwd,
@@ -4313,7 +4404,7 @@ class ApotheosysProvider {
       env: ideEnv,
     };
     const browserOn = c.get('browser.enabled', true) !== false;
-    const browserEnv = { APO_ACCESS: bridgeAccess.level, APO_BROWSER_PORT: String(Number(c.get('browser.port', 9333)) || 9333) };
+    const browserEnv = { APO_ACCESS: bridgeAccess.level, APO_BROWSER_PORT: String(Number(c.get('browser.port', 9333)) || 9333), APO_CHAT_CREDENTIALS: access.chatCredentials ? '1' : '0' };
     if (c.get('browser.chromePath')) browserEnv.APO_CHROME_PATH = String(c.get('browser.chromePath'));
     const browserTarget = c.get('browser.target', 'ide');
     if (c.get('browser.connectUrl')) browserEnv.APO_BROWSER_URL = String(c.get('browser.connectUrl'));
@@ -4358,11 +4449,14 @@ class ApotheosysProvider {
         env: {
           ...this.accountEnv('gpt'),
           CODEX_PATH: PROVIDERS.gpt.exe(c),
+          APO_PATH_MAPPINGS: JSON.stringify(c.get('wsl.pathMappings', {})),
+          CODEX_MODELS: JSON.stringify(this.allowedModels('gpt')),
           APO_CWD: cwd,
           APO_ACCESS: bridgeAccess.level,
           APO_ADD_DIRS: addDirsEnv,
           APO_CONTEXT_FILE: this.bridgeContextFile(),
           APO_USAGE_FILE: this.bridgeUsageFile(),
+          APO_AGENT_EVENTS_FILE: this.codexAgentEventsFile(),
           // orçamento de cada agente GPT (o dos agentes do Claude vai pelo hook do guarda); 0 desliga
           APO_AGENT_STEPS: String(Math.max(0, Number(c.get('agents.budget.steps', 60)) || 0)),
           APO_AGENT_CTX: String(Math.max(0, Number(c.get('agents.budget.contextTokens', 120000)) || 0)),
@@ -4370,7 +4464,7 @@ class ApotheosysProvider {
         },
       },
     };
-    const bridgeIdsFor = (leadKind) => Object.keys(bridges).filter((id) => id !== leadKind && helpers[id] && !(leadKind === 'claude' && id === 'claude'));
+    const bridgeIdsFor = (leadKind) => Object.keys(bridges).filter((id) => helpers[id] && (id !== leadKind || modelPolicy.restricted(limitsPolicy, id)));
     const bridgeIds = bridgeIdsFor(kind);
     const mcpPath = (f) => path.join(this.context.extensionPath, 'mcp', f);
     const rt = nodeRuntime();
@@ -4379,6 +4473,8 @@ class ApotheosysProvider {
     // demanda): neles os servidores do Apotheosys mostram só as mais usadas + uma "outras" (APO_TOOLSET)
     const leanTools = c.get('tools.lean', true) !== false;
     const leadEnv = (leadKind) => ({
+      ...policyEnv,
+      APO_CHAT_CREDENTIALS: access.chatCredentials ? '1' : '0',
       ...(leadKind === 'gemini' ? { APO_CALL_DEADLINE_S: String(AGY_CALL_DEADLINE_S) } : {}),
       ...(leanTools && (leadKind === 'gemini' || leadKind === 'gpt') ? { APO_TOOLSET: 'core' } : {}),
     });
@@ -4403,9 +4499,12 @@ class ApotheosysProvider {
     const acpServers = toAcpList(kind);
     const common = {
       cwd,
+      pathMappings: c.get('wsl.pathMappings', {}),
       autonomy: this.autonomy,
       model,
-      systemPrompt,
+      systemPrompt: systemPrompt + policyNote,
+      modelPolicy: limitsPolicy,
+      modelCatalog: fullCatalog,
       addDirs: bridgeAccess.dirs,
       log: (s) => this.output.append(s),
       onUpdate: (u) => this.onUpdate(engine, u),
@@ -4440,7 +4539,7 @@ class ApotheosysProvider {
             singlePerProject: this.singlePerProjectEnabled(),
             leanTools: c.get('tools.lean', true) !== false,
       ledger: c.get('livro.enabled', true) !== false,
-          })),
+          }) + policyNote),
         resume: resumeFrom && resumeFrom.sessionId,
         history: this.transcript,
         mcpServers: (id) => toPlainList(leadOf[id] || id),
@@ -4468,7 +4567,7 @@ class ApotheosysProvider {
         web: access.web,
         exe: { claude: c.get('claudePath'), codex: PROVIDERS.gpt.exe(c), agy: c.get('path'), agyc: c.get('path') },
         // conta da vez de cada IA nesta janela (lida de novo quando o membro reinicia)
-        env: { claude: () => ({ ...nodeRuntime().env, ...this.accountEnv('claude') }), codex: () => this.accountEnv('gpt'), agy: () => this.accountEnv('gemini'), agyc: () => this.accountEnv('gemini') },
+        env: { claude: () => ({ ...nodeRuntime().env, ...this.accountEnv('claude'), ...policyEnv }), codex: () => ({ ...this.accountEnv('gpt'), ...policyEnv }), agy: () => ({ ...this.accountEnv('gemini'), ...policyEnv }), agyc: () => ({ ...this.accountEnv('gemini'), ...policyEnv }) },
         guardSettings: guardSettingsFile(this.storageDir, this.guardLedgerPtr()),
         onModels: (id, list) => (id === 'codex' ? this.onGptModels(list) : null),
       });
@@ -4479,18 +4578,18 @@ class ApotheosysProvider {
         ...common,
         exe: c.get('path'),
         mcpServers: acpServers,
-        env: this.accountEnv('gemini'),
+        env: { ...this.accountEnv('gemini'), ...policyEnv },
         mode: this.permissionModeFor('gemini'),
         resume: resumeFrom && resumeFrom.sessionId,
       });
     } else if (kind === 'gpt') {
-      engine = new GeminiEngine({
+      engine = new CodexEngine({
         ...common,
         kind: 'gpt',
-        exe: PROVIDERS.gpt.acpExe(c),
-        env: this.accountEnv('gpt'),
-        args: [],
-        mcpServers: acpServers,
+        exe: PROVIDERS.gpt.exe(c),
+        env: { ...this.accountEnv('gpt'), ...policyEnv },
+        effort: this.currentEffort(),
+        mcpServers: toPlainList('gpt'),
         mode: this.permissionModeFor('gpt'),
         resume: resumeFrom && resumeFrom.sessionId,
         onModels: (list) => this.onGptModels(list),
@@ -4498,10 +4597,10 @@ class ApotheosysProvider {
     } else {
       const mcpServers = {};
       bridgeIds.forEach((id) => {
-        mcpServers[id] = { type: 'stdio', command: rt.command, args: [mcpPath(bridges[id].file)], env: { ...rt.env, ...bridges[id].env } };
+        mcpServers[id] = { type: 'stdio', command: rt.command, args: [mcpPath(bridges[id].file)], env: { ...rt.env, ...bridges[id].env, ...leadEnv('claude') } };
       });
-      mcpServers.apotheosys = { type: 'stdio', command: rt.command, args: [mcpPath(apoServer.file)], env: { ...rt.env, ...apoServer.env } };
-      mcpServers['apotheosys-ide'] = { type: 'stdio', command: rt.command, args: [mcpPath(ideServer.file)], env: { ...rt.env, ...ideServer.env } };
+      mcpServers.apotheosys = { type: 'stdio', command: rt.command, args: [mcpPath(apoServer.file)], env: { ...rt.env, ...apoServer.env, APO_CHAT_CREDENTIALS: access.chatCredentials ? '1' : '0' } };
+      mcpServers['apotheosys-ide'] = { type: 'stdio', command: rt.command, args: [mcpPath(ideServer.file)], env: { ...rt.env, ...ideServer.env, APO_CHAT_CREDENTIALS: access.chatCredentials ? '1' : '0' } };
       if (browserOn) mcpServers['apotheosys-browser'] = { type: 'stdio', command: rt.command, args: [mcpPath(browserServer.file)], env: { ...rt.env, ...browserServer.env } };
       customMcps.forEach((s) => {
         if (mcpServers[s.name]) return;
@@ -4522,7 +4621,7 @@ class ApotheosysProvider {
         baseTotals: resumeFrom && resumeFrom.totals,
         exe: c.get('claudePath'),
         // ELECTRON_RUN_AS_NODE: o hook do guarda roda com o Node da própria IDE
-        env: { ...nodeRuntime().env, ...this.accountEnv('claude') },
+        env: { ...nodeRuntime().env, ...this.accountEnv('claude'), ...policyEnv },
         guardSettings: guardSettingsFile(this.storageDir, this.guardLedgerPtr()),
         mcpConfig: { mcpServers },
         allowedTools: [...bridgeIds.map((id) => `mcp__${id}__ask_${id}`), ...apoTools, ...ideTools, ...browserTools],
@@ -4610,6 +4709,21 @@ class ApotheosysProvider {
 
   onUpdate(engine, u) {
     if (engine !== this.engine || this.silentDepth > 0) return;
+    if (u.kind === 'gpt' && u.rawInput && u.rawInput.prompt) u.nativePromptKey = promptKey(u.rawInput.prompt);
+    if (u.sessionUpdate === 'codex_agents') {
+      for (const sub of u.list || []) {
+        this.recordAgent({ toolCallId: `codex:${sub.id}`, kind: 'gpt', status: sub.status === 'cancelled' ? 'completed' : sub.status,
+          title: sub.task || sub.name, rawInput: { subagent_type: sub.name, model: sub.model },
+          agentStats: { model: sub.model, activity: sub.activity },
+        });
+        const entry = this.agentLog.get(`codex:${sub.id}`);
+        if (entry) {
+          entry.nativeAgent = true;
+          entry.parentId = sub.parentId !== u.rootId ? `codex:${sub.parentId}` : ([...this.agentLog.values()].find(a => !a.nativeAgent && a.nativePromptKey === u.promptKey) || {}).id || null;
+          if (sub.status === 'cancelled') entry.status = 'stopped';
+        }
+      }
+    }
     // Resposta que uma IA começou sozinha enquanto o pedido do usuário roda (no modo unificado, outra
     // IA pode estar respondendo): guarda e mostra depois do pedido, como resposta separada, em vez
     // de misturar o texto das duas no chat e no histórico.
@@ -4741,6 +4855,9 @@ class ApotheosysProvider {
   }
 
   stop() {
+    this.flushCodexAgentEvents();
+    clearInterval(this._codexAgentEventsTimer);
+    this._codexAgentEventsTimer = null;
     this.startSeq++;
     this.clearSaveTimer();
     if (this.verifyAbort) {
@@ -4908,6 +5025,8 @@ class ApotheosysProvider {
       // o flash do Gemini primeiro: é o mais barato para resumir e validar; quem estiver sem cota vai para o fim
       const order = ['gemini', 'claude', 'gpt'].sort((a, b) => Number(this.quota(a).exhausted) - Number(this.quota(b).exhausted));
       return {
+        modelPolicy: this.modelPolicy(),
+        modelCatalog: this.modelCatalog(),
         claudeExe: this.connected('claude') ? PROVIDERS.claude.exe(c) : null,
         agyExe: this.connected('gemini') ? PROVIDERS.gemini.exe(c) : null,
         gptExe: this.connected('gpt') ? PROVIDERS.gpt.exe(c) : null,
@@ -5411,6 +5530,7 @@ class ApotheosysProvider {
   }
 
   helperAvailable(id) {
+    if (!this.allowedModels(id).length) return false;
     if (this.disabledProviders().has(id) || this.quota(id).exhausted) return false;
     if (this.connected(id)) return true;
     return id === 'gpt' && !!(this.providers.gpt && this.providers.gpt.loggedIn);
@@ -5906,6 +6026,34 @@ class ApotheosysProvider {
     this.cancelLocalEngine();
   }
 
+  pauseExecution() {
+    if (!this.session || (!this.busy && !this.turnRunning) || this.session.paused) return;
+    const lastUser = [...(this.session.events || [])].reverse().find((e) => e.type === 'user');
+    const request = this.activeRequest || (lastUser && { text: lastUser.text });
+    if (!request || !request.text) return;
+    this.session.paused = { text: request.text, attach: !!request.attach, label: request.label || null, at: Date.now(), queue: this.queue.slice() };
+    this.queue = [];
+    this.clearIdleCompact();
+    this.clearPostTurnCompact();
+    this.saveSession();
+    this.post({ type: 'pauseState', paused: true });
+    this.cancel();
+    this.post({ type: 'note', text: 'Pausa solicitada. O turno será interrompido; o pedido e o progresso ficam salvos para Continuar, inclusive após recarregar a janela.' });
+  }
+
+  async resumePausedExecution() {
+    const paused = this.session && this.session.paused;
+    if (!paused || this.busy || this.turnRunning) return;
+    this.session.paused = null;
+    this.queue = [...(paused.queue || []), ...this.queue];
+    this.saveSession();
+    this.post({ type: 'pauseState', paused: false });
+    const text = 'Retome a execução pausada do pedido abaixo, usando o histórico e o Livro deste chat. ' +
+      'Confira o estado do que ficou em andamento antes de agir; preserve o que já foi concluído e não repita operações externas já realizadas.\n\nPedido original:\n' + paused.text;
+    this.post({ type: 'userBubble', text: 'Continuar execução pausada', label: 'Retomar' });
+    await this.prompt(text, !!paused.attach, paused.label, [], { resumePaused: true });
+  }
+
   buildPrompt(text, attach, images) {
     const blocks = [{ type: 'text', text }];
     (images || []).forEach((img) => {
@@ -5929,7 +6077,27 @@ class ApotheosysProvider {
     return blocks;
   }
 
+  modelPolicyNote() {
+    const guidance = modelPolicy.guidance(this.modelPolicy(), this.modelCatalog());
+    const revision = guidance ? crypto.createHash('sha256').update(guidance).digest('hex') : '';
+    const previous = this.sentModelPolicyRevision !== undefined ? this.sentModelPolicyRevision : this.session && this.session.modelPolicyRevision;
+    if (previous === revision || (previous === undefined && !revision)) return null;
+    this.sentModelPolicyRevision = revision;
+    if (this.session) this.session.modelPolicyRevision = revision;
+    return guidance || '[Configuração atualizada: os limites adicionais de modelos anteriores foram removidos. Use o catálogo e as escolhas atuais do Apotheosys.]';
+  }
+
+  credentialPolicyNote() {
+    const enabled = config().get('security.allowChatCredentials', false) === true;
+    const previous = this.sentCredentialPolicy !== undefined ? this.sentCredentialPolicy : this.session && this.session.chatCredentialsEnabled;
+    if (enabled === previous || (!enabled && previous !== true)) return null;
+    this.sentCredentialPolicy = enabled;
+    if (this.session) this.session.chatCredentialsEnabled = enabled;
+    return enabled ? credentialGuidance(true) : '[Configuração do usuário alterada: credenciais pelo chat desativadas. Volte a usar o cofre ou o preenchimento manual para credenciais; a permissão anterior desta opção foi revogada.]';
+  }
+
   drainNext(opts) {
+    if (this.session && this.session.paused) return;
     if (this.busy) return;
     const wasCancelled = !!(opts && opts.wasCancelled);
     const hadError = !!(opts && opts.hadError);
@@ -5981,10 +6149,23 @@ class ApotheosysProvider {
   }
 
   async executeProjectTurn(req, sink, contextNote) {
+    if (req.isRemote) throw new Error('A outra janela não transmitiu o histórico isolado deste chat. Continue pela janela que hospeda o projeto; nenhuma sessão de outro chat foi usada.');
     const isSelf = req.channelId === this.channelId;
     const requester = isSelf ? this : [this, ...this.tabs].find((x) => x.channelId === req.channelId) || null;
-    this._activeSink = isSelf ? null : sink;
-    this._bgSink = isSelf ? null : sink;
+    // A project queue coordinates execution, not conversation state. Routing all
+    // channels through this.engine silently replaced a reopened child's history
+    // with the principal chat's session (including its ledger and bridge files).
+    if (!requester) throw new Error('O contexto deste chat não está nesta janela. Abra a conversa salva nesta janela antes de continuar; nenhuma sessão de outro chat foi usada.');
+    if (requester !== this) {
+      this._projectExecutor = requester;
+      try {
+        return await requester.executeProjectTurn(req, sink, contextNote);
+      } finally {
+        this._projectExecutor = null;
+      }
+    }
+    this._activeSink = null;
+    this._bgSink = null;
     this._activeRequester = requester;
     this._activeChannelId = req.channelId;
     this._activeChannelNote = contextNote || '';
@@ -6034,7 +6215,7 @@ class ApotheosysProvider {
   ledger() {
     if (config().get('livro.enabled', true) === false || !this.session || !this.session.id) return null;
     try {
-      return new Ledger(this.ledgerDir(), this.session.id);
+      return new Ledger(this.ledgerDir(), this.session.ledgerId || this.session.id);
     } catch {
       return null;
     }
@@ -6072,6 +6253,7 @@ class ApotheosysProvider {
   removeLedgerOf(sessionId) {
     try {
       new Ledger(this.ledgerDir(), sessionId).remove();
+      new Ledger(this.ledgerDir(), `${sessionId}-isolated`).remove();
     } catch (e) {
       this.output.appendLine(`[livro] não apaguei o Livro de ${sessionId}: ${e.message}`);
     }
@@ -6097,7 +6279,7 @@ class ApotheosysProvider {
   writeLedgerPointer() {
     if (!this._ledgerPtr) return;
     try {
-      const id = this.session && this.session.id;
+      const id = this.session && (this.session.ledgerId || this.session.id);
       fs.writeFileSync(this._ledgerPtr, JSON.stringify(id ? { dir: this.ledgerDir(), id } : {}));
     } catch {}
   }
@@ -6176,6 +6358,23 @@ class ApotheosysProvider {
     return this._bridgeUsageFile;
   }
 
+  codexAgentEventsFile() {
+    const file = this.bridgeUsageFile() + '.agents';
+    if (!this._codexAgentEventsTail) this._codexAgentEventsTail = new JsonlTail();
+    if (!this._codexAgentEventsTimer) {
+      this._codexAgentEventsTimer = setInterval(() => this.flushCodexAgentEvents(), 500);
+      if (this._codexAgentEventsTimer.unref) this._codexAgentEventsTimer.unref();
+    }
+    return file;
+  }
+
+  flushCodexAgentEvents() {
+    if (!this._bridgeUsageFile || !this._codexAgentEventsTail || !this.engine) return;
+    this._codexAgentEventsTail.read(this._bridgeUsageFile + '.agents', (u) => {
+      if (u.sessionUpdate === 'codex_agents' && Array.isArray(u.list)) this.onUpdate(this.engine, u);
+    });
+  }
+
   // { claude: { tokens, input, output, cacheRead, cacheWrite, costUsd, calls }, ... } desde a última leitura
   takeBridgeUsage() {
     const file = this._bridgeUsageFile;
@@ -6210,7 +6409,7 @@ class ApotheosysProvider {
         return;
       }
       const k = String(r.engine || 'agente');
-      const a = out[k] || (out[k] = { tokens: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0, calls: 0 });
+      const a = out[k] || (out[k] = { tokens: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0, calls: 0, byModel: {}, costIncomplete: false });
       a.input += r.input || 0;
       a.output += r.output || 0;
       a.cacheRead += r.cacheRead || 0;
@@ -6218,6 +6417,11 @@ class ApotheosysProvider {
       a.costUsd += r.costUsd || 0;
       a.tokens += (r.input || 0) + (r.output || 0) + (r.cacheRead || 0) + (r.cacheWrite || 0);
       a.calls += 1;
+      const model = String(r.model || `${k.toUpperCase()} (modelo não registrado)`);
+      const m = a.byModel[model] || (a.byModel[model] = { tokens: 0, costUsd: 0 });
+      m.tokens += (r.input || 0) + (r.output || 0) + (r.cacheRead || 0) + (r.cacheWrite || 0);
+      if (r.costUsd == null) a.costIncomplete = true;
+      else m.costUsd += r.costUsd || 0;
     });
     return Object.keys(out).length ? out : null;
   }
@@ -6280,6 +6484,11 @@ class ApotheosysProvider {
     }
     const isVerifyFix = !!(opts && opts.isVerifyFix);
     const fromOrchestrator = !!(opts && opts._fromOrchestrator);
+    if (this.session && this.session.paused && !this.busy && !this.turnRunning) {
+      this.queue = [...(this.session.paused.queue || []), ...this.queue];
+      this.session.paused = null;
+      this.post({ type: 'pauseState', paused: false });
+    }
 
     if (!fromOrchestrator && this.singlePerProjectEnabled()) {
       if (this.busy) {
@@ -6356,6 +6565,7 @@ class ApotheosysProvider {
     let cpId = null;
     const cwd = workspaceCwd();
     this.turnRunning = true;
+    this.activeRequest = { text, attach: !!attach, label: label || null };
     this.cancelPending = false;
     this.clearPostTurnCompact();
     try {
@@ -6471,6 +6681,10 @@ class ApotheosysProvider {
         if (xn) notes.push(xn);
         const mn = this.memoryNote(text, matchedMemories);
         if (mn) notes.push(mn);
+        const credentials = this.credentialPolicyNote();
+        const modelLimits = this.modelPolicyNote();
+        if (modelLimits) notes.push(modelLimits);
+        if (credentials) notes.push(credentials);
         if (notes.length) blocks.unshift({ type: 'text', text: notes.join('\n\n') });
         if (engine.kind === 'gemini' || engine.kind === 'gpt' || engine.kind === 'unified') {
           blocks.forEach((b) => {
@@ -6644,7 +6858,15 @@ class ApotheosysProvider {
       throw e;
     } finally {
       this.turnRunning = false;
+      this.activeRequest = null;
       this.cancelPending = false;
+      if (this.session && this.session.paused && this.engine) {
+        // After the interrupted turn has settled, stop its MCP/process tree too.
+        // A paused chat must not leave paid background agents running invisibly.
+        this.saveSession();
+        this.stop();
+        this.pendingResume = { engines: { ...(this.session.engines || {}) } };
+      }
       if (!fromOrchestrator) {
         if (this.session && this.inflight) this.inflight.clear(this.session.id);
         this.saveSession();
@@ -6753,6 +6975,8 @@ class ApotheosysProvider {
       return;
     }
     if (configId === 'orchestrator' || configId === 'effort') {
+      if (configId === 'orchestrator' && !this.orchestratorChoices().some(c => c.value === value)) throw new Error('Modelo bloqueado ou fora do catálogo atual.');
+      if (configId === 'effort' && !((this.currentChoice() && this.currentChoice().efforts) || []).includes(value)) throw new Error('Esforço bloqueado ou fora do catálogo atual.');
       const prevKind = this.orchestrator.split(':')[0];
       const prevName = this.orchestratorName();
       if (configId === 'orchestrator') {
@@ -6773,6 +6997,7 @@ class ApotheosysProvider {
         } else if (configId === 'orchestrator') {
           try {
             await this.engine.setModel(this.engineModelId());
+            if (kind === 'gpt') await this.engine.setConfig('effort', this.currentEffort());
           } catch (e) {
             this.output.appendLine(`[orquestrador] troca a quente falhou, reabrindo a conversa: ${e.message}`);
             await this.restartKeepingChat();
@@ -6974,6 +7199,7 @@ ${isEditor ? '' : '<div id="tabstrip" class="tabstrip" role="tablist" aria-label
 <div id="composer">
   <div id="banner" role="status" hidden></div>
   <div id="working" aria-live="polite" hidden><span class="spin"></span><span class="w-label">Trabalhando</span><span class="dots"></span><button id="stopLink" type="button" class="linkbtn">parar (Esc)</button></div>
+  <button id="pauseExecution" type="button" class="linkbtn" hidden title="Interromper e salvar o progresso para retomar depois">Pausar execução</button>
   <div id="slash" hidden></div>
   <div id="accountsPop" class="accounts pop" hidden></div>
   <div id="picker" class="pop" hidden></div>

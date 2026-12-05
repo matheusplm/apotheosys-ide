@@ -107,7 +107,9 @@ test('codex: monta args com sandbox, modelo, esforço, cwd, MCP em TOML e resume
   assert.ok(args.includes('mcp_servers.apotheosys-ide.env_vars=["APO_IDE_TOKEN"]'));
   assert.equal(args.some((a) => a.includes('tok-fake')), false);
   assert.equal(env.APO_IDE_TOKEN, 'tok-fake');
-  assert.deepEqual(args.slice(-3), ['resume', 'thread-9', '-']);
+  assert.ok(args.indexOf('approval_policy="on-request"') > args.indexOf('resume'));
+  assert.ok(args.includes('approvals_reviewer="auto_review"'));
+  assert.equal(args.at(-1), '-');
 });
 
 test('codex: planejar e ask ficam só leitura, full libera tudo, valores perigosos são recusados', () => {

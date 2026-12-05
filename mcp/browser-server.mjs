@@ -8,6 +8,7 @@ import { Cdp, wsConnect, findChrome, userDataDir, readActivePort, KEYS, snapshot
 const READ_ONLY = new Set(["browser_status", "browser_tabs", "browser_snapshot", "browser_screenshot"]);
 // teto do texto devolvido à IA (eval, textos de página); relido em todo turno seguinte
 const MAX_TEXT = 20000;
+const CHAT_CREDENTIALS = process.env.APO_CHAT_CREDENTIALS === "1";
 
 const target = {
   type: "object",
@@ -108,7 +109,8 @@ const TOOLS = [
   {
     name: "browser_handoff",
     description:
-      "Passa a vez ao usuário e espera: traz a aba para frente, mostra uma faixa no topo da página com o que ele precisa fazer (digitar senha, código 2FA, credenciais, aprovar um pagamento, resolver captcha) e um botão \"Pronto, pode continuar\". Volta quando ele clicar no botão, quando o texto/seletor/URL esperado aparecer ou no tempo limite. Use SEMPRE para senhas, chaves secretas e 2FA: nunca peça a senha no chat nem digite credenciais.",
+      "Passa a vez ao usuário e espera: traz a aba para frente, mostra uma faixa no topo da página com o que ele precisa fazer (digitar senha, código 2FA, credenciais, aprovar um pagamento, resolver captcha) e um botão \"Pronto, pode continuar\". Volta quando ele clicar no botão, quando o texto/seletor/URL esperado aparecer ou no tempo limite. " +
+      (CHAT_CREDENTIALS ? "Credenciais pelo chat estão permitidas: login no destino autorizado com dados fornecidos pelo usuário pode usar browser_type, sem handoff obrigatório. Use handoff quando faltar intervenção do usuário, para CAPTCHA ou alteração de credenciais." : "Use SEMPRE para senhas, chaves secretas e 2FA: nunca peça a senha no chat nem digite credenciais."),
     inputSchema: {
       type: "object",
       properties: {

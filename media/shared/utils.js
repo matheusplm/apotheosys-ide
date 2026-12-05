@@ -39,6 +39,28 @@
     return raw;
   }
 
+  // A turn has one orchestrator usage and separate bridge-agent receipts. Combine
+  // once for display, including replay; retain original receipts for persistence.
+  function usageWithAgents(usage, agents) {
+    const rows = Object.entries(agents || {}).filter(([, a]) => a && a.tokens > 0);
+    if (!usage && !rows.length) return null;
+    const out = { ...(usage || {}), byModel: {} };
+    const number = (v) => Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0;
+    for (const [name, value] of Object.entries((usage && usage.byModel) || {})) out.byModel[name] = { ...value };
+    for (const [engine, agent] of rows) {
+      for (const field of ['input', 'output', 'cacheRead', 'cacheWrite', 'thought']) out[field] = number(out[field]) + number(agent[field]);
+      if (agent.costUsd != null && (number(agent.costUsd) > 0 || (agent.byModel && !agent.costIncomplete))) out.costUsd = number(out.costUsd) + number(agent.costUsd);
+      if (agent.costIncomplete || !agent.byModel || agent.costUsd == null) out.costIncomplete = true;
+      const models = agent.byModel && Object.keys(agent.byModel).length ? agent.byModel : { [`${engine.toUpperCase()} (agentes; modelo não registrado)`]: { tokens: agent.tokens } };
+      for (const [name, value] of Object.entries(models)) {
+        const model = out.byModel[name] || (out.byModel[name] = { tokens: 0, costUsd: 0 });
+        model.tokens = number(model.tokens) + number(value.tokens);
+        model.costUsd = number(model.costUsd) + number(value.costUsd);
+      }
+    }
+    return out;
+  }
+
   const EFF_LABEL = {
     minimal: 'Mínimo',
     low: 'Baixo',
@@ -206,6 +228,7 @@
   }
 
   window.ApoUtils = {
+    usageWithAgents,
     accountsHtml,
     wireAccountDrag,
     esc,

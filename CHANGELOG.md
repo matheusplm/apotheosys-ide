@@ -1,5 +1,38 @@
 # Changelog
 
+## 2.14.1
+
+- Aba **Modelos** nas configurações do chat: permite restringir modelos e níveis de raciocínio por provedor (Claude, GPT/Codex e Gemini/outros via Antigravity) a partir do catálogo registrado, com atualização da lista, salvar em lote e descartar o rascunho. Por exemplo: Luna somente xhigh/max, Sol low/medium e Astra bloqueado. Provedores sem descoberta dinâmica usam o catálogo conhecido pela extensão, sem inventar esforços não anunciados.
+- A lista permitida vale para seleção manual, orquestrador automático, fallback, escalonamento, pontes e tarefas internas. Modelos novos ficam bloqueados quando o provedor está restrito; nenhum modelo ou esforço permitido resulta em bloqueio claro, sem usar o padrão oculto do CLI. A configuração `models.policy` é de máquina, desligada por padrão, e mudanças salvas aguardam o fim do turno ativo.
+- Com restrições em um provedor, a delegação usa as pontes validadas do Apotheosys, inclusive para a própria IA. Lançadores nativos de subagentes desse provedor são desabilitados nas execuções controladas para evitar escolhas fora da lista. Não é um bloqueio global de outros aplicativos/CLIs iniciados fora do Apotheosys.
+
+- Opção `security.allowChatCredentials`, desligada por padrão, permite usar credenciais fornecidas pelo usuário no chat para autenticação na demanda e no destino autorizados, sem exigir o cofre. Disponível em Acesso → Credenciais; propaga a permissão ao navegador e às pontes e atualiza a orientação de sessões retomadas. Desligar revoga a permissão nos pedidos seguintes. Credenciais literais em variáveis de ambiente de secure_exec são mascaradas na saída, sem cadastro persistente no cofre.
+
+- A árvore acompanha agentes nativos do Codex no chat direto e via ask_gpt: pai/filhos, nome, modelo real quando informado, andamento, conclusão, erro e interrupção. O histórico preserva a árvore ao reabrir. A telemetria usa os eventos nativos e os registros dos filhos da própria thread; não mistura outras conversas nem soma telemetria aos recibos de tokens.
+- O prompt orienta o Codex a dividir tarefas substanciais em frentes independentes com escopos e arquivos separados, aguardar os agentes e consolidar. A escolha de outro modelo usa sessão sem herdar o histórico completo quando suportado. Tarefas pequenas continuam diretas.
+- Chamadas GPT simultâneas não retomam a mesma thread em uso.
+
+- Cada chat oferece Pausar execução / Continuar execução. A pausa interrompe o turno, guarda pedido e fila local e conserva o progresso no histórico; a retomada fica disponível após reabrir/recarregar a conversa. Não congela processos no meio de um comando e não cancela outros chats.
+
+- A fila do projeto executa cada aba na sessão da própria conversa. Restauração de histórico antigo recupera pedidos e respostas pelos eventos visíveis e reconstrói um Livro separado, preservando os arquivos originais e evitando retomar threads compartilhadas. Pedidos remotos sem contexto isolado falham explicitamente em vez de usar a conversa de outra janela.
+- Chats executam de forma independente e simultânea por padrão. A fila única da pasta aberta passa a ser opcional (`orchestrator.singlePerProject`, desativada por padrão), sem bloquear demandas em conjuntos de repositórios diferentes.
+
+**Codex nativo, modelos reais, consumo dos agentes e execução sem consoles no Windows/WSL**
+- GPT direto e modo unificado usam o Codex CLI nativo; codex-acp deixa de ser necessário.
+- Modelos e esforços vêm de `model/list` da conta ativa, incluindo Luna, Sol, Astra, max e ultra quando disponíveis.
+- Roteamento GPT escolhe Luna para leitura, Sol para construção e Astra para tarefas críticas, respeitando o catálogo disponível e a escolha manual.
+- Execuções não interativas aplicam política explícita inclusive ao retomar sessões: leitura/edição mantêm sandbox sem pedidos humanos; automático usa revisão automática; acesso total continua sendo escolha explícita.
+- Falhas de aprovação, interrupção de processo e autenticação têm mensagens distintas. Falhas genéricas não repetem automaticamente tarefas de agentes.
+- No WSL, instalação nativa tem prioridade sobre shims Windows herdados do PATH. Mapeamentos opcionais de unidades traduzem caminhos antigos sem ampliar acesso.
+- Imagens anexadas chegam ao GPT nativo e são removidas da pasta temporária ao terminar o turno.
+- Agentes contabilizam o modelo real e descartam arquivos de resposta antigos antes de uma nova execução.
+- O lançador reconhece a instalação oficial npm do Codex e executa diretamente seu binário nativo com janela oculta. O wrapper JavaScript abria um segundo processo sem ocultação, fazendo aparecer terminais durante agentes e consultas periódicas de cota/modelos.
+- A resolução respeita a arquitetura x64/ARM64, dependências nativas e instalações antigas com vendor embutido; preserva os metadados de instalação usados pelo Codex.
+- Wrappers personalizados, instalações incompletas e execução Linux/WSL conservam o caminho de execução existente.
+- O painel soma o consumo dos agentes das pontes ao do orquestrador e preserva o nome do modelo, inclusive ao reabrir a conversa e em turnos com erro que tiveram consumo de agentes.
+- Registros antigos sem nome do modelo aparecem identificados como modelo não registrado, sem atribuição inventada. O gasto por conversa continua contando cada recibo uma única vez.
+- Estimativa de custo ausente não é tratada como custo zero; o painel informa quando o valor em dólares é parcial.
+
 ## 2.14.0
 
 **Cota do GPT visível e agentes GPT com orçamento: bem menos token gasto à toa**

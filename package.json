@@ -3,7 +3,7 @@
   "displayName": "Apotheosys",
   "description": "Central de IAs no VS Code: Claude, Gemini e GPT orquestrando agentes juntos, com regras, memória, skills e limites de uso.",
   "publisher": "matheus-local",
-  "version": "2.14.0",
+  "version": "2.14.1",
   "icon": "media/logo.png",
   "license": "MIT",
   "private": true,
@@ -445,6 +445,12 @@
           "default": true,
           "description": "Deixa os agentes buscarem e lerem páginas na internet."
         },
+        "apotheosys.security.allowChatCredentials": {
+          "type": "boolean",
+          "default": false,
+          "scope": "machine",
+          "description": "Permite à IA usar credenciais fornecidas pelo usuário no chat para fazer login no serviço e na demanda autorizados, sem exigir o cofre. Esses valores entram no contexto enviado ao provedor de IA e podem ficar no histórico. Não autoriza publicação das credenciais nem substitui políticas próprias do modelo."
+        },
         "apotheosys.limits.autoSwitch": {
           "type": "boolean",
           "default": true,
@@ -466,6 +472,14 @@
           "type": "string",
           "default": "",
           "description": "Caminho do Codex CLI (GPT). Vazio = 'codex' do PATH."
+        },
+        "apotheosys.wsl.pathMappings": {
+          "type": "object",
+          "default": {},
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "No VS Code conectado ao WSL, traduz caminhos Windows em prompts antigos para Linux. Exemplo: {\"X:\":\"/\"} se X: aponta para a raiz desta distribuição. Não amplia as pastas autorizadas."
         },
         "apotheosys.codexAcpPath": {
           "type": "string",
@@ -783,8 +797,131 @@
         },
         "apotheosys.orchestrator.singlePerProject": {
           "type": "boolean",
-          "default": true,
-          "description": "Mantém um único orquestrador por projeto: cada aba ou janela aberta no mesmo projeto atua como um chat-agente que envia pedidos ao orquestrador único daquele projeto."
+          "default": false,
+          "description": "Opcional: coloca os chats da pasta aberta no VS Code em uma fila e executa um turno por vez. Desligado por padrão para permitir demandas simultâneas, inclusive em conjuntos de repositórios diferentes. Cada chat mantém sua própria sessão e histórico."
+        },
+        "apotheosys.models.policy": {
+          "type": "object",
+          "default": {},
+          "scope": "machine",
+          "additionalProperties": false,
+          "properties": {
+            "claude": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "models": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "efforts": {
+                        "type": "array",
+                        "uniqueItems": true,
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "minimal",
+                            "low",
+                            "medium",
+                            "high",
+                            "xhigh",
+                            "max",
+                            "ultra"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "gpt": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "models": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "efforts": {
+                        "type": "array",
+                        "uniqueItems": true,
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "minimal",
+                            "low",
+                            "medium",
+                            "high",
+                            "xhigh",
+                            "max",
+                            "ultra"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "gemini": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "models": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "efforts": {
+                        "type": "array",
+                        "uniqueItems": true,
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "minimal",
+                            "low",
+                            "medium",
+                            "high",
+                            "xhigh",
+                            "max",
+                            "ultra"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "description": "Modelos e esforços permitidos por provedor. Configure pela aba Modelos do chat. Quando enabled=true, somente modelos cadastrados e níveis marcados podem ser usados; novos modelos ficam bloqueados. Aplica a orquestração, pontes e tarefas internas após o turno ativo."
         }
       }
     },

@@ -73,9 +73,23 @@ Na página de [Releases](../../releases/latest):
 |---|---|---|
 | **Claude** | [Claude Code](https://claude.com/claude-code) (extensão ou CLI `claude`), logado | assinatura Claude (Pro ou Max) |
 | **Gemini** | [Antigravity](https://antigravity.google) CLI (`agy`), logado | conta Google (planos do Google AI dão mais cota) |
-| **GPT** | [Codex CLI](https://developers.openai.com/codex/cli): `npm install -g @openai/codex @agentclientprotocol/codex-acp` | conta do ChatGPT |
+| **GPT** | [Codex CLI](https://developers.openai.com/codex/cli): `npm install -g @openai/codex` | conta do ChatGPT |
 
 Basta uma para começar. Com duas ou mais, o modo unificado divide o trabalho e troca sozinho quando uma cota acaba.
+
+### VS Code conectado ao WSL
+
+Instale a extensão no destino **WSL** da janela remota e o Codex dentro da mesma distribuição (`npm install -g @openai/codex`). Confira `codex --version` e `codex login status` em um terminal WSL; o login do Windows e o do Linux podem ter estados diferentes. O GPT usa `codex exec --json`, sem precisar do adaptador `codex-acp`.
+
+Use caminhos Linux nos pedidos, por exemplo `/home/usuario/projeto`. Se uma unidade Windows aponta para a raiz dessa distribuição, é possível traduzir referências antigas configurando, nas configurações remotas:
+
+```json
+"apotheosys.wsl.pathMappings": { "X:": "/" }
+```
+
+Só configure essa tradução se esse for o mapeamento real da unidade. Ela não libera acesso a novas pastas. `apotheosys.access.folders` continua controlando as pastas extras. Uma janela local que abre a unidade de rede não equivale a uma janela conectada ao WSL.
+
+O catálogo e os esforços de raciocínio são consultados na conta ativa. No modo unificado e nas consultas GPT, Luna é preferido para tarefas simples, Sol para implementação e Astra para trabalho crítico, quando disponíveis. A escolha manual de modelo é respeitada. O modo automático usa revisão automática para pedidos de aprovação; leitura e edição limitadas mantêm o sandbox sem depender de confirmação humana no terminal não interativo. Uma rejeição de aprovação é reportada como tal.
 
 No painel **IAs** da Central, cada uma tem um botão de *Instalar* ou *Conectar*. Depois do login ela aparece sozinha. Se o programa estiver num lugar fora do padrão, aponte o caminho em `apotheosys.claudePath`, `apotheosys.path` (agy) ou `apotheosys.codexPath`.
 
@@ -158,7 +172,11 @@ O que a IA consegue fazer:
 - **ler e agir:** abrir, clicar, digitar, rolar, tirar print, esperar algo aparecer;
 - **enviar arquivos:** anexa o `.aab`/`.apk` no Play Console ou um `.zip` na AWS, mesmo quando o campo fica escondido atrás de um botão;
 - **guiar:** destaca o campo com uma borda e um balão ("Cole aqui a Access Key") em vez de fazer sozinha;
-- **passar a vez:** em senha, 2FA, chave secreta, captcha ou pagamento, aparece no topo da página uma faixa com o que fazer e o botão **Pronto, pode continuar**. A IA nunca pede senha no chat nem lê o que você digitou.
+- **passar a vez:** por padrão, em senha, 2FA, chave secreta, captcha ou pagamento, aparece no topo da página uma faixa com o que fazer e o botão **Pronto, pode continuar**.
+
+Em **Configurações do chat → Acesso → Credenciais**, a opção **Permitir credenciais fornecidas no chat** (`apotheosys.security.allowChatCredentials`, desligada por padrão) permite que a IA use a conta/senha/chave que você fornecer para entrar no serviço e executar a demanda autorizados, sem exigir cadastro no cofre. A permissão é enviada também aos agentes e às ferramentas do navegador, inclusive ao retomar sessões. Ao desligar, a autorização é revogada nos pedidos seguintes. Se houver um turno ativo, a configuração das ferramentas será aplicada ao fim dele.
+
+Com essa opção, os valores entram no contexto enviado ao provedor de IA e podem permanecer no histórico do chat. A IA é instruída a não publicar nem repetir credenciais ou guardá-las em memória, regras e código. O cofre continua disponível; a opção não substitui as políticas próprias do modelo nem as regras de confirmação de outras ações.
 
 Antes de publicar uma versão para usuários finais, pagar, enviar mensagens ou apagar recursos, ela pede confirmação.
 
@@ -192,6 +210,16 @@ As IAs nunca recebem o valor de uma chave:
   - tokens por pedido e quanto veio do cache;
   - gasto por IA;
   - as conversas mais caras e os arquivos mais relidos.
+
+### Modelos e esforços permitidos
+
+Em **Configurações do chat → Modelos**, ative os limites do provedor, marque os modelos e os esforços que quer permitir e clique em **Salvar limites**. Você pode, por exemplo, permitir Luna somente em `xhigh`/`max`, Sol em `low`/`medium` e desligar Astra. **Descartar alterações** abandona apenas o rascunho da tela. Cada provedor tem uma lista independente; Claude/GPT oferecidos pelo Antigravity ficam no catálogo dessa conexão.
+
+**Atualizar catálogo** consulta novamente a conexão. A tela mostra somente os modelos e níveis registrados; Claude e provedores sem descoberta dinâmica usam a lista conhecida pela extensão. Se o catálogo não informar esforço, a tela explica isso em vez de oferecer níveis inventados. Quando os limites estão ativos, modelos novos começam bloqueados e um modelo sem nenhum esforço marcado fica indisponível.
+
+A configuração `apotheosys.models.policy` é da máquina e vem sem restrições adicionais. Ela vale para o seletor manual, o roteamento automático, fallback, escalonamento, pontes e tarefas internas de memória/resumo. Pedidos explícitos fora da lista são recusados antes de iniciar o agente; se não sobrar combinação permitida, o provedor fica indisponível. Alterações salvas durante uma execução entram após o turno ativo, sem interrompê-lo.
+
+Com limites ativos, o Apotheosys oferece a ponte da própria IA e usa suas chamadas validadas para dividir o trabalho. Os lançadores nativos de subagentes desse provedor são desabilitados nas execuções controladas para evitar uma escolha interna fora da lista. A restrição se aplica ao fluxo do Apotheosys; não é uma política global para outros aplicativos, ferramentas externas ou CLIs iniciados fora dele.
 
 ### Atalhos
 

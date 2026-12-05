@@ -5,6 +5,16 @@ const { orchestratorPrompt } = require('../orchestrator/prompt');
 
 const DASH_RE = /[\u2013\u2014]/;
 
+test('Codex recebe instruções de agentes nativos, escopos independentes, espera e modelo por parte', () => {
+  const prompt = orchestratorPrompt({ cwd: '/repo', lead: 'gpt', helpers: {}, access: { level: 'auto' } });
+  assert.match(prompt, /Agentes GPT nativos/);
+  assert.match(prompt, /spawn_agent/);
+  assert.match(prompt, /arquivos distintos/);
+  assert.match(prompt, /fork_turns="none"/);
+  assert.match(prompt, /aguarde os resultados/);
+  assert.match(prompt, /Não abra agentes.*alteração pequena/);
+});
+
 test('orchestratorPrompt varia conforme git, lead, repoMap, routing, verify e access.level', () => {
   const baseRepoSmall = {
     name: 'mini-app',

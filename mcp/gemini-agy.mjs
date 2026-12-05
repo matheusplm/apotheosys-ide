@@ -1,7 +1,14 @@
+import agyCli from '../lib/agy-args.js';
+const { agyArgs } = agyCli;
 import { existsSync, mkdirSync, writeFileSync, unlinkSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir, homedir } from "node:os";
 import { randomUUID } from "node:crypto";
+import modelPolicy from '../lib/model-policy.js';
+import routing from '../engines/unified.js';
+const { policy: modelLimits, catalog: modelCatalog } = modelPolicy.fromEnv();
+const geminiCatalog = modelCatalog.filter(c => /^gemini:gemini/i.test(c.value));
+const allowedTiers = routing.modelsFromChoices(modelPolicy.filterChoices(geminiCatalog, modelLimits, 'gemini')).agy;
 import { serve, runChild, resolveCwd, safeOption, clampTimeout, accessLevel, validAddDirs, proc, text, conversationContext, CONTEXT_PARAM, ESCALATE_TAIL, ESCALATE_PARAM, escalationRequest, escalatedPrompt, prefixed, commitContext, capReply, recordUsage, contextWanted } from "./lib/server.mjs";
 
 const AGY =
@@ -107,7 +114,7 @@ const TOOLS = [
         cwd: { type: "string", description: "Pasta do projeto que o Gemini pode ler (caminho absoluto)." },
         mode: { type: "string", enum: ["plan", "edit", "accept-edits", "auto"], description: "plan (padrao) so le. edit, accept-edits e auto editam, se o usuario liberou." },
         model: { type: "string", description: "Modelo opcional (veja 'agy models')." },
-        effort: { type: "string", enum: ["low", "medium", "high", "xhigh", "max"], description: "Esforco de raciocinio opcional." },
+        effort: { type: "string", enum: modelPolicy.LEVELS, description: "Esforco de raciocinio opcional, conforme o catálogo e os limites configurados." },
         peso: {
           type: "string",
           enum: ["leve", "normal"],
@@ -167,25 +174,6 @@ function writeSettingsFile(denyRules, allowRules) {
 
 // plan: só lê (escrita negada de verdade). accept-edits: edita só no projeto. Terminal só no sandbox.
 // auto (só com acesso total): pula as permissões, porque o modo auto não existe em toda conta.
-function agyArgs({ mode, access, body, timeout, model, effort, addDirs, settingsFile, cwd, conversation }) {
-  // ALLOWED_MODES só deixa chegar "auto" com acesso total; a checagem dupla é defesa
-  const skip = mode === "auto" && access === "full";
-  const args = ["-p", body, "--output-format", "json"];
-  if (conversation) args.push("--conversation", conversation);
-  if (skip) args.push("--dangerously-skip-permissions");
-  else {
-    args.push("--mode", mode === "auto" ? "plan" : mode);
-    // terminal só dentro do sandbox do agy (sem gravar e sem rede)
-    if (SANDBOX_COMMANDS) args.push("--sandbox");
-  }
-  if (settingsFile) args.push("--settings", settingsFile);
-  args.push("--print-timeout", `${timeout}s`);
-  const dirs = [...(mode === "accept-edits" && cwd ? [cwd] : []), ...(addDirs || [])];
-  [...new Set(dirs)].forEach((d) => args.push("--add-dir", d));
-  if (model) args.push("--model", model);
-  if (effort) args.push("--effort", effort);
-  return args;
-}
 
 async function askGemini(a, ctx) {
   if (!a.prompt || typeof a.prompt !== "string") return text("Falta o 'prompt'.", true);
@@ -203,10 +191,24 @@ async function askGemini(a, ctx) {
       lightNote = `[peso leve: usei ${model}]\n\n`;
     }
   }
-  if (effort && !["low", "medium", "high", "xhigh", "max"].includes(effort)) return text(`Esforço inválido: ${effort}.`, true);
+  if (effort && !modelPolicy.LEVELS.includes(effort)) return text(`Esforço inválido: ${effort}.`, true);
+  if (modelPolicy.restricted(modelLimits, 'gemini') && !a.model) {
+    const selected = allowedTiers[lightNote ? 'rapido' : 'construcao'];
+    if (selected) { model = selected.model; if (!a.effort) effort = selected.effort; }
+  }
+  try { ({ model, effort } = modelPolicy.resolve('gemini', model, effort, geminiCatalog, modelLimits, { explicitModel: !!a.model, explicitEffort: !!a.effort })); }
+  catch (e) { return text(e.message, true); }
+  if (lightNote) lightNote = `[peso leve: usei ${model}${effort ? ' ' + effort : ''}]\n\n`;
   // degrau atual na escada de escalonamento: leve (flash) -> normal -> esforço alto
   const rung = lightNote ? "leve" : ["high", "xhigh", "max"].includes(effort || "") ? "alto" : "normal";
-  const nextUp = a.escalar === false ? null : rung === "leve" ? { peso: "normal", label: "o modelo normal" } : rung === "normal" ? { peso: "normal", effort: "high", label: "esforço alto" } : null;
+  let nextUp = a.escalar === false ? null : rung === "leve" ? { peso: "normal", label: "o modelo normal" } : rung === "normal" ? { peso: "normal", effort: "high", label: "esforço alto" } : null;
+  if (nextUp && modelPolicy.restricted(modelLimits, 'gemini')) {
+    try {
+      const candidate = nextUp.effort ? { model, effort: nextUp.effort } : allowedTiers.construcao || { model, effort };
+      const selected = modelPolicy.resolve('gemini', candidate.model, candidate.effort, geminiCatalog, modelLimits, { explicitModel: true, explicitEffort: true });
+      nextUp = selected.model === model && selected.effort === effort ? null : { ...nextUp, ...selected };
+    } catch { nextUp = null; }
+  }
   const timeout = clampTimeout(a.timeout_seconds, DEFAULT_TIMEOUT_S);
   const access = accessLevel();
   const allowed = ALLOWED_MODES[access] || ["plan"];
@@ -215,6 +217,7 @@ async function askGemini(a, ctx) {
   const wanted = rawMode === "edit" ? "accept-edits" : rawMode;
   const mode = allowed.includes(wanted) ? wanted : wanted === "auto" && allowed.includes("accept-edits") ? "accept-edits" : "plan";
   const downgraded = mode === "plan" && wanted !== "plan";
+  const restrictedModels = modelPolicy.restricted(modelLimits, 'gemini');
   const skipping = mode === "auto";
   const guard = skipping
     ? ""
@@ -227,7 +230,8 @@ async function askGemini(a, ctx) {
   let settingsFile = null;
   const viaCmd = proc.resolveCommand(AGY).viaCmd;
   try {
-    if (!skipping) settingsFile = writeSettingsFile(mode === "accept-edits" ? DENY_EDITS : DENY_READONLY, ALLOW_SANDBOXED);
+    if (!skipping) settingsFile = writeSettingsFile([...(mode === "accept-edits" ? DENY_EDITS : DENY_READONLY), ...(restrictedModels ? ['invoke_subagent(*)'] : [])], ALLOW_SANDBOXED);
+    else if (restrictedModels) settingsFile = writeSettingsFile(['invoke_subagent(*)'], []);
     const convKey = conversationKey(cwd, mode, model);
     const prev = reusable(convKey, a.nova_conversa === true);
     // montado a cada tentativa: numa conversa nova (ou que não reabriu) o contexto vai inteiro
@@ -252,7 +256,7 @@ async function askGemini(a, ctx) {
       return body;
     };
     const run = (conversation) =>
-      runChild(AGY, agyArgs({ mode, access, body: bodyFor(conversation), timeout, model, effort, addDirs: validAddDirs(), settingsFile, cwd, conversation }), {
+      runChild(AGY, agyArgs({ mode, access, sandboxCommands: SANDBOX_COMMANDS, body: bodyFor(conversation), timeout, model, effort, addDirs: validAddDirs(), settingsFile, cwd, conversation }), {
         cwd,
         timeoutMs: (timeout + 30) * 1000,
         ctx,
@@ -312,7 +316,7 @@ async function askGemini(a, ctx) {
         if (!nextUp) return text(`[O Gemini (${model || "padrão"}, esforço ${effort || "padrão"}) pediu um modelo maior, mas este já é o degrau mais alto. O que ele disse:]\n\n${esc}`);
         ctx.progress(`Gemini pediu escalonamento: subindo para ${nextUp.label}`);
         const up = await askGemini(
-          { ...a, model: undefined, peso: nextUp.peso, effort: nextUp.effort || a.effort, nova_conversa: true, prompt: escalatedPrompt(a.prompt, `o Gemini ${model || ""} (${rung})`.replace("  ", " "), esc) },
+          { ...a, model: nextUp.model, peso: nextUp.peso, effort: nextUp.effort || a.effort, nova_conversa: true, prompt: escalatedPrompt(a.prompt, `o Gemini ${model || ""} (${rung})`.replace("  ", " "), esc) },
           ctx
         );
         return prefixed(up, `[escalei o Gemini de ${rung} para ${nextUp.label}: ${esc.split(/\r?\n/)[0].slice(0, 200)}]\n\n`);

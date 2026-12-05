@@ -1,7 +1,11 @@
 import { serve, runChild, resolveCwd, safeOption, clampTimeout, accessLevel, validAddDirs, text, conversationContext, CONTEXT_PARAM, ESCALATE_TAIL, ESCALATE_PARAM, escalationRequest, nextRung, escalatedPrompt, prefixed, commitContext, capReply, recordUsage, contextWanted } from "./lib/server.mjs";
 
+import modelPolicy from '../lib/model-policy.js';
+const { policy: modelLimits, catalog: modelCatalog } = modelPolicy.fromEnv();
+const allowedModels = modelPolicy.filterChoices(modelCatalog.filter(c => c.value.startsWith('claude:')), modelLimits, 'claude');
+const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 // degraus do escalonamento: o agente que responder ESCALAR sobe um
-const CLAUDE_LADDER = ["haiku", "sonnet", "opus"];
+const CLAUDE_LADDER = ["haiku", "sonnet", "opus"].filter(m => !modelPolicy.restricted(modelLimits, 'claude') || allowedModels.some(c => c.value === 'claude:' + m));
 
 const CLAUDE = process.env.CLAUDE_PATH || "claude";
 const DEFAULT_TIMEOUT_S = clampTimeout(process.env.CLAUDE_TIMEOUT_S, 900);
@@ -56,6 +60,7 @@ const TOOLS = [
         cwd: { type: "string", description: "Pasta do projeto (caminho absoluto)." },
         mode: { type: "string", enum: ["plan", "edit"], description: "plan (padrão) só lê; edit pode editar arquivos." },
         model: { type: "string", description: "opus, sonnet (padrão) ou haiku." },
+        effort: { type: 'string', enum: CLAUDE_EFFORTS, description: 'Esforço permitido nas configurações de modelos.' },
         agent: { type: "string", description: "Nome opcional de um agente de .claude/agents para assumir a tarefa." },
         nova_conversa: {
           type: "boolean",
@@ -78,9 +83,15 @@ async function askClaude(a, ctx) {
     return text(`LIMITE: o Claude atingiu o limite de uso da conta há pouco (tento de novo em ~${mins} min). Delegue esta parte para outra IA conectada.`, true);
   }
   // sem modelo pedido: leitura e análise (mode plan) vão no degrau leve; o ESCALAR sobe se não der
-  const model = safeOption(a.model, "model") || (a.mode === "edit" ? "sonnet" : "haiku");
+  let model = safeOption(a.model, "model") || (a.mode === "edit" ? "sonnet" : "haiku");
+  let effort = safeOption(a.effort, 'effort');
+  const choice = modelCatalog.find(c => c.value === 'claude:' + model);
+  if (effort && !(choice && choice.efforts && choice.efforts.length ? choice.efforts : CLAUDE_EFFORTS).includes(effort)) return text(`Esforço inválido para Claude: ${effort}.`, true);
+  try { ({ model, effort } = modelPolicy.resolve('claude', model, effort, modelCatalog, modelLimits, { explicitModel: !!a.model, explicitEffort: !!a.effort })); }
+  catch (e) { return text(e.message, true); }
   if (!MODELS.test(model)) return text(`Modelo desconhecido: ${model}. Use opus, sonnet ou haiku.`, true);
   const agent = safeOption(a.agent, "agent");
+  if (agent && modelPolicy.restricted(modelLimits, 'claude')) return text('Com limites de modelos ativos, envie o pacote no prompt sem escolher um agente nativo com configuração própria.', true);
   const timeout = clampTimeout(a.timeout_seconds, DEFAULT_TIMEOUT_S);
   const access = accessLevel();
   const editing = a.mode === "edit" && access !== "plan" && access !== "ask";
@@ -91,11 +102,13 @@ async function askClaude(a, ctx) {
     permission = access === "full" ? "bypassPermissions" : access === "auto" ? "auto" : "acceptEdits";
     tools = access === "full" || access === "auto" ? "Read,Edit,Write,Glob,Grep,Bash,PowerShell,Task" : "Read,Edit,Write,Glob,Grep,Task";
   }
-  const key = [cwd, permission, tools, model, agent || ""].join("|");
+  const key = [cwd, permission, tools, model, effort || '', agent || ""].join("|");
   // escalonamento: o modelo maior continua a MESMA sessão (já tem o que o anterior leu)
   const prev = a._resumeId ? { id: a._resumeId, turns: 1 } : reusable(key, a.nova_conversa === true);
   const argsFor = (resume) => {
     const args = ["-p", "--output-format", "json", "--model", model, "--permission-mode", permission, "--strict-mcp-config", "--disable-slash-commands", "--tools", tools];
+    if (effort) args.push('--effort', effort);
+    if (modelPolicy.restricted(modelLimits, 'claude')) args.push('--disallowedTools', 'Agent,Task,TeamCreate');
     if (resume) args.push("--resume", resume);
     validAddDirs().forEach((d) => args.push("--add-dir", d));
     if (agent) args.push("--agent", agent);
@@ -106,7 +119,7 @@ async function askClaude(a, ctx) {
   const canEscalate = a.escalar !== false && !!nextRung(CLAUDE_LADDER, model.toLowerCase());
   const tail =
     "\n\nO pacote acima é o ponto de partida: leia e investigue o que mais precisar no projeto para fazer bem feito. " +
-    "Se a tarefa tiver frentes grandes e independentes, use a ferramenta Task para criar subagentes." +
+    (modelPolicy.restricted(modelLimits, 'claude') ? 'Execute somente este pacote, sem subagentes nativos. Devolva pendências específicas para o orquestrador dividir pelas pontes validadas.' : "Se a tarefa tiver frentes grandes e independentes, use a ferramenta Task para criar subagentes.") +
     (canEscalate ? ESCALATE_TAIL : "") +
     "\n\nNo final, responda só neste formato curto: RESUMO (até 5 linhas) · ARQUIVOS alterados · PENDÊNCIAS.";
   const note = a.mode === "edit" && !editing ? "\n\n[O usuário não liberou edição agora: só leia e proponha.]" : "";
@@ -114,6 +127,7 @@ async function askClaude(a, ctx) {
   const run = (resume) =>
     runChild(CLAUDE, argsFor(resume), {
       cwd,
+      env: modelPolicy.restricted(modelLimits, 'claude') ? { CLAUDE_CODE_EFFORT_LEVEL: effort || '' } : undefined,
       input: (a._resumeId ? "" : conversationContext(key, { fresh: !resume, enabled: contextWanted(a) })) + a.prompt + note + tail,
       timeoutMs: timeout * 1000,
       ctx,

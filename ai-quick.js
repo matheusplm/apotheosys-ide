@@ -5,6 +5,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { run } = require('./providers');
 const { resolveCommand } = require('./lib/proc');
+const modelPolicy = require('./lib/model-policy');
 
 function parseCandidate(text) {
   try {
@@ -61,8 +62,8 @@ function extractJson(text) {
   return extractFromBlock(s);
 }
 
-async function askClaude(exe, prompt) {
-  const r = await run(exe, ['-p', '--model', 'haiku', '--output-format', 'json', '--strict-mcp-config', '--disable-slash-commands', '--tools', '', '--no-session-persistence'], 120000, prompt);
+async function askClaude(exe, prompt, selected = {}) {
+  const r = await run(exe, ['-p', '--model', selected.model || 'haiku', ...(selected.effort ? ['--effort', selected.effort] : []), '--output-format', 'json', '--strict-mcp-config', '--disable-slash-commands', '--tools', '', '--no-session-persistence'], 120000, prompt, selected.restricted ? { CLAUDE_CODE_EFFORT_LEVEL: selected.effort || '' } : undefined);
   const outer = extractJson(r.out);
   if (!outer) throw new Error((r.err || r.out || 'sem resposta').trim().slice(-300));
   if (outer.is_error) throw new Error(String(outer.result || 'erro do Claude').slice(0, 300));
@@ -95,7 +96,7 @@ function geminiFastModel(exe) {
 
 // O --mode plan do agy não impede escrita (testado no 1.5.18): nega escrita e terminal pelas
 // regras de permissão, mantendo o resto da configuração do usuário.
-function readOnlySettingsFile() {
+function readOnlySettingsFile(restrictedModels) {
   let base = {};
   try {
     const raw = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.gemini', 'antigravity-cli', 'settings.json'), 'utf8'));
@@ -104,12 +105,13 @@ function readOnlySettingsFile() {
   const perms = base.permissions && typeof base.permissions === 'object' ? { ...base.permissions } : {};
   const deny = Array.isArray(perms.deny) ? perms.deny.slice() : [];
   ['write_file(*)', 'command(*)'].forEach((r) => !deny.includes(r) && deny.push(r));
+  if (restrictedModels && !deny.includes('invoke_subagent(*)')) deny.push('invoke_subagent(*)');
   const file = path.join(os.tmpdir(), `apotheosys-quick-settings-${crypto.randomUUID()}.json`);
   fs.writeFileSync(file, JSON.stringify({ ...base, permissions: { ...perms, deny } }), { mode: 0o600 });
   return file;
 }
 
-async function askGemini(exe, prompt, model) {
+async function askGemini(exe, prompt, model, effort, restrictedModels) {
   const chosen = model || process.env.APO_GEMINI_QUICK_MODEL || (await geminiFastModel(exe)) || '';
   // via cmd.exe (shim .cmd) quebra de linha corta o argumento: manda o pedido num arquivo
   let spill = null;
@@ -121,9 +123,10 @@ async function askGemini(exe, prompt, model) {
   }
   let settings = null;
   try {
-    settings = readOnlySettingsFile();
+    settings = readOnlySettingsFile(restrictedModels);
     const args = ['-p', body, '--output-format', 'text', '--mode', 'plan', '--settings', settings, '--print-timeout', '100s'];
     if (chosen && !String(chosen).startsWith('-') && !/[\r\n\0]/.test(String(chosen))) args.push('--model', String(chosen));
+    if (effort) args.push('--effort', effort);
     const r = await run(exe, args, 130000);
     const j = extractJson(r.out);
     if (!j && r.code !== 0) throw new Error((r.err || r.out || 'sem resposta').trim().slice(-300));
@@ -138,10 +141,10 @@ async function askGemini(exe, prompt, model) {
   }
 }
 
-async function askGpt(exe, prompt) {
+async function askGpt(exe, prompt, selected = {}) {
   const file = path.join(os.tmpdir(), `apotheosys-quick-${crypto.randomUUID()}.txt`);
   try {
-    const r = await run(exe, ['exec', '--skip-git-repo-check', '--ephemeral', '-s', 'read-only', '-o', file, '-'], 150000, prompt);
+      const r = await run(exe, ['exec', '--skip-git-repo-check', '--ephemeral', '-s', 'read-only', '-c', 'approval_policy="never"', '-c', `model_reasoning_effort="${selected.effort || 'low'}"`, ...(selected.model ? ['-m', selected.model] : []), ...(selected.restricted ? ['-c', 'features.multi_agent=false', '-c', 'features.multi_agent_v2=false'] : []), '-o', file, '-'], 150000, prompt);
     let last = '';
     try {
       last = fs.readFileSync(file, 'utf8');
@@ -157,14 +160,23 @@ async function askGpt(exe, prompt) {
 }
 
 const ASKERS = {
-  claude: (x, p) => askClaude(x.claudeExe, p),
-  gemini: (x, p) => askGemini(x.agyExe, p, x.geminiModel),
-  gpt: (x, p) => askGpt(x.gptExe, p),
+  claude: (x, p) => askClaude(x.claudeExe, p, quickSelection(x, 'claude', 'haiku')),
+  gemini: (x, p) => { const selected = quickSelection(x, 'gemini', x.geminiModel); return askGemini(x.agyExe, p, selected.model, selected.effort, selected.restricted); },
+  gpt: (x, p) => askGpt(x.gptExe, p, quickSelection(x, 'gpt')),
 };
+
+function quickSelection(x, id, preferred) {
+  const restricted = modelPolicy.restricted(x.modelPolicy, id);
+  if (!restricted) return { model: preferred || null };
+  const choices = modelPolicy.filterChoices((x.modelCatalog || []).filter(c => c.value.startsWith(id + ':')), x.modelPolicy, id);
+  const light = choices.find(c => /luna|mini|nano|haiku|flash|lite/i.test(c.value)) || choices[0];
+  return { ...modelPolicy.resolve(id, light && light.value, 'low', x.modelCatalog, x.modelPolicy), restricted };
+}
 const EXE_KEY = { claude: 'claudeExe', gemini: 'agyExe', gpt: 'gptExe' };
 
 function isAvailable(id, x) {
   if (!x[EXE_KEY[id]]) return false;
+  if (modelPolicy.restricted(x.modelPolicy, id) && !modelPolicy.filterChoices((x.modelCatalog || []).filter(c => c.value.startsWith(id + ':')), x.modelPolicy, id).length) return false;
   if (x.available !== undefined && x.available !== null) {
     if (typeof x.available === 'function' && !x.available(id)) return false;
     if (Array.isArray(x.available) && !x.available.includes(id)) return false;

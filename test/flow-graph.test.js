@@ -65,6 +65,35 @@ function update(t, u) {
   });
 }
 
+test('árvore Codex coloca irmãos no mesmo nível e conserva pai, modelo e estado dos netos', () => {
+  const { mgr, f } = loadFlow();
+  const add = (id, parent, name, status = 'in_progress') => {
+    const t = { data: { kind: 'gpt', nativeAgent: true, nativeName: name, nativeParentId: parent, status, rawInput: { model: 'gpt-6-luna' } }, node: fakeEl() };
+    mgr.agentNode(t, id); return t;
+  };
+  const parent = { data: { kind: 'gpt', title: 'Implementação', status: 'in_progress', nativePromptKey: 'pedido-1' }, node: fakeEl() };
+  mgr.agentNode(parent, 'bridge-parent');
+  add('codex:alpha', 'bridge-parent', 'API');
+  add('codex:beta', 'bridge-parent', 'Portal', 'completed');
+  add('codex:gamma', 'codex:alpha', 'Revisão', 'failed');
+  const row = f.rows.find(r => r.nodes.some(n => n.id === 'codex:alpha'));
+  assert.ok(row.nodes.some(n => n.id === 'codex:beta'));
+  assert.equal(f.nodes.get('codex:gamma').parentId, 'codex:alpha');
+  assert.equal(f.nodes.get('codex:gamma').status, 'failed');
+  assert.equal(f.nodes.get('codex:beta').title, 'GPT · Portal');
+  assert.equal(f.nodes.get('codex:alpha').model, 'gpt-6-luna');
+});
+
+test('árvore reconhece root como orquestrador e agrupa agentes com pai desconhecido', () => {
+  const {mgr,f}=loadFlow();assert.ok(f.nodes.has('root'));
+  for(const [id,parent] of [['a','root'],['b','root'],['c','missing'],['d','missing']]) {
+    mgr.agentNode({data:{kind:'gpt',nativeAgent:true,nativeParentId:parent,status:'in_progress'},node:fakeEl()},id);
+  }
+  assert.equal(f.nodes.get('a').parentId,'root');assert.equal(f.nodes.get('b').parentId,'root');
+  assert.equal(f.nodes.get('c').parentId,null);assert.equal(f.nodes.get('d').parentId,null);
+  assert.ok(f.rows.some(row=>['a','b','c','d'].every(id=>row.nodes.some(n=>n.id===id))));
+});
+
 test('desenho: agente em segundo plano do Claude segue rodando depois do fim da resposta até avisar que terminou', () => {
   const { mgr, f } = loadFlow();
   const t = { data: {}, node: fakeEl() };

@@ -377,8 +377,13 @@
         const f = (curTurn && curTurn._flow) || createFlow();
         const last = f.rows[f.rows.length - 1];
         const parallel = last && last.agents && last.nodes.some((n) => n.status === 'running');
-        const node = makeNode(f, id, { status: 'running', eng: d.kind === 'agent' ? 'claude' : d.kind, tool: t });
-        if (parallel) {
+        const parentId = d.nativeParentId && f.nodes.has(d.nativeParentId) ? d.nativeParentId : null;
+        const node = makeNode(f, id, { status: 'running', eng: d.kind === 'agent' ? 'claude' : d.kind, tool: t, parentId });
+        const parentRow = parentId ? f.rows.findIndex(r => r.nodes.some(n => n.id === parentId)) : -1;
+        if (parentRow >= 0 && f.rows[parentRow + 1] && f.rows[parentRow + 1].agents) {
+          const row = f.rows[parentRow + 1];
+          row.el.appendChild(node.el); row.nodes.push(node); scheduleDraw(f);
+        } else if (parallel && !parentId) {
           last.el.appendChild(node.el);
           last.nodes.push(node);
           scheduleDraw(f);
@@ -405,7 +410,7 @@
         n.model = ri.model ? String(ri.model).replace(/^gemini-/, '') : '';
         n.sub = deps.cleanTitle(d.title || '');
       } else if (d.kind === 'gpt') {
-        n.title = 'GPT';
+        n.title = d.nativeAgent ? `GPT · ${d.nativeName || 'subagente'}` : 'GPT';
         n.model = ri.model || '';
         n.sub = deps.cleanTitle(d.title || '');
       } else {
@@ -414,6 +419,7 @@
         n.sub = deps.cleanTitle(d.title || '');
       }
       n.actions = s.toolUses != null ? s.toolUses : (t.sub && t.sub.count) || 0;
+      if (s.startedAt) n.start = s.startedAt;
       n.tokens = s.tokens || 0;
       if (s.activity) n.activity = s.activity;
       if (s.model) n.model = prettyModel(s.model);
@@ -422,7 +428,7 @@
         if (d.status === 'completed' || d.status === 'failed') n.end = n.start + s.durationMs;
         else if (!n.end) n.start = Math.min(n.start, Date.now() - s.durationMs);
       }
-      let st = d.status === 'completed' ? 'done' : d.status === 'failed' ? 'failed' : 'running';
+      let st = d.nativeStopped ? 'stopped' : d.status === 'completed' ? 'done' : d.status === 'failed' ? 'failed' : 'running';
       // Gemini (invoke_subagent): a chamada "conclui" na hora e o subagente segue; o fim vem pelo leitor
       // do agy. Agente em segundo plano do Claude: o fim vem pelo próprio aviso de conclusão (vale)
       if (d.asyncAgent && !d.background && st === 'done' && !t.returned) st = 'running';
@@ -584,14 +590,16 @@
       const edgeSpecs = [];
       const want = new Set();
       for (let r = 1; r < f.rows.length; r++) {
-        const prev = f.rows[r - 1].nodes;
         const curr = f.rows[r].nodes;
+        const prev = [...new Set([...f.rows[r - 1].nodes, ...curr.map(n => f.nodes.get(n.parentId)).filter(Boolean)])];
         for (let i = 0; i < prev.length; i++) {
           const a = prev[i];
           const ra = rects.get(a.id);
           if (!ra) continue;
           for (let j = 0; j < curr.length; j++) {
             const b = curr[j];
+            if (!b.parentId && !f.rows[r - 1].nodes.includes(a)) continue;
+            if (b.parentId && b.parentId !== a.id) continue;
             const rb = rects.get(b.id);
             if (!rb) continue;
             const key = a.id + '>' + b.id;

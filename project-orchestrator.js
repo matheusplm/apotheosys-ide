@@ -527,8 +527,7 @@ class ProjectOrchestrator {
       .filter((c) => c.channelId !== activeChannelId)
       .map((c) => {
         const st = c.status === 'running' ? 'orquestrando' : c.status === 'queued' ? 'na fila' : 'ocioso';
-        const suffix = c.lastPrompt ? `: "${c.lastPrompt.slice(0, 60)}"` : '';
-        return `${c.label} (${c.channelId}, ${st}${c.isRemote ? ', outra janela' : ''}${suffix})`;
+        return `${c.label} (${c.channelId}, ${st}${c.isRemote ? ', outra janela' : ''})`;
       });
     const parts = [
       `[Orquestrador único do projeto "${this.projectName}" · Canal remetente: ${activeName} (${activeChannelId}).`,
@@ -539,7 +538,7 @@ class ProjectOrchestrator {
     if (this.queue.length) {
       parts.push(`Há ${this.queue.length} pedido(s) aguardando na fila de outros chats deste projeto.`);
     }
-    parts.push('Decida o que fazer e responda diretamente para o canal remetente.]');
+    parts.push('Use somente o histórico e o Livro deste canal. Outros chats são tarefas independentes; não responda a eles com project_chat_notify para substituir a resposta a este pedido.]');
     return parts.join(' ');
   }
 

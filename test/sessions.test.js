@@ -1,4 +1,5 @@
 'use strict';
+const { transcriptFromEvents } = require('../sessions');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -9,6 +10,20 @@ const { SessionStore } = require('../sessions');
 function tmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'apo-sessions-'));
 }
+
+test('recupera pedido original e respostas pelo histórico visível, sem transcript de outra aba', () => {
+  assert.deepEqual(transcriptFromEvents([
+    { type: 'user', text: 'melhorar pipeline' },
+    { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { text: 'Inspeção ' } } },
+    { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { text: 'concluída.' } } },
+    { type: 'turnEnd' },
+    { type: 'user', text: 'Continue' },
+  ]), [
+    { role: 'user', text: 'melhorar pipeline' },
+    { role: 'assistant', text: 'Inspeção concluída.' },
+    { role: 'user', text: 'Continue' },
+  ]);
+});
 
 test('salva, lista pelo índice e apaga', () => {
   const dir = tmpDir();

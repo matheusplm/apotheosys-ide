@@ -90,10 +90,105 @@ function harness() {
   for (const f of ['shared/utils.js', 'chat/markdown.js', 'chat/flow-graph.js', 'main.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'media', f), 'utf8'), ctx, { filename: f });
   const send = (data) => (listeners.message || []).forEach((fn) => fn({ data }));
   const texts = () => made.map((e) => String(e.__store.textContent || '') + String(e.__store.innerHTML || ''));
-  return { send, texts, made, byId, ctx };
+  return { send, texts, made, byId, ctx, posted };
 }
 
+test('pausa mostra interrupção pendente e permite continuar depois de reabrir a conversa', () => {
+  const h = harness();
+  h.send({ type: 'busy', busy: true });
+  h.byId.pauseExecution.dispatch('click');
+  assert.equal(h.posted.at(-1).type, 'pause');
+  h.send({ type: 'pauseState', paused: true });
+  assert.equal(h.byId.pauseExecution.disabled, true);
+  assert.equal(h.byId.pauseExecution.textContent, 'Pausando…');
+  h.send({ type: 'busy', busy: false });
+  assert.equal(h.byId.pauseExecution.textContent, 'Continuar execução');
+  assert.equal(h.byId.pauseExecution.disabled, false);
+  h.byId.pauseExecution.dispatch('click');
+  assert.equal(h.posted.at(-1).type, 'resumePaused');
+  const reopened = harness();
+  reopened.send({ type: 'session', paused: true });
+  assert.equal(reopened.byId.pauseExecution.hidden, false);
+  assert.equal(reopened.byId.pauseExecution.textContent, 'Continuar execução');
+});
+
 const user = { type: 'user', text: 'refatora o loader de fases' };
+
+test('configurações mostram modelos e só esforços do catálogo, com controles acessíveis e ações por provedor', () => {
+  const h = harness();
+  h.send({type:'session',modelCatalog:[{id:'gpt',name:'GPT',models:[{value:'gpt:luna',name:'Luna',efforts:['low','xhigh']}]}],modelPolicy:{gpt:{enabled:true,models:{'gpt:luna':{enabled:true,efforts:['xhigh']}}}}});
+  h.send({type:'showSettings',tab:'modelos'});
+  const settings=h.byId.settings;
+  assert.match(settings.innerHTML,/Modelos e esforços permitidos/);
+  assert.match(settings.innerHTML,/data-model-effort="xhigh"/);
+  assert.doesNotMatch(settings.innerHTML,/data-model-effort="ultra"/);
+  assert.match(settings.innerHTML,/aria-pressed="false"[^>]+data-model-effort="low"/);
+  const button={disabled:false,dataset:{modelProvider:'gpt',modelValue:'gpt:luna',modelEffort:'low',modelAllowed:'true'}};
+  settings.dispatch('click',{target:{closest:()=>button}});
+  assert.notEqual(h.posted.at(-1) && h.posted.at(-1).type,'setModelPolicy');
+  assert.match(settings.innerHTML,/Há alterações não salvas/);
+  settings.dispatch('click',{target:{closest:()=>({disabled:false,dataset:{modelSave:'true'}})}});
+  assert.equal(h.posted.at(-1).type,'setModelPolicy');
+  assert.equal(h.posted.at(-1).actions[0].provider,'gpt');
+  assert.equal(h.posted.at(-1).actions[0].effort,'low');
+  assert.equal(h.posted.at(-1).actions[0].allowed,true);
+  h.send({type:'modelPolicySaved',policy:{}});
+  assert.doesNotMatch(settings.innerHTML,/Há alterações não salvas/);
+});
+test('chat e replay exibem subagentes Codex nativos com nomes e estados', () => {
+  const events = [user, { type: 'update', update: { sessionUpdate: 'tool_call', toolCallId: 'gpt-parent', kind: 'gpt', nativePromptKey: 'key-1', status: 'in_progress', title: 'Implementar' } },
+    { type: 'update', update: { sessionUpdate: 'codex_agents', rootId: 'root-thread', promptKey: 'key-1', list: [
+      { id: 'child-alpha', parentId: 'root-thread', name: 'API', model: 'gpt-6-luna', status: 'completed', result: 'API pronta' },
+      { id: 'child-beta', parentId: 'root-thread', name: 'Portal', model: 'gpt-6.2-sol', status: 'failed', result: 'Teste falhou' },
+    ] } }, { type: 'turnEnd', stopReason: 'end_turn' }];
+  const live = harness(); events.forEach(e => live.send(e));
+  assert.ok(live.texts().some(x => x.includes('GPT · API')));
+  assert.ok(live.texts().some(x => x.includes('GPT · Portal')));
+  const replay = harness(); replay.send({ type: 'replay', events });
+  assert.ok(replay.texts().some(x => x.includes('GPT · API')));
+});
+test('painel soma agentes GPT por modelo em execução e replay sem duplicar recibos', () => {
+  const end = { type: 'turnEnd', usage: { input: 100, output: 10, costUsd: 1, byModel: { 'claude-opus': { tokens: 110, costUsd: 1 } } }, agents: {
+    gpt: { tokens: 350, input: 100, output: 50, cacheRead: 200, costUsd: 0, costIncomplete: true, byModel: { 'gpt-6.2-astra': { tokens: 350 } } },
+  } };
+  const h = harness();
+  h.byId.usagePop.hidden = false;
+  h.send(end);
+  const html = h.byId.usagePop.__store.innerHTML;
+  assert.match(html, /gpt-6.2-astra/);
+  assert.match(html, /claude-opus/);
+  assert.match(html, /Custo parcial/);
+  const replay = harness();
+  replay.byId.usagePop.hidden = false;
+  replay.send({ type: 'replay', events: [user, end] });
+  assert.equal(replay.byId.usagePop.__store.innerHTML, html);
+  assert.equal(end.usage.input, 100);
+  const combined = h.ctx.ApoUtils.usageWithAgents(end.usage, end.agents);
+  assert.equal(combined.input, 200);
+  assert.equal(combined.output, 60);
+  assert.equal(combined.cacheRead, 200);
+  assert.equal(combined.costUsd, 1);
+  assert.equal(combined.byModel['gpt-6.2-astra'].tokens, 350);
+});
+
+test('rodapé deixa explícito que agentes estão incluídos no total e cache usa entrada consolidada', () => {
+  const h=harness();h.send(user);
+  h.send({type:'update',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Feito'}}});
+  h.send({type:'turnEnd',usage:{input:10000,output:100},agents:{gpt:{tokens:50000,input:10000,cacheRead:39000,output:1000}}});
+  const text=h.texts().join('\n');
+  assert.match(text,/59k entrada/);assert.match(text,/66% do cache/);
+  assert.match(text,/inclui agentes: 50k tokens/);
+});
+
+test('painel apresenta agentes mesmo quando o turno falha e identifica modelo legado desconhecido', () => {
+  const h = harness();
+  h.byId.usagePop.hidden = false;
+  h.send({ type: 'turnEnd', stopReason: 'error', agents: { gpt: { tokens: 25, input: 20, output: 5 } } });
+  const html = h.byId.usagePop.__store.innerHTML;
+  assert.match(html, /GPT \(agentes; modelo não registrado\)/);
+  assert.doesNotMatch(html, /gpt-6\.2-astra/);
+});
+
 const tool = (status) => ({ type: 'update', update: { sessionUpdate: 'tool_call', toolCallId: 't1', kind: 'execute', title: 'flutter test', status } });
 
 test('chat: conversa reaberta com o último pedido pela metade mostra o motivo e não deixa nada "rodando"', () => {

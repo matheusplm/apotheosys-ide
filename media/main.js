@@ -37,6 +37,15 @@
   const cfgBtn = $('cfgBtn');
   const acctsBtn = $('accts');
   const post = (m) => vscode.postMessage(m);
+  let executionPaused = false;
+  function renderPauseExecution() {
+    const button = $('pauseExecution');
+    if (!button) return;
+    button.hidden = !busy && !executionPaused;
+    button.disabled = executionPaused && busy;
+    button.textContent = executionPaused ? (busy ? 'Pausando…' : 'Continuar execução') : 'Pausar execução';
+    button.title = executionPaused ? 'Retomar o pedido com o progresso salvo deste chat' : 'Interromper o turno e salvar o pedido e o progresso para retomar depois';
+  }
 
   if (msgs) {
     msgs.setAttribute('aria-live', 'polite');
@@ -69,6 +78,11 @@
   const ICON_FILE = '<svg viewBox="0 0 16 16" class="ic" aria-hidden="true"><path d="M4 1.5h5L12.5 5v9.5h-8.5z M9 1.5V5h3.5" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg>';
 
   let orchestrators = [];
+  let modelCatalog = [];
+  let modelPolicy = {};
+  let modelPolicyDraft = null;
+  let modelPolicyActions = [];
+  let modelPolicySaving = false;
   let orchestrator = null;
   let orchLabel = '';
   let effort = null;
@@ -1080,10 +1094,11 @@
         flowMgr.finishFlow(f, stopReason, m.usage && m.usage.durationMs);
       }
     }
-    if (m.usage) {
-      addUsage(m.usage);
+    const accounted = U.usageWithAgents ? U.usageWithAgents(m.usage, m.agents) : m.usage;
+    if (accounted) {
+      addUsage(accounted);
       if (turn) {
-        const u = m.usage;
+        const u = accounted;
         const inTotal = (u.input || 0) + (u.cacheRead || 0) + (u.cacheWrite || 0);
         const parts = [m.model || orchLabel, fmtDur(u.durationMs), `${fmt(inTotal)} entrada`, `${fmt(u.output)} saída`];
         if (inTotal && u.cacheRead) parts.push(`${Math.round((u.cacheRead / inTotal) * 100)}% do cache`);
@@ -1091,7 +1106,7 @@
         // o que os agentes das pontes (ask_*) gastaram neste turno
         if (m.agents && typeof m.agents === 'object') {
           const ag = Object.values(m.agents).reduce((t, a) => t + (Number(a && a.tokens) || 0), 0);
-          if (ag) parts.push(`agentes: ${fmt(ag)}`);
+          if (ag) parts.push(`inclui agentes: ${fmt(ag)} tokens`);
         }
         const footer = ensureTurnFooter(turn);
         const meta = el('div', 'turn-meta', esc(parts.filter(Boolean).join(' · ')));
@@ -1126,6 +1141,7 @@
       t.costUsd += u.costUsd;
       t.hasCost = true;
     }
+    if (u.costIncomplete) t.costIncomplete = true;
     t.turns++;
     Object.entries(u.byModel || {}).forEach(([k, v]) => {
       const mm = t.byModel[k] || (t.byModel[k] = { tokens: 0, costUsd: 0 });
@@ -1336,6 +1352,7 @@
         '</div>';
       if (t.hasCost && t.costUsd) h += `<div class="us-row"><span>Custo equivalente na API</span><b>US$ ${t.costUsd.toFixed(4).replace('.', ',')}</b></div><div class="us-hint">Sua assinatura cobre. Serve de régua do peso de cada pedido.</div>`;
       const models = Object.entries(t.byModel).sort((a, b) => b[1].tokens - a[1].tokens);
+      if (t.costIncomplete) h += '<div class="us-hint">Custo parcial: alguns agentes não informaram estimativa em dólares.</div>';
       if (models.length) {
         const max = models[0][1].tokens || 1;
         h += '<div class="us-sub">Por modelo</div>';
@@ -1787,6 +1804,24 @@
       case 'tool_call':
       case 'tool_call_update':
         return toolCall(u);
+      case 'codex_agents': {
+        ensureTurn();
+        for (const sub of u.list || []) {
+          let parentId = sub.parentId && sub.parentId !== u.rootId ? `codex:${sub.parentId}` : 'root';
+          if (parentId === 'root' && u.promptKey && turn._flow) {
+            const parent = [...turn._flow.nodes.values()].find(n => n.tool && n.tool.data.nativePromptKey === u.promptKey && !n.tool.data.nativeAgent);
+            if (parent) parentId = parent.id;
+          }
+          toolCall({ toolCallId: `codex:${sub.id}`, kind: 'gpt', name: 'Codex · subagente', title: sub.task || sub.name || 'Subagente GPT',
+            nativeAgent: true, nativeParentId: parentId, nativeName: sub.name || 'GPT',
+            status: sub.status === 'cancelled' ? 'completed' : sub.status, nativeStopped: sub.status === 'cancelled',
+            rawInput: { prompt: sub.task || '', model: sub.model || '' },
+            ...(sub.result ? { rawOutput: { output: sub.result } } : {}),
+            agentStats: { model: sub.model, activity: sub.activity, startedAt: sub.startedAt },
+          });
+        }
+        return;
+      }
       case 'plan':
         return plan(u);
       case 'available_commands_update':
@@ -1887,6 +1922,7 @@
   function setBusy(b) {
     const was = busy;
     busy = !!b;
+    renderPauseExecution();
     if (busy && !was) busySince = turnStartedAt && Date.now() - turnStartedAt < 5000 ? turnStartedAt : Date.now();
     if (!busy) busySince = 0;
     syncSendBtn();
@@ -2280,6 +2316,7 @@
     else send();
   });
   $('stopLink').addEventListener('click', (e) => post({ type: e.currentTarget.dataset.mode === 'killAll' ? 'killAllSubagents' : 'cancel' }));
+  if ($('pauseExecution')) $('pauseExecution').addEventListener('click', () => post({ type: executionPaused ? 'resumePaused' : 'pause' }));
   ctxBtn.addEventListener('click', () => {
     attach = !attach;
     state = { ...state, attach };
@@ -2461,6 +2498,7 @@
   let memTag = null;
   const TABS = [
     ['acesso', 'Acesso'],
+    ['modelos', 'Modelos'],
     ['regras', 'Regras'],
     ['memoria', 'Memória'],
     ['skills', 'Skills'],
@@ -2540,6 +2578,8 @@
     }
     h += '</div><div class="set-sec"><div class="set-title">Internet</div>';
     h += toggleHtml('web', access.web, 'Buscar e ler páginas na web', 'Pesquisa e leitura de sites pelos agentes.');
+    h += '</div><div class="set-sec"><div class="set-title">Credenciais</div>';
+    h += toggleHtml('chatCredentials', access.chatCredentials, 'Permitir credenciais fornecidas no chat', 'Permite login no serviço e na demanda que você autorizar, sem exigir o cofre. O provedor de IA recebe esses dados e eles podem ficar no histórico.');
     return h + '</div>';
   }
 
@@ -2807,6 +2847,36 @@
     return h + '</div>';
   }
 
+  function modelsTab() {
+    let h = '<div class="set-sec"><div class="set-title">Modelos e esforços permitidos</div><div class="set-hint">Escolha os modelos e níveis de raciocínio que o Apotheosys pode usar no chat, nos agentes, nas tarefas internas e nas trocas automáticas. Marque e salve; os limites entram em vigor após o turno ativo.</div><button type="button" class="seg-btn" data-refresh-models="true">Atualizar catálogo</button> <button type="button" class="seg-btn on" data-model-save="true"' + (!modelPolicyActions.length || modelPolicySaving ? ' disabled' : '') + '>' + (modelPolicySaving ? 'Salvando…' : 'Salvar limites') + '</button>' + (modelPolicyActions.length ? '<div class="set-hint">Há alterações não salvas.</div><button type="button" class="seg-btn" data-model-discard="true">Descartar alterações</button>' : '') + '<div class="set-hint">A lista vem do catálogo registrado na conexão. Provedores sem descoberta dinâmica usam os modelos conhecidos pela extensão.</div></div>';
+    if (!modelCatalog.length) return h + '<div class="set-sec">Conecte uma IA para carregar os modelos.</div>';
+    for (const p of modelCatalog) {
+      const policy = (modelPolicyDraft || modelPolicy)[p.id] || {};
+      const limited = policy.enabled === true;
+      h += `<div class="set-sec"><div class="set-title">${esc(p.name)}</div><div class="set-row"><div class="set-text"><div class="set-label">Limitar modelos do ${esc(p.name)}</div><div class="set-hint">${limited ? 'Somente as combinações marcadas podem ser usadas. Modelos novos começam bloqueados.' : 'Sem restrições adicionais. Ative para escolher uma lista de modelos e esforços permitidos.'}</div></div><button type="button" role="switch" aria-checked="${limited}" aria-label="Limitar modelos do ${esc(p.name)}" class="switch${limited ? ' on' : ''}" data-model-provider="${esc(p.id)}" data-model-limit="${!limited}"><span></span></button></div>`;
+      if (!(p.models || []).length) h += '<div class="set-hint">Catálogo indisponível nesta conexão. Atualize o catálogo ou conecte o provedor.</div>';
+      for (const c of p.models || []) {
+        const rule = policy.models && policy.models[c.value];
+        const enabled = !limited || !!(rule && rule.enabled);
+        const unknown = c.value.endsWith(':default');
+        const levels = c.efforts || [];
+        h += `<div class="model-policy-row"><div class="set-row"><div class="set-text"><div class="set-label">${esc(c.name)}</div><div class="set-hint">${esc(c.value)}${unknown ? ' · descubra o modelo real antes de permitir' : ''}</div></div><button type="button" role="switch" aria-checked="${enabled && !unknown}" aria-label="Permitir ${esc(c.name)}" class="switch${enabled && !unknown ? ' on' : ''}" data-model-provider="${esc(p.id)}" data-model-value="${esc(c.value)}" data-model-allowed="${!enabled}"${!limited || unknown ? ' disabled' : ''}><span></span></button></div>`;
+        if (levels.length) {
+          h += '<div class="seg model-policy-efforts" role="group" aria-label="Esforços permitidos de ' + esc(c.name) + '">';
+          for (const lv of levels) {
+            const allowed = !limited || !!(rule && (rule.efforts || []).includes(lv));
+            h += `<button type="button" aria-pressed="${allowed}" class="seg-btn${allowed ? ' on' : ''}" data-model-provider="${esc(p.id)}" data-model-value="${esc(c.value)}" data-model-effort="${esc(lv)}" data-model-allowed="${!allowed}"${!limited || !enabled ? ' disabled' : ''}>${esc(lv)}</button>`;
+          }
+          h += '</div>';
+          if (limited && enabled && !(rule && (rule.efforts || []).some(e => levels.includes(e)))) h += '<div class="set-hint">Nenhum esforço permitido: este modelo está bloqueado até você marcar um nível.</div>';
+        } else if (!unknown) h += '<div class="set-hint">Este catálogo não oferece seleção de esforço para o modelo.</div>';
+        h += '</div>';
+      }
+      h += '</div>';
+    }
+    return h;
+  }
+
   function renderSettings() {
     accessChip.hidden = !(access && access.level === 'full');
     if (settingsEl.hidden) return;
@@ -2839,7 +2909,7 @@
       '<div class="set-tabs" role="tablist">' +
       TABS.map(([id, name]) => `<button type="button" role="tab" aria-selected="${setTab === id ? 'true' : 'false'}" class="set-tab${setTab === id ? ' on' : ''}" data-tab="${esc(id)}">${esc(name)}</button>`).join('') +
       '</div>';
-    const body = { acesso: accessTab, regras: rulesTab, memoria: memoryTab, skills: skillsTab, ferramentas: toolsTab, limites: limitsTab }[setTab] || accessTab;
+    const body = { acesso: accessTab, modelos: modelsTab, regras: rulesTab, memoria: memoryTab, skills: skillsTab, ferramentas: toolsTab, limites: limitsTab }[setTab] || accessTab;
     h += body();
     const scrollTop = settingsEl.scrollTop;
     settingsEl.innerHTML = h;
@@ -2896,6 +2966,41 @@
     const t = e.target.closest('button');
     if (!t || t.disabled) return;
     const d = t.dataset;
+    if (d.refreshModels) return post({ type: 'refreshModelCatalog' });
+    if (d.modelSave) {
+      if (modelPolicySaving || !modelPolicyActions.length) return;
+      modelPolicySaving = true;
+      renderSettings();
+      return post({ type: 'setModelPolicy', actions: modelPolicyActions.slice() });
+    }
+    if (d.modelDiscard) {
+      if (modelPolicySaving) return;
+      modelPolicyDraft = null;
+      modelPolicyActions = [];
+      return renderSettings();
+    }
+    if (d.modelProvider) {
+      if (modelPolicySaving) return;
+      const action = { provider: d.modelProvider };
+      if (d.modelLimit !== undefined) action.enabled = d.modelLimit === 'true';
+      else { action.model = d.modelValue; action.allowed = d.modelAllowed === 'true'; if (d.modelEffort) action.effort = d.modelEffort; }
+      modelPolicyDraft = modelPolicyDraft || JSON.parse(JSON.stringify(modelPolicy));
+      const provider = modelCatalog.find(p => p.id === action.provider);
+      if (!provider) return;
+      const saved = modelPolicyDraft[action.provider] || {};
+      if (!action.model) {
+        modelPolicyDraft[action.provider] = { enabled: action.enabled, models: saved.models || Object.fromEntries((provider.models || []).filter(c => !c.value.endsWith(':default')).map(c => [c.value, { enabled: true, efforts: c.efforts || [] }])) };
+      } else {
+        const c = (provider.models || []).find(c => c.value === action.model);
+        if (!c || !saved.enabled) return;
+        const rule = saved.models[action.model] || { enabled: false, efforts: c.efforts || [] };
+        if (action.effort) rule.efforts = action.allowed ? [...new Set([...(rule.efforts || []), action.effort])] : (rule.efforts || []).filter(e => e !== action.effort);
+        else rule.enabled = action.allowed;
+        saved.models[action.model] = rule;
+      }
+      modelPolicyActions.push(action);
+      return renderSettings();
+    }
     if (d.act === 'close') {
       closeSettings(true);
       return;
@@ -3566,12 +3671,16 @@
         }
         break;
       case 'session':
+        executionPaused = !!m.paused;
+        renderPauseExecution();
         renderOptions(m.configOptions);
         subtitleEl.textContent = m.subtitle || '';
         subtitleEl.hidden = !m.subtitle;
         document.body.dataset.engine = m.engine || '';
         engineKind = m.engine || '';
         orchestrators = m.orchestrators || [];
+        modelCatalog = m.modelCatalog || modelCatalog;
+        modelPolicy = m.modelPolicy || modelPolicy;
         orchestrator = m.orchestrator;
         orchLabel = m.orchestratorName || '';
         effort = m.effort;
@@ -3583,6 +3692,17 @@
         renderModelBtn();
         if (!picker.hidden) renderPicker();
         if (!usagePop.hidden) renderUsagePop();
+        break;
+      case 'modelPolicySaved':
+        modelPolicy = m.policy || {};
+        modelPolicyDraft = null;
+        modelPolicyActions = [];
+        modelPolicySaving = false;
+        renderSettings();
+        break;
+      case 'modelPolicySaveError':
+        modelPolicySaving = false;
+        renderSettings();
         break;
       case 'note':
         add(el('div', 'note', esc(m.text)));
@@ -3650,7 +3770,9 @@
         openPop(accountsPop, true);
         break;
       case 'reset':
+        executionPaused = false;
         reset(m.loading, m);
+        renderPauseExecution();
         break;
       case 'loaded':
         loading = false;
@@ -3666,6 +3788,10 @@
         break;
       case 'permissionsCancelled':
         permissionsCancelled();
+        break;
+      case 'pauseState':
+        executionPaused = !!m.paused;
+        renderPauseExecution();
         break;
       case 'busy':
         setBusy(m.busy);

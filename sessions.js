@@ -295,4 +295,25 @@ class SessionStore {
   }
 }
 
-module.exports = { SessionStore, metaOf, addSpend };
+// The visible event stream was per channel even when old project execution
+// accidentally used a different channel's native thread/transcript.
+function transcriptFromEvents(events) {
+  const out = [];
+  let reply = '';
+  const flush = () => {
+    if (reply) out.push({ role: 'assistant', text: reply });
+    reply = '';
+  };
+  for (const ev of events || []) {
+    if (ev.type === 'user') {
+      flush();
+      out.push({ role: 'user', text: String(ev.text || '') });
+    } else if (ev.type === 'update' && ev.update && ev.update.sessionUpdate === 'agent_message_chunk') {
+      reply += (ev.update.content && ev.update.content.text) || '';
+    } else if (ev.type === 'turnEnd') flush();
+  }
+  flush();
+  return out;
+}
+
+module.exports = { SessionStore, metaOf, addSpend, transcriptFromEvents };

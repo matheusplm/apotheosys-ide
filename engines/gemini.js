@@ -1,4 +1,5 @@
 'use strict';
+const modelPolicy = require('../lib/model-policy');
 const { AcpConnection } = require('./acp');
 const { findAgy } = require('./locate');
 const { AgySubagentWatcher } = require('./agy-subagents');
@@ -56,6 +57,11 @@ class GeminiEngine {
 
   async start() {
     const o = this.opts;
+    if (modelPolicy.restricted(o.modelPolicy, 'gemini')) {
+      modelPolicy.resolve('gemini', o.model, null, o.modelCatalog, o.modelPolicy, { explicitModel: true });
+      this.modelSettingsFile = modelPolicy.geminiSettings(o.modelPolicy);
+      this.args = [...this.args, '--settings', this.modelSettingsFile];
+    }
     o.log(`[${this.kind}] ${this.exe} ${this.args.join(' ')} (em ${o.cwd})\n`);
     this.conn = new AcpConnection({
       command: this.exe,
@@ -89,6 +95,7 @@ class GeminiEngine {
       },
       onRequest: (method, params) => {
         if (method !== 'session/request_permission') throw new Error(`Método não suportado: ${method}`);
+        if (modelPolicy.restricted(o.modelPolicy, 'gemini') && /invoke_subagent/.test(params.toolCall && (params.toolCall.name || params.toolCall.title) || '')) return { outcome: { outcome: 'cancelled' } };
         return Promise.resolve()
           .then(() => o.onPermission(params.toolCall, params.options || []))
           .then((optionId) => ({
@@ -124,7 +131,7 @@ class GeminiEngine {
       if (loaded) {
         if (this.kind === 'gemini') this.watchSubagents();
         await this.setAutonomy(this.opts.autonomy, this.opts.mode);
-        if (this.opts.model) await this.setModel(this.opts.model).catch((e) => this.opts.log(`[${this.kind}] modelo: ${e.message}\n`));
+        if (this.opts.model) await this.setModel(this.opts.model).catch((e) => { if (modelPolicy.restricted(this.opts.modelPolicy, 'gemini')) throw e; this.opts.log(`[${this.kind}] modelo: ${e.message}\n`); });
         return;
       }
     }
@@ -167,10 +174,14 @@ class GeminiEngine {
     this.lastSentAutonomy = null;
     if (this.kind !== 'gemini' && this.opts.systemPrompt) this.firstNote = this.opts.systemPrompt;
     await this.setAutonomy(this.opts.autonomy, this.opts.mode);
-    if (this.opts.model) await this.setModel(this.opts.model).catch((e) => this.opts.log(`[${this.kind}] modelo: ${e.message}\n`));
+    if (this.opts.model) await this.setModel(this.opts.model).catch((e) => { if (modelPolicy.restricted(this.opts.modelPolicy, 'gemini')) throw e; this.opts.log(`[${this.kind}] modelo: ${e.message}\n`); });
   }
 
   async setModel(modelId) {
+    if (modelPolicy.restricted(this.opts.modelPolicy, 'gemini')) {
+      const selected = modelPolicy.resolve('gemini', modelId, null, this.opts.modelCatalog, this.opts.modelPolicy, { explicitModel: true });
+      modelId = selected.model + (selected.effort ? '-' + selected.effort : '');
+    }
     this.opts.model = modelId;
     if (!modelId || modelId === 'default') return;
     await this.conn.request('session/set_model', { sessionId: this.sessionId, modelId }, CTRL_TIMEOUT_MS);
@@ -235,6 +246,7 @@ class GeminiEngine {
   }
 
   async setConfig(configId, value) {
+    if (modelPolicy.restricted(this.opts.modelPolicy, 'gemini') && /model|effort|reason|think/i.test(configId)) throw new Error('Escolha modelo e esforço no seletor do Apotheosys, respeitando Configurações → Modelos.');
     const res = await this.conn.request('session/set_config_option', { sessionId: this.sessionId, configId, value }, CTRL_TIMEOUT_MS);
     if (res && Array.isArray(res.configOptions)) this.options = res.configOptions;
     else {
@@ -357,6 +369,7 @@ class GeminiEngine {
   }
 
   dispose() {
+    if (this.modelSettingsFile) { try { require('fs').unlinkSync(this.modelSettingsFile); } catch {} this.modelSettingsFile = null; }
     this.stopWatcher();
     if (this.cancelTimer) clearTimeout(this.cancelTimer);
     this.cancelTimer = null;

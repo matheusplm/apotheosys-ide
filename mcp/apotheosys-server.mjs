@@ -265,7 +265,7 @@ function toolList() {
     const provider = { type: "string", description: "Id do provedor (veja ai_providers)." };
     out.push(
       { name: "ai_providers", description: "Lista os provedores de IA conectáveis (Claude, Gemini, Codex, OpenAI, OpenRouter, compatível com OpenAI, Ollama) com o status de cada um.", inputSchema: { type: "object", properties: {} } },
-      { name: "ai_connect_guide", description: "Passos de instalação e login de um provedor e o que pedir ao usuário. Segredos nunca pelo chat: use vault_request.", inputSchema: { type: "object", properties: { provider }, required: ["provider"] } },
+      { name: "ai_connect_guide", description: "Passos de instalação e login de um provedor e o que pedir ao usuário. " + (process.env.APO_CHAT_CREDENTIALS === "1" ? "Pode usar credenciais fornecidas pelo usuário para o login autorizado; cofre opcional." : "Segredos nunca pelo chat: use vault_request."), inputSchema: { type: "object", properties: { provider }, required: ["provider"] } },
       { name: "ai_connect_check", description: "Verifica se o provedor está instalado e com login ativo, ou se a configuração com chave está gravada.", inputSchema: { type: "object", properties: { provider }, required: ["provider"] } },
       {
         name: "ai_connect_save",

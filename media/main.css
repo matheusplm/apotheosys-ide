@@ -2734,3 +2734,20 @@ body.tab-dragging * {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.model-policy-row {
+  padding: 8px 0 12px;
+  border-top: 1px solid var(--border);
+}
+.model-policy-row .set-hint {
+  overflow-wrap: anywhere;
+}
+.model-policy-efforts {
+  flex-wrap: wrap;
+  width: fit-content;
+  max-width: 100%;
+  margin: 3px 0 6px;
+}
+.model-policy-efforts .seg-btn {
+  min-height: 28px;
+}

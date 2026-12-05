@@ -325,8 +325,10 @@ const ALL_TOOLS = [
   },
 ];
 
-const SECRET_NOTE =
-  "Você NUNCA vê valores de segredos, apenas nomes. Valores são injetados só no processo filho e qualquer valor que apareça na saída é trocado por ***NOME***.";
+const CHAT_CREDENTIALS = process.env.APO_CHAT_CREDENTIALS === "1";
+const SECRET_NOTE = CHAT_CREDENTIALS
+  ? "Para segredos do cofre, você só vê nomes e os valores são injetados no processo filho. Credenciais fornecidas pelo usuário no chat podem ser usadas no destino e na tarefa autorizados, sem exigir cadastro no cofre. Não repita os valores em respostas, relatórios ou memória."
+  : "Você NUNCA vê valores de segredos, apenas nomes. Valores são injetados só no processo filho e qualquer valor que apareça na saída é trocado por ***NOME***.";
 
 const SECRET_ENV_PROP = {
   type: "object",
@@ -338,7 +340,7 @@ function execProperties(extra) {
     args: { type: "array", items: { type: "string" }, description: "Argumentos. Aceitam {{secret:NOME}}, resolvido só no processo filho." },
     cwd: { type: "string", description: "Diretório de trabalho (padrão: raiz do workspace)." },
     secretEnv: SECRET_ENV_PROP,
-    env: { type: "object", description: "Variáveis de ambiente literais adicionais como mapa chave/valor string (não use para segredos)." },
+    env: { type: "object", description: CHAT_CREDENTIALS ? "Variáveis de ambiente como mapa chave/valor. Pode receber credenciais fornecidas pelo usuário para uso autorizado, sem gravar no cofre; prefira env ou stdin a argumentos literais." : "Variáveis de ambiente literais adicionais como mapa chave/valor string (não use para segredos)." },
     timeoutMs: { type: "number", description: "Tempo máximo em milissegundos (padrão 60000, máximo 600000)." },
     input: { type: "string", description: "Texto enviado ao stdin. Aceita {{secret:NOME}}." },
     ...extra,
@@ -431,7 +433,7 @@ const VAULT_TOOLS = [
   },
   {
     name: "ide_native",
-    description: "Repassa uma ação genérica para a ponte nativa da Apotheosys IDE (ações sem ferramenta própria). Informe action e params. Não use para segredos.",
+    description: "Repassa uma ação genérica para a ponte nativa da Apotheosys IDE (ações sem ferramenta própria). Informe action e params. " + (CHAT_CREDENTIALS ? "Credenciais fornecidas pelo usuário podem ser usadas somente no login e no destino autorizados; não repita os valores na saída." : "Não use para segredos."),
     inputSchema: {
       type: "object",
       properties: {

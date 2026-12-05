@@ -1,4 +1,5 @@
 'use strict';
+const modelPolicy = require('../lib/model-policy');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -126,6 +127,7 @@ function childEnv(extra) {
 const PERMISSION_MODE ={ perguntar: 'manual', auto: 'auto', planejar: 'plan' };
 
 function buildClaudeArgs(o, mcpConfigFile) {
+  if (modelPolicy.restricted(o.modelPolicy, 'claude')) o = { ...o, ...modelPolicy.resolve('claude', o.model, o.effort, o.modelCatalog, o.modelPolicy, { explicitModel: true, explicitEffort: true }) };
   const model = safeArg(o.model, 'model');
   if (!model) throw new Error('Valor inválido para model.');
   const effort = safeArg(o.effort, 'effort');
@@ -145,6 +147,7 @@ function buildClaudeArgs(o, mcpConfigFile) {
     '--append-system-prompt', o.systemPrompt || '',
   ];
   if (effort) args.push('--effort', effort);
+  if (modelPolicy.restricted(o.modelPolicy, 'claude')) args.push('--disallowedTools', 'Agent,Task,TeamCreate');
   (o.addDirs || []).map(validDir).filter(Boolean).forEach((d) => args.push('--add-dir', d));
   if (resume) args.push('--resume', resume);
   if (o.tools && o.tools.length) args.push('--tools', o.tools.join(','));
@@ -186,6 +189,10 @@ class ClaudeEngine {
   async start() {
     cleanStaleMcpConfigs();
     const o = this.opts;
+    if (modelPolicy.restricted(o.modelPolicy, 'claude')) {
+      Object.assign(o, modelPolicy.resolve('claude', o.model, o.effort, o.modelCatalog, o.modelPolicy, { explicitModel: true, explicitEffort: true }));
+      o.env = { ...(o.env || {}), CLAUDE_CODE_EFFORT_LEVEL: o.effort || '' };
+    }
     o.env = childEnv(o.env);
     buildClaudeArgs(o, null);
     if (o.mcpConfig) this.mcpConfigFile = writeSecretFile(os.tmpdir(), 'apo-mcp', JSON.stringify(o.mcpConfig));
@@ -580,6 +587,7 @@ class ClaudeEngine {
   }
 
   async setModel(model) {
+    if (modelPolicy.restricted(this.opts.modelPolicy, 'claude')) modelPolicy.resolve('claude', model, this.opts.effort, this.opts.modelCatalog, this.opts.modelPolicy, { explicitModel: true, explicitEffort: true });
     await this.control('set_model', { model });
   }
 
