@@ -2,6 +2,14 @@
 
 ## 2.14.1
 
+**Contribuição:** Gabriel (@devGabrielCosta), [PR #1](https://github.com/matheusplm/apotheosys-ide/pull/1). Inclui:
+- GPT pelo Codex nativo;
+- agentes do GPT visíveis;
+- chats em paralelo, com pausa e retomada;
+- limites de modelos por provedor;
+- credenciais autorizadas no chat;
+- correções para Windows e WSL.
+
 - Aba **Modelos** nas configurações do chat: permite restringir modelos e níveis de raciocínio por provedor (Claude, GPT/Codex e Gemini/outros via Antigravity) a partir do catálogo registrado, com atualização da lista, salvar em lote e descartar o rascunho. Por exemplo: Luna somente xhigh/max, Sol low/medium e Astra bloqueado. Provedores sem descoberta dinâmica usam o catálogo conhecido pela extensão, sem inventar esforços não anunciados.
 - A lista permitida vale para seleção manual, orquestrador automático, fallback, escalonamento, pontes e tarefas internas. Modelos novos ficam bloqueados quando o provedor está restrito; nenhum modelo ou esforço permitido resulta em bloqueio claro, sem usar o padrão oculto do CLI. A configuração `models.policy` é de máquina, desligada por padrão, e mudanças salvas aguardam o fim do turno ativo.
 - Com restrições em um provedor, a delegação usa as pontes validadas do Apotheosys, inclusive para a própria IA. Lançadores nativos de subagentes desse provedor são desabilitados nas execuções controladas para evitar escolhas fora da lista. Não é um bloqueio global de outros aplicativos/CLIs iniciados fora do Apotheosys.
