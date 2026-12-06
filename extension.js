@@ -29,6 +29,7 @@ const { ProjectOrchestrator } = require('./project-orchestrator');
 const { HubView } = require('./hub-view');
 const { RulesStore, MemoryStore, SkillsStore, AgentsStore, normalize } = require('./knowledge');
 const { quickAI, validateRulePrompt, tagMemoryPrompt, draftSkillPrompt } = require('./ai-quick');
+const gate = require('./gate');
 const { buildRepoMap, clearRepoMapCache } = require('./repo-map');
 const { CheckpointStore, isTrivialChange } = require('./checkpoints');
 const { WorktreeManager } = require('./worktrees');
@@ -487,6 +488,8 @@ class ApotheosysProvider {
     this.preferred = saved;
     this.fallback = null;
     this.transcript = [];
+    this.gatePending = [];
+    this.gateTier = null;
     this.turnText = '';
     this.turnFiles = new Set();
     this.activeCheckpoint = null;
@@ -2487,6 +2490,7 @@ class ApotheosysProvider {
       orchestrator: choices.length ? this.orchestrator : null,
       orchestratorName: this.orchestratorName(),
       effort: this.currentEffort(),
+      gate: this.gateConfig().model,
       subtitle: choices.length ? '' : Object.keys(this.providers).some(id => this.connected(id)) ? 'Nenhum modelo permitido. Ajuste Configurações → Modelos.' : 'Conecte uma IA para começar',
       engine: kind,
       plans: {
@@ -4680,6 +4684,8 @@ class ApotheosysProvider {
       this.post({ type: 'reset' });
       this.setTitle('');
       this.transcript = [];
+      this.gatePending = [];
+      this.gateTier = null;
       this.lastUsageCtx = null;
       this.turnAudit = null;
       this.newSessionRecord();
@@ -4936,6 +4942,8 @@ class ApotheosysProvider {
     this.rotatedFrom = null;
     if (this.parent && this.singlePerProjectEnabled()) {
       this.transcript = [];
+      this.gatePending = [];
+      this.gateTier = null;
       this.session = null;
       this.writeLedgerPointer();
       this.channelLabel = `Chat #${this.channelNumber}`;
@@ -6575,6 +6583,8 @@ class ApotheosysProvider {
         if (!this.session.title) this.session.title = text.replace(/\s+/g, ' ').slice(0, 70);
         if (this.inflight) this.inflight.start(this.session.id, { text, cwd, engine: this.orchestrator });
       }
+      // porta de entrada: se ela mesma responde, o orquestrador (e o que ele custa) nem é chamado
+      if (!fromOrchestrator && !isVerifyFix && (await this.tryGate(text, images, opts))) return;
       await this.swapEngine(() => this.ensureStarted(true));
       if (!this.engine) {
         this.post({ type: 'turnEnd', stopReason: 'error' });
@@ -6666,6 +6676,14 @@ class ApotheosysProvider {
         }
         if (this.steerNote) {
           notes.push(`[Apotheosys: ${this.steerNote}]`);
+        }
+        if (this.gatePending && this.gatePending.length) {
+          notes.push(gate.pendingNote(this.gatePending));
+          this.gatePending = [];
+        }
+        if (this.gateHint) {
+          notes.push(this.gateHint);
+          this.gateHint = null;
         }
         if (this.handoff) {
           const ht = this.handoffText(text);
@@ -6886,6 +6904,46 @@ class ApotheosysProvider {
     }
   }
 
+  gateConfig() {
+    const model = String(config().get('gate.model', '') || '').trim();
+    return { enabled: !!model && model !== 'off', model };
+  }
+
+  // Porta de entrada (ver gate.js). Devolve true quando ela mesma respondeu o pedido.
+  async tryGate(text, images, opts) {
+    const cfg = this.gateConfig();
+    if (!cfg.enabled) return false;
+    const v = gate.shouldGate({ text, images: (images || []).length, opts, previousTier: this.gateTier, hasNote: !!(this.steerNote || this.handoff) });
+    if (v.tier) this.gateTier = v.tier;
+    if (!v.gate) {
+      this.output.appendLine(`[porta] direto ao orquestrador: ${v.reason}`);
+      return false;
+    }
+    let r;
+    try {
+      const exes = { ...(await this.quickAiExes()), order: ['claude'], preferred: { claude: cfg.model } };
+      r = await gate.runGate(this.gateAsk || quickAI, exes, text, this.transcript);
+    } catch (e) {
+      this.output.appendLine(`[porta] falhou (${e.message}); seguindo com o orquestrador`);
+      return false;
+    }
+    if (this.cancelPending) {
+      this.post({ type: 'turnEnd', stopReason: 'cancelled' });
+      return true;
+    }
+    this.output.appendLine(`[porta] ${cfg.model}: ${r.route}`);
+    if (r.route === 'subir') this.gateHint = gate.HINT_SUBIR;
+    if (r.route !== 'responder') return false;
+    this.turnText = r.answer;
+    this.post({ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: r.answer } } });
+    this.transcript.push({ role: 'user', text }, { role: 'assistant', text: r.answer });
+    if (this.transcript.length > 60) this.transcript = this.transcript.slice(-60);
+    this.recordLedger(text, r.answer, 'claude');
+    this.gatePending = [...(this.gatePending || []), { user: text, answer: r.answer }].slice(-6);
+    this.post({ type: 'turnEnd', stopReason: 'end_turn', model: `Porta de entrada · ${cfg.model}`, engine: 'gate' });
+    return true;
+  }
+
   askPermission(engine, toolCall, options) {
     if (engine !== this.engine) return Promise.resolve(null);
     // o pedido de permissão chega antes da edição: garante o "antes" do checkpoint sem git
@@ -6966,6 +7024,12 @@ class ApotheosysProvider {
   }
 
   async setConfig(configId, value) {
+    if (configId === 'gate') {
+      const v = ['haiku', 'sonnet'].includes(value) ? value : '';
+      await config().update('gate.model', v, vscode.ConfigurationTarget.Global);
+      this.postSession();
+      return;
+    }
     if (this.parent && this.singlePerProjectEnabled()) {
       await this.parent.setConfig(configId, value);
       this.orchestrator = this.parent.orchestrator;

@@ -86,6 +86,7 @@
   let orchestrator = null;
   let orchLabel = '';
   let effort = null;
+  let gateModel = '';
   let engineKind = '';
   // modo unificado: cota da IA que respondeu por último (o anel de uso mostra a dela)
   let lastEngineQuota = '';
@@ -1633,6 +1634,23 @@
       list.appendChild(it);
     });
     picker.appendChild(list);
+    const gateRow = el('div', 'pk-gate', '<span class="pk-gate-name">Porta de entrada <span class="muted">(lê o pedido simples antes)</span></span>');
+    const gateTrack = el('div', 'gate-track');
+    [['', 'Desligada'], ['haiku', 'Haiku'], ['sonnet', 'Sonnet']].forEach(([v, label]) => {
+      const b = el('button', 'gate-opt' + (gateModel === v ? ' on' : ''), esc(label));
+      b.type = 'button';
+      b.setAttribute('aria-pressed', gateModel === v ? 'true' : 'false');
+      b.title = v ? 'Um modelo ' + label + ' responde conversa e perguntas simples sem chamar o orquestrador; o resto segue para ele.' : 'Todo pedido vai direto ao orquestrador.';
+      b.addEventListener('click', () => {
+        if (gateModel === v) return;
+        gateModel = v;
+        renderPicker();
+        post({ type: 'setConfig', configId: 'gate', value: v });
+      });
+      gateTrack.appendChild(b);
+    });
+    gateRow.appendChild(gateTrack);
+    picker.appendChild(gateRow);
     const o = currentOrch();
     if (o && o.efforts && o.efforts.length > 1) {
       const row = el('div', 'pk-effort', `<span>Esforço <span class="muted">(${esc(EFF_LABEL[effort] || effort || '')})</span></span>`);
@@ -3684,6 +3702,7 @@
         orchestrator = m.orchestrator;
         orchLabel = m.orchestratorName || '';
         effort = m.effort;
+        gateModel = m.gate || '';
         usage.plans = m.plans || {};
         quotas = m.quotas || [];
         subLimits = m.subLimits || subLimits;

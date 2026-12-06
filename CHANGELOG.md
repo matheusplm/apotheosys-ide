@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.15.0
+
+**Porta de entrada: um modelo barato lê os pedidos simples antes do orquestrador**
+- Novo no seletor de modelo: "Porta de entrada" (Desligada, Haiku ou Sonnet; começa desligada). Com ela ligada, um pedido simples passa primeiro por um modelo barato do Claude, sem ferramentas e com um prompt de poucas linhas. Ele escolhe: **responder** sozinho (conversa e perguntas de conhecimento geral), **subir** (o orquestrador faz direto, sem plano nem agentes) ou **orquestrar** (fluxo de sempre). Na dúvida, orquestra.
+- Quando a porta responde, o orquestrador nem é chamado. O rodapé da resposta mostra "Porta de entrada · haiku". Na mensagem seguinte o orquestrador recebe a troca que a porta respondeu, então a conversa não perde o fio.
+- Pedidos de construção, arquitetura, revisão, longos, com imagem, comandos (/...) e continuações de uma tarefa em andamento não passam pela porta: vão direto ao orquestrador. Se a porta falhar (sem cota, sem Claude), o pedido segue normalmente.
+- Medição: uma pergunta simples custou 5,7 mil tokens pela porta contra 69 mil no caminho completo (Haiku nos dois), cerca de 15 vezes menos. Cada consulta leva 3,5 a 4,5 s.
+- Configuração: `apotheosys.gate.model`.
+
+**Motor do Claude:** uma lista vazia de ferramentas agora desliga todas (`--tools ""`). Antes era ignorada e rodava com todas.
+
 ## 2.14.2
 
 **Pasta fora do projeto com Acesso total**

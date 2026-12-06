@@ -150,7 +150,8 @@ function buildClaudeArgs(o, mcpConfigFile) {
   if (modelPolicy.restricted(o.modelPolicy, 'claude')) args.push('--disallowedTools', 'Agent,Task,TeamCreate');
   (o.addDirs || []).map(validDir).filter(Boolean).forEach((d) => args.push('--add-dir', d));
   if (resume) args.push('--resume', resume);
-  if (o.tools && o.tools.length) args.push('--tools', o.tools.join(','));
+  // lista vazia desliga todas as ferramentas (--tools ""); sem a opção, valem as padrão do Claude Code
+  if (Array.isArray(o.tools)) args.push('--tools', o.tools.join(','));
   if (mcpConfigFile) args.push('--mcp-config', mcpConfigFile);
   if (o.allowedTools && o.allowedTools.length) args.push('--allowedTools', o.allowedTools.join(','));
   // guarda de economia (hook PreToolUse): faz cumprir no código as regras de leitura do prompt

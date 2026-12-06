@@ -1472,3 +1472,60 @@ test('cota: subagente que cai sem cota para tudo na hora, sem chamar o orquestra
   assert.equal(forced.length, 1, 'o mesmo aviso não marca a cota de novo');
   assert.equal(cancelled, 0, 'sem turno rodando não há o que cancelar');
 });
+
+test('porta de entrada: respondeu sozinha, o orquestrador nem é chamado e fica sabendo depois; na dúvida segue o fluxo normal', async () => {
+  const posts = [];
+  const ledger = [];
+  const asks = [];
+  const p = Object.assign(Object.create(ApotheosysProvider.prototype), {
+    transcript: [],
+    cancelPending: false,
+    output: { appendLine() {} },
+    post: (m) => posts.push(m),
+    gateConfig: () => ({ enabled: true, model: 'haiku' }),
+    quickAiExes: async () => ({}),
+    recordLedger: (...a) => ledger.push(a),
+    gateAsk: async (prompt, exes) => (asks.push({ prompt, order: exes.order, model: exes.preferred.claude }), asks.length === 1 ? { rota: 'responder', resposta: 'Closure é uma função que lembra o escopo.' } : asks.length === 2 ? { rota: 'subir' } : { rota: 'orquestrar' }),
+  });
+  assert.equal(await p.tryGate('o que é um closure?', [], {}), true);
+  assert.deepEqual(asks[0].order, ['claude']);
+  assert.equal(asks[0].model, 'haiku');
+  assert.ok(posts.some((m) => m.type === 'update' && m.update.content.text === 'Closure é uma função que lembra o escopo.'));
+  const end = posts.find((m) => m.type === 'turnEnd');
+  assert.equal(end.stopReason, 'end_turn');
+  assert.match(end.model, /Porta de entrada/);
+  assert.equal(p.transcript.length, 2);
+  assert.equal(ledger.length, 1);
+  assert.equal(p.gatePending.length, 1);
+  // "subir": o orquestrador responde, só recebe a dica de ser direto
+  assert.equal(await p.tryGate('o que é uma promise?', [], {}), false);
+  assert.match(p.gateHint, /sem plano e sem criar agentes/);
+  // "orquestrar": nada muda
+  p.gateHint = null;
+  assert.equal(await p.tryGate('o que é um hook?', [], {}), false);
+  assert.equal(p.gateHint, null);
+  // trabalho de construção nem consulta a porta
+  const before = asks.length;
+  assert.equal(await p.tryGate('implementa o login com google nas telas de auth e atualiza os testes', [], {}), false);
+  assert.equal(asks.length, before);
+  // porta quebrada (sem Claude, cota...): segue para o orquestrador sem travar o pedido
+  p.gateAsk = async () => { throw new Error('sem cota'); };
+  p.gateTier = null;
+  assert.equal(await p.tryGate('o que é um closure?', [], {}), false);
+  // desligada: nada acontece
+  p.gateConfig = () => ({ enabled: false, model: '' });
+  p.gateAsk = async () => { throw new Error('não deveria chamar'); };
+  assert.equal(await p.tryGate('o que é um closure?', [], {}), false);
+});
+
+test('motor do Claude: lista vazia de ferramentas desliga todas (--tools ""), sem a opção valem as padrão', () => {
+  const { buildClaudeArgs: buildArgs } = require('../engines/claude');
+  assert.ok(buildArgs, 'buildArgs precisa ser exportado');
+  const idx = (a) => a.indexOf('--tools');
+  assert.equal(idx(buildArgs({ model: 'haiku', tools: [] }, null)), buildArgs({ model: 'haiku', tools: [] }, null).indexOf('--tools'));
+  const none = buildArgs({ model: 'haiku', tools: [] }, null);
+  assert.equal(none[idx(none) + 1], '');
+  const some = buildArgs({ model: 'haiku', tools: ['Read', 'Grep'] }, null);
+  assert.equal(some[idx(some) + 1], 'Read,Grep');
+  assert.equal(idx(buildArgs({ model: 'haiku' }, null)), -1);
+});

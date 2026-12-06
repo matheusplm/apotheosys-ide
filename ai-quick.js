@@ -160,7 +160,7 @@ async function askGpt(exe, prompt, selected = {}) {
 }
 
 const ASKERS = {
-  claude: (x, p) => askClaude(x.claudeExe, p, quickSelection(x, 'claude', 'haiku')),
+  claude: (x, p) => askClaude(x.claudeExe, p, quickSelection(x, 'claude', (x.preferred && x.preferred.claude) || 'haiku')),
   gemini: (x, p) => { const selected = quickSelection(x, 'gemini', x.geminiModel); return askGemini(x.agyExe, p, selected.model, selected.effort, selected.restricted); },
   gpt: (x, p) => askGpt(x.gptExe, p, quickSelection(x, 'gpt')),
 };
