@@ -1490,7 +1490,10 @@ test('porta de entrada: respondeu sozinha, o orquestrador nem é chamado e fica 
   assert.equal(await p.tryGate('o que é um closure?', [], {}), true);
   assert.deepEqual(asks[0].order, ['claude']);
   assert.equal(asks[0].model, 'haiku');
-  assert.ok(posts.some((m) => m.type === 'update' && m.update.content.text === 'Closure é uma função que lembra o escopo.'));
+  assert.ok(posts.some((m) => m.type === 'update' && m.update.content && m.update.content.text === 'Closure é uma função que lembra o escopo.'));
+  // o chat recebe cada passo, antes da resposta, para desenhar o caminho
+  const steps = () => posts.filter((m) => m.update && m.update.sessionUpdate === 'gate_status').map((m) => m.update.state);
+  assert.deepEqual(steps(), ['checking', 'answered']);
   const end = posts.find((m) => m.type === 'turnEnd');
   assert.equal(end.stopReason, 'end_turn');
   assert.match(end.model, /Porta de entrada/);
@@ -1508,6 +1511,7 @@ test('porta de entrada: respondeu sozinha, o orquestrador nem é chamado e fica 
   const before = asks.length;
   assert.equal(await p.tryGate('implementa o login com google nas telas de auth e atualiza os testes', [], {}), false);
   assert.equal(asks.length, before);
+  assert.deepEqual(steps(), ['checking', 'answered', 'checking', 'subir', 'checking', 'orquestrar', 'skip']);
   // porta quebrada (sem Claude, cota...): segue para o orquestrador sem travar o pedido
   p.gateAsk = async () => { throw new Error('sem cota'); };
   p.gateTier = null;

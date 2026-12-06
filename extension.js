@@ -6915,16 +6915,23 @@ class ApotheosysProvider {
     if (!cfg.enabled) return false;
     const v = gate.shouldGate({ text, images: (images || []).length, opts, previousTier: this.gateTier, hasNote: !!(this.steerNote || this.handoff) });
     if (v.tier) this.gateTier = v.tier;
+    // cada passo vai para o chat (e fica na sessão): o desenho mostra por onde o pedido passou
+    const started = Date.now();
+    const status = (state, extra) =>
+      this.post({ type: 'update', update: { sessionUpdate: 'gate_status', state, model: cfg.model, ms: Date.now() - started, ...(extra || {}) } });
     if (!v.gate) {
       this.output.appendLine(`[porta] direto ao orquestrador: ${v.reason}`);
+      if (v.reason !== 'pedido interno') status('skip', { reason: v.reason });
       return false;
     }
+    status('checking');
     let r;
     try {
       const exes = { ...(await this.quickAiExes()), order: ['claude'], preferred: { claude: cfg.model } };
       r = await gate.runGate(this.gateAsk || quickAI, exes, text, this.transcript);
     } catch (e) {
       this.output.appendLine(`[porta] falhou (${e.message}); seguindo com o orquestrador`);
+      status('failed');
       return false;
     }
     if (this.cancelPending) {
@@ -6933,6 +6940,7 @@ class ApotheosysProvider {
     }
     this.output.appendLine(`[porta] ${cfg.model}: ${r.route}`);
     if (r.route === 'subir') this.gateHint = gate.HINT_SUBIR;
+    status(r.route === 'responder' ? 'answered' : r.route);
     if (r.route !== 'responder') return false;
     this.turnText = r.answer;
     this.post({ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: r.answer } } });

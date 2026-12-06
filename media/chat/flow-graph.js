@@ -93,6 +93,7 @@
       n.el.className =
         `fnode eng-${n.eng || 'x'} st-${n.status}` +
         (n.root ? ' root' : '') +
+        (n.id === 'gate' ? ' gate' : '') +
         (n.final ? ' final' : '') +
         (n.open ? ' open' : '') +
         (n.tool ? ' clickable' : '') +
@@ -135,7 +136,7 @@
       const parts = [];
       if (n.actions) parts.push(`${n.actions} ${n.subId ? (n.actions === 1 ? 'passo' : 'passos') : n.actions === 1 ? 'ação' : 'ações'}`);
       if (n.tokens) parts.push(`${deps.fmt(n.tokens)} ${n.subId ? 'de contexto' : 'tokens'}`);
-      if (!n.final && !n.request) parts.push(fmtDuration((n.end || Date.now()) - n.start));
+      if (!n.final && !n.request && n.status !== 'idle' && n.status !== 'skipped') parts.push(fmtDuration((n.end || Date.now()) - n.start));
       n.statsEl.textContent = parts.join(' · ');
       n.el.title =
         n.status === 'running' && n.activity
@@ -265,10 +266,73 @@
       paintNode(root);
     }
 
+    // Porta de entrada no desenho: pedido -> porta -> orquestrador, ou porta -> resposta (e o
+    // orquestrador fica apagado ao lado, para ficar claro que não foi chamado).
+    function gate(f, info) {
+      if (!f || !info) return;
+      const root = f.nodes.get('root');
+      if (!root) return;
+      let n = f.nodes.get('gate');
+      if (!n) {
+        n = makeNode(f, 'gate', { title: 'Porta de entrada', eng: 'claude', status: 'running', root: true });
+        const row = el('div', 'flow-row');
+        row.appendChild(n.el);
+        const at = f.rows.findIndex((r) => r.nodes.includes(root));
+        f.rowsEl.insertBefore(row, f.rows[at].el);
+        f.rows.splice(at, 0, { el: row, nodes: [n], agents: false });
+        f.gated = true;
+      }
+      const state = info.state;
+      f.gateState = state;
+      n.model = prettyModel(info.model);
+      n.sub =
+        state === 'checking' ? 'lendo o pedido'
+        : state === 'answered' ? 'respondeu sozinha'
+        : state === 'subir' ? 'pedido pequeno: fazer direto'
+        : state === 'orquestrar' ? 'passou para o orquestrador'
+        : state === 'failed' ? 'não respondeu: o pedido seguiu direto'
+        : `passou direto: ${info.reason || 'não é pedido simples'}`;
+      n.status = state === 'checking' ? 'running' : state === 'failed' ? 'failed' : 'done';
+      if (n.status !== 'running') {
+        n.end = Date.now();
+        // sem consulta ao modelo (passou direto) não há tempo gasto
+        n.start = n.end - (state === 'skip' ? 0 : info.ms || 0);
+      }
+      if (state === 'checking') {
+        root.status = 'idle';
+        root.sub = 'esperando a porta';
+      } else if (state === 'answered') {
+        root.status = 'skipped';
+        root.sub = 'não foi chamado';
+        if (!f.nodes.get('final')) {
+          const done = makeNode(f, 'final', { title: 'Resposta', sub: 'direto da porta de entrada', eng: 'claude', status: 'done', final: true });
+          const row = f.rows.find((r) => r.nodes.includes(root));
+          row.el.appendChild(done.el);
+          row.nodes.push(done);
+        }
+      } else if (root.status === 'idle') {
+        root.status = 'running';
+        root.start = Date.now();
+        root.sub = 'analisando o pedido';
+      }
+      paintNode(n);
+      paintNode(root);
+      flowSummary(f);
+      scheduleDraw(f);
+      syncTimer();
+    }
+
     function flowSummary(f) {
       if (!f || !f.sumEl) return;
       const agents = [...f.nodes.values()].filter((n) => n.tool);
       if (!agents.length) {
+        if (f.gated) {
+          f.sumEl.textContent =
+            f.gateState === 'answered' ? 'a porta de entrada respondeu, sem chamar o orquestrador'
+            : f.gateState === 'checking' ? 'passando pela porta de entrada'
+            : 'porta de entrada → orquestrador';
+          return;
+        }
         f.sumEl.textContent = 'decidindo quem faz o quê';
         return;
       }
@@ -278,6 +342,7 @@
       const failed = agents.filter((n) => n.status === 'failed').length;
       const tokens = agents.reduce((a, n) => a + (n.tokens || 0), 0);
       const parts = [`${agents.length} ${agents.length === 1 ? 'agente' : 'agentes'}`];
+      if (f.gated) parts.unshift('porta de entrada');
       if (running) parts.push(`${running} rodando`);
       if (done) parts.push(`${done} ${done === 1 ? 'concluído' : 'concluídos'}`);
       if (stopped) parts.push(`${stopped} ${stopped === 1 ? 'encerrado' : 'encerrados'}`);
@@ -508,6 +573,20 @@
       const stopReason = interrupted ? 'cancelled' : reason;
       const root = f.nodes.get('root');
       if (!root) return;
+      // a porta respondeu: o desenho já está completo
+      if (f.gateState === 'answered') {
+        flowSummary(f);
+        syncTimer();
+        return;
+      }
+      // parado enquanto a porta ainda lia o pedido: o orquestrador nunca começou
+      const door = f.nodes.get('gate');
+      if (door && door.status === 'running') {
+        door.status = 'stopped';
+        door.end = Date.now();
+        paintNode(door);
+      }
+      const never = root.status === 'idle';
       f.nodes.forEach((n) => {
         if (n.status === 'running' && !n.root && !n.subId && !(n.tool && n.tool.data.background)) {
           n.status = stopReason === 'error' ? 'failed' : stopReason === 'cancelled' ? 'stopped' : 'done';
@@ -515,7 +594,9 @@
           paintNode(n);
         }
       });
-      root.status = stopReason === 'error' ? 'failed' : stopReason === 'cancelled' ? 'stopped' : 'done';
+      root.status = never ? 'skipped' : stopReason === 'error' ? 'failed' : stopReason === 'cancelled' ? 'stopped' : 'done';
+      if (never) root.sub = 'não chegou a ser chamado';
+      else if (f.gated && !agentCount(f) && root.status === 'done') root.sub = 'respondeu o pedido';
       root.end = durationMs ? root.start + durationMs : Date.now();
       paintNode(root);
       const existingFinal = f.nodes.get('final');
@@ -528,7 +609,7 @@
       } else {
         const finalNode = makeNode(f, 'final', {
           title: stopReason === 'cancelled' ? 'Interrompido' : 'Resposta',
-          sub: interrupted ? 'a conversa foi fechada antes de terminar' : stopReason === 'cancelled' ? 'interrompido a pedido seu' : 'síntese do orquestrador',
+          sub: interrupted ? 'a conversa foi fechada antes de terminar' : stopReason === 'cancelled' ? 'interrompido a pedido seu' : agentCount(f) ? 'síntese do orquestrador' : 'resposta do orquestrador',
           eng: deps.getEngineKind(),
           status: finalSt,
           final: true,
@@ -644,7 +725,8 @@
             (p.drawn ? '' : ' drawing') +
             (active ? ' flowing' : '') +
             (spec.b.status === 'stopped' ? ' stopped' : '') +
-            (spec.b.status === 'failed' ? ' failed' : '')
+            (spec.b.status === 'failed' ? ' failed' : '') +
+            (spec.b.status === 'skipped' || spec.b.status === 'idle' ? ' off' : '')
         );
       }
 
@@ -708,6 +790,7 @@
 
     return {
       createFlow,
+      gate,
       agentNode,
       applySubagents,
       agentCount,

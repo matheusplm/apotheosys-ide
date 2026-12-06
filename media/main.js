@@ -1083,7 +1083,7 @@
     if (turn && NOTE[stopReason]) turn.appendChild(el('div', 'note', esc(NOTE[stopReason])));
     if (turn && turn._flow) {
       const f = turn._flow;
-      if (!flowMgr.agentCount(f)) {
+      if (!flowMgr.agentCount(f) && !f.gated) {
         flowMgr.removeFlow(f);
         turn._flow = null;
       } else if (flowMgr.hasAsyncRunning(f) && stopReason !== 'cancelled' && stopReason !== 'error') {
@@ -1825,6 +1825,11 @@
       case 'tool_call':
       case 'tool_call_update':
         return toolCall(u);
+      case 'gate_status': {
+        const t = ensureTurn();
+        flowMgr.gate(t._flow || flowMgr.createFlow(), u);
+        return;
+      }
       case 'codex_agents': {
         ensureTurn();
         for (const sub of u.list || []) {
@@ -3200,7 +3205,7 @@
       // rodando; o que estava "rodando" fica como interrompido e o chat diz por quê.
       if (turn) markUnfinished(turn);
       if (turn && turn._flow) {
-        if (!flowMgr.agentCount(turn._flow)) {
+        if (!flowMgr.agentCount(turn._flow) && !turn._flow.gated) {
           flowMgr.removeFlow(turn._flow);
           turn._flow = null;
         } else flowMgr.finishFlow(turn._flow, 'interrupted');

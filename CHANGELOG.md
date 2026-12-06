@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.15.2
+
+- A porta de entrada agora aparece no desenho do fluxo: o pedido passa por ela, com o modelo, o tempo e o caminho escolhido. Quando ela responde sozinha, o orquestrador fica apagado ("não foi chamado").
+
 ## 2.15.1
 
 - Gemini com Acesso total: um pedido de edição comum (`edit`) agora já roda sem as travas do agy. Antes ele só gravava dentro da pasta do projeto e negava o resto, e o orquestrador só descobria depois de gastar uma chamada ("Tente de novo com mode auto"). Nos outros níveis a edição continua restrita ao projeto.

@@ -1353,6 +1353,23 @@ a.loc {
   stroke: var(--bad);
   stroke-dasharray: 3 3;
 }
+.fnode.root.gate {
+  flex-basis: 230px;
+  max-width: 260px;
+}
+.edge.off {
+  stroke: color-mix(in srgb, var(--muted) 40%, transparent);
+  stroke-dasharray: 3 4;
+}
+.fnode.st-idle,
+.fnode.st-skipped {
+  border-style: dashed;
+  opacity: 0.55;
+}
+.fnode.st-idle .fn-dot,
+.fnode.st-skipped .fn-dot {
+  background: var(--muted);
+}
 .fnode {
   position: relative;
   min-width: 0;
