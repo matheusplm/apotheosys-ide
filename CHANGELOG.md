@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.15.1
+
+- Gemini com Acesso total: um pedido de edição comum (`edit`) agora já roda sem as travas do agy. Antes ele só gravava dentro da pasta do projeto e negava o resto, e o orquestrador só descobria depois de gastar uma chamada ("Tente de novo com mode auto"). Nos outros níveis a edição continua restrita ao projeto.
+- Seletor de modelo: a "Porta de entrada" e o "Esforço" agora ficam num rodapé fixo, sempre à vista. Na 2.15.0 a linha da porta ficava no fim da lista e só aparecia depois de rolar até o final.
+
 ## 2.15.0
 
 **Porta de entrada: um modelo barato lê os pedidos simples antes do orquestrador**

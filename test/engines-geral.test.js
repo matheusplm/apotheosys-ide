@@ -587,3 +587,21 @@ test('ask_gemini: acesso total com mode auto não usa sandbox (pula as permissõ
     assert.doesNotMatch(r.content[0].text, /"--sandbox"/);
   });
 });
+
+test('ask_gemini: acesso total com edição comum (edit/accept-edits) já roda sem as travas, para gravar também fora da pasta do projeto', async () => {
+  for (const mode of ['edit', 'accept-edits']) {
+    await withAgy(() => ({ APO_ACCESS: 'full' }), async (s) => {
+      const r = await s.ask({ prompt: 'faça', mode });
+      const out = r.content[0].text;
+      assert.ok(!r.isError, out);
+      assert.match(out, /--dangerously-skip-permissions/, mode);
+      assert.doesNotMatch(out, /"--mode"/, mode);
+    });
+  }
+  // nos outros níveis a edição segue restrita ao projeto
+  await withAgy(() => ({ APO_ACCESS: 'edits' }), async (s) => {
+    const out = (await s.ask({ prompt: 'faça', mode: 'edit' })).content[0].text;
+    assert.doesNotMatch(out, /dangerously-skip-permissions/);
+    assert.match(out, /"--mode","accept-edits"/);
+  });
+});

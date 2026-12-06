@@ -1650,7 +1650,9 @@
       gateTrack.appendChild(b);
     });
     gateRow.appendChild(gateTrack);
-    picker.appendChild(gateRow);
+    // rodapé fixo: porta de entrada e esforço ficam sempre à vista, sem precisar rolar a lista
+    const foot = el('div', 'pk-foot');
+    foot.appendChild(gateRow);
     const o = currentOrch();
     if (o && o.efforts && o.efforts.length > 1) {
       const row = el('div', 'pk-effort', `<span>Esforço <span class="muted">(${esc(EFF_LABEL[effort] || effort || '')})</span></span>`);
@@ -1675,8 +1677,9 @@
         track.appendChild(d);
       });
       row.appendChild(track);
-      picker.appendChild(row);
+      foot.appendChild(row);
     }
+    picker.appendChild(foot);
     const s = picker.querySelector('.pk-item.sel');
     if (s) s.scrollIntoView({ block: 'nearest' });
   }

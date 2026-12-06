@@ -867,8 +867,13 @@ a.loc {
   height: 15px;
   flex: none;
 }
+.pk-foot {
+  position: sticky;
+  bottom: -6px;
+  margin: 6px -6px -6px;
+  background: var(--vscode-quickInput-background, var(--vscode-editorWidget-background));
+}
 .pk-gate {
-  margin: 6px -6px 0;
   padding: 10px 14px;
   display: flex;
   align-items: center;
@@ -900,9 +905,6 @@ a.loc {
   color: var(--vscode-button-foreground);
 }
 .pk-effort {
-  position: sticky;
-  bottom: -6px;
-  margin: 6px -6px -6px;
   padding: 10px 14px;
   display: flex;
   align-items: center;

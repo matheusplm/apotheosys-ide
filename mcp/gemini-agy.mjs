@@ -214,7 +214,10 @@ async function askGemini(a, ctx) {
   const allowed = ALLOWED_MODES[access] || ["plan"];
   const rawMode = a.mode || "plan";
   if (!["plan", "edit", "accept-edits", "auto"].includes(rawMode)) return text(`Modo inválido: ${rawMode}. Use plan, edit, accept-edits ou auto.`, true);
-  const wanted = rawMode === "edit" ? "accept-edits" : rawMode;
+  const asked = rawMode === "edit" ? "accept-edits" : rawMode;
+  // acesso total: edição roda sem as travas do agy. No accept-edits ele só grava dentro da pasta do projeto e
+  // nega o resto (ex.: projeto irmão); pedir "auto" só depois de levar a negação gastava uma chamada à toa
+  const wanted = access === "full" && asked === "accept-edits" ? "auto" : asked;
   const mode = allowed.includes(wanted) ? wanted : wanted === "auto" && allowed.includes("accept-edits") ? "accept-edits" : "plan";
   const downgraded = mode === "plan" && wanted !== "plan";
   const restrictedModels = modelPolicy.restricted(modelLimits, 'gemini');
