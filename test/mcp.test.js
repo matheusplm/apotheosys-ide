@@ -291,3 +291,31 @@ test('ask_claude continua a sessão em chamadas seguidas e recomeça se ela sumi
   assert.doesNotMatch(again.content[0].text, /--resume/);
   s2.child.kill();
 });
+
+test('pasta fora do projeto: acesso total aceita (ex.: projeto irmão); nos outros níveis recusa dizendo como liberar', async () => {
+  const { resolveCwd } = await import('../mcp/lib/server.mjs');
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'apo-irmao-'));
+  const jogo1 = path.join(base, 'Jogo 1');
+  const jogo2 = path.join(base, 'Jogo 2');
+  fs.mkdirSync(jogo1);
+  fs.mkdirSync(jogo2);
+  const saved = { cwd: process.env.APO_CWD, access: process.env.APO_ACCESS, dirs: process.env.APO_ADD_DIRS };
+  try {
+    process.env.APO_CWD = jogo1;
+    delete process.env.APO_ADD_DIRS;
+    process.env.APO_ACCESS = 'edits';
+    assert.throws(() => resolveCwd(jogo2), /fora do projeto[\s\S]*Adicionar pasta[\s\S]*Avise o usuário/);
+    process.env.APO_ADD_DIRS = jogo2;
+    assert.equal(resolveCwd(jogo2), path.resolve(jogo2));
+    delete process.env.APO_ADD_DIRS;
+    process.env.APO_ACCESS = 'full';
+    assert.equal(resolveCwd(jogo2), path.resolve(jogo2));
+    assert.throws(() => resolveCwd(path.join(base, 'nao-existe')), /não existe/);
+  } finally {
+    for (const [k, v] of [['APO_CWD', saved.cwd], ['APO_ACCESS', saved.access], ['APO_ADD_DIRS', saved.dirs]]) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});

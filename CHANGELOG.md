@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.14.2
+
+**Pasta fora do projeto com Acesso total**
+- Com o nível Acesso total, o Gemini, o Claude e o GPT chamados pelas pontes (`ask_gemini`, `ask_claude`, `ask_gpt`) aceitam qualquer pasta que exista, como um projeto irmão do que está aberto ("Jogo 2" com o "Jogo 1" aberto). Antes, eles recusavam com "A pasta ... está fora do projeto e das pastas liberadas pelo usuário", mesmo o orquestrador já podendo mexer nela.
+- Nos outros níveis a restrição continua. O erro agora diz onde liberar a pasta (Configurações do chat → Acesso → Onde podem mexer) e pede para a IA avisar o usuário em vez de tentar outro caminho.
+
 ## 2.14.1
 
 **Contribuição:** Gabriel (@devGabrielCosta), [PR #1](https://github.com/matheusplm/apotheosys-ide/pull/1). Inclui:

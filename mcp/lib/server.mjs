@@ -238,7 +238,13 @@ export function resolveCwd(cwd) {
   } catch (e) {
     throw new Error(e.message);
   }
-  if (!roots.some((r) => within(full, r))) throw new Error(`A pasta "${cwd}" está fora do projeto e das pastas liberadas pelo usuário.`);
+  // acesso total: o usuário liberou o disco; a pasta só precisa existir (ex.: projeto irmão do aberto)
+  if (accessLevel() === "full") return full;
+  if (!roots.some((r) => within(full, r)))
+    throw new Error(
+      `A pasta "${cwd}" está fora do projeto e das pastas liberadas pelo usuário. ` +
+        "Para trabalhar nela, o usuário precisa liberá-la em Configurações do chat → Acesso → Onde podem mexer (+ Adicionar pasta ou Computador inteiro), ou escolher o nível Acesso total. Avise o usuário em vez de tentar outro caminho."
+    );
   return full;
 }
 
