@@ -1,0 +1,21 @@
+name: Atualizar banner do perfil
+
+# Quando uma release é publicada, dispara na hora o workflow do repo do perfil
+# (o agendamento por cron do GitHub atrasa e descarta execuções).
+on:
+  release:
+    types: [published]
+
+jobs:
+  notificar:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Disparar o workflow do perfil
+        env:
+          GH_TOKEN: ${{ secrets.PROFILE_DISPATCH_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Secret PROFILE_DISPATCH_TOKEN nao configurado neste repo."
+            exit 1
+          fi
+          gh workflow run update-ide-banner.yml -R matheusplm/matheusplm --ref main
