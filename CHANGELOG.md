@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.18.0
+
+- Linux: um comando só instala e atualiza a IDE, sem sudo: `curl -fsSL https://raw.githubusercontent.com/matheusplm/apotheosys-ide/main/install.sh | bash`
+- Linux: o aviso de versão nova ganhou o botão "Atualizar agora", como no Windows.
+
 ## 2.17.0
 
 - Porta de entrada: agora dá para escolher qualquer modelo permitido (Claude, Gemini ou GPT) e o esforço dele. O Haiku vem marcado como recomendado.

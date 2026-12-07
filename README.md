@@ -64,7 +64,7 @@ Na página de [Releases](../../releases/latest):
 | Você usa | Baixe | Como instalar |
 |---|---|---|
 | Windows 10/11 x64 | `ApotheosysIDE-Setup-x64.exe` | Rode o instalador. Não precisa de administrador. |
-| Linux x64 | `ApotheosysIDE-linux-x64.tar.gz` | `tar -xzf ApotheosysIDE-linux-x64.tar.gz` e rode `./apotheosys` dentro da pasta. |
+| Linux x64 | nada: é um comando só | `curl -fsSL https://raw.githubusercontent.com/matheusplm/apotheosys-ide/main/install.sh \| bash` (sem sudo; rodar de novo atualiza). |
 | Só a extensão, no seu VS Code (1.100 ou mais novo) | `apotheosys-X.Y.Z.vsix` | No VS Code: `Ctrl+Shift+P`, depois **Extensions: Install from VSIX...**, e recarregue a janela. |
 
 ### 2. Conecte pelo menos uma IA

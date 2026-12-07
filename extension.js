@@ -3059,8 +3059,8 @@ class ApotheosysProvider {
     }
     if (!manual && st.dismissed === latest.version) return;
     const dl = latest.download;
-    // atualizar direto da IDE: instalador no Windows, .vsix na extensão do VS Code
-    const canInstall = !!dl && (/\.vsix$/i.test(dl.name) || (process.platform === 'win32' && /\.exe$/i.test(dl.name)));
+    // atualizar direto da IDE: instalador no Windows, tarball no Linux, .vsix na extensão do VS Code
+    const canInstall = !!dl && (/\.vsix$/i.test(dl.name) || (process.platform === 'win32' && /\.exe$/i.test(dl.name)) || (process.platform === 'linux' && /\.tar\.gz$/i.test(dl.name)));
     const buttons = [...(canInstall ? ['Atualizar agora'] : []), ...(dl ? ['Baixar'] : []), 'Ver a versão', 'Ignorar esta versão'];
     const sizeMb = dl && dl.size ? ` (${Math.round(dl.size / 1048576)} MB)` : '';
     const pick = await vscode.window.showInformationMessage(`Saiu o Apotheosys ${latest.version} (você está na ${current}).${dl ? ` Arquivo: ${dl.name}${sizeMb}.` : ''}`, ...buttons);
@@ -3135,10 +3135,41 @@ class ApotheosysProvider {
         setTimeout(() => vscode.commands.executeCommand('workbench.action.quit'), 1500);
         return;
       }
+      if (process.platform === 'linux' && /\.tar\.gz$/i.test(dl.name)) {
+        await this.installLinuxUpdate(latest, file);
+        return;
+      }
       throw new Error('a atualização automática ainda não existe para este sistema');
     } finally {
       this._updating = false;
     }
+  }
+
+  // Linux: o install.sh (o mesmo da instalação pelo terminal) troca a pasta do programa e a IDE
+  // reabre. Pergunta antes de trocar: com os arquivos trocados a janela aberta não é confiável.
+  async installLinuxUpdate(latest, file) {
+    const ok = await vscode.window.showWarningMessage(
+      `O Apotheosys ${latest.version} foi baixado. A IDE instala agora e abre de novo sozinha.`,
+      { modal: true, detail: 'Salve o que estiver aberto. As conversas ficam salvas e voltam como estavam.' },
+      'Instalar e reabrir'
+    );
+    if (ok !== 'Instalar e reabrir') return;
+    const dest = path.resolve(vscode.env.appRoot, '..', '..');
+    const r = await proc.run('bash', [path.join(this.context.extensionPath, 'install.sh')], {
+      cwd: os.tmpdir(),
+      timeoutMs: 600000,
+      env: { ...process.env, APOTHEOSYS_DIR: dest, APOTHEOSYS_TARBALL: file, APOTHEOSYS_FROM_IDE: '1' },
+    });
+    if (r.code === 3) {
+      const cmd = `sudo chown root:root '${dest}/chrome-sandbox' && sudo chmod 4755 '${dest}/chrome-sandbox'`;
+      const pick = await vscode.window.showWarningMessage('Atualizado. Antes de fechar a IDE, rode o comando de permissão no terminal.', { modal: true, detail: cmd }, 'Copiar comando');
+      if (pick) await vscode.env.clipboard.writeText(cmd);
+      return;
+    }
+    if (r.code !== 0) throw new Error((r.err || r.out || 'o instalador falhou').trim().slice(-300));
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(VSCODE_|ELECTRON_)/.test(k)));
+    cp.spawn('bash', ['-c', 'sleep 3; exec "$0"', path.join(dest, 'apotheosys')], { cwd: os.tmpdir(), env, detached: true, stdio: 'ignore' }).unref();
+    setTimeout(() => vscode.commands.executeCommand('workbench.action.quit'), 500);
   }
 
   // Avisa uma vez a cada apotheosys.spend.alertTokens processados na conversa: conversa longa

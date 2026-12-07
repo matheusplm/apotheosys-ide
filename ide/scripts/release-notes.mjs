@@ -47,7 +47,7 @@ export function releaseNotes(version, changelog, since) {
 		'| Você usa | Baixe | Como instalar |',
 		'|---|---|---|',
 		'| Windows | `ApotheosysIDE-Setup-x64.exe` | Rode o instalador (não precisa de administrador). |',
-		'| Linux x64 | `ApotheosysIDE-linux-x64.tar.gz` | `tar -xzf ApotheosysIDE-linux-x64.tar.gz` e rode `./apotheosys` dentro da pasta. |',
+		'| Linux x64 | nada: é um comando só | `curl -fsSL https://raw.githubusercontent.com/matheusplm/apotheosys-ide/main/install.sh \\| bash` (sem sudo; rodar de novo atualiza). |',
 		`| Só a extensão, no seu VS Code | \`apotheosys-${version}.vsix\` | Comando "Extensions: Install from VSIX..." e recarregue a janela. |`,
 		'',
 		'Quem já usa recebe o aviso dentro do Apotheosys, com o botão Baixar.',
