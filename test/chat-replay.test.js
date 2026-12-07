@@ -275,3 +275,95 @@ test('fila: mensagem que a IDE mandou para a fila sai do meio da conversa', () =
   h.send({ type: 'retractUser', text: 'segundo pedido' });
   assert.equal(removed, true);
 });
+
+test('sinal de trabalho: faixa e caixa de texto mostram trabalhando, esperando e pronto até a próxima mensagem', () => {
+  const h = harness();
+  const w = h.byId.working;
+  let perm = null;
+  h.byId.messages.querySelector = (q) => (/perm/.test(q) ? perm : null);
+  h.send({ type: 'busy', busy: true });
+  assert.equal(w.__store.dataset.state, 'working');
+  assert.equal(w.hidden, false);
+  assert.ok(h.byId.composer.classList.contains('is-working'));
+  assert.match(h.byId.input.placeholder, /trabalhando/);
+  perm = {};
+  h.send({ type: 'busy', busy: true });
+  assert.equal(w.__store.dataset.state, 'waiting');
+  assert.ok(h.byId.composer.classList.contains('is-waiting'));
+  perm = null;
+  h.send({ type: 'turnEnd', stopReason: 'end_turn' });
+  h.send({ type: 'busy', busy: false });
+  assert.equal(w.__store.dataset.state, 'done');
+  assert.equal(w.hidden, false, 'pronto continua na tela');
+  assert.ok(!h.byId.composer.classList.contains('is-working'));
+  // parar de propósito não aparece como pronto
+  h.send({ type: 'busy', busy: true });
+  h.send({ type: 'turnEnd', stopReason: 'cancelled' });
+  h.send({ type: 'busy', busy: false });
+  assert.equal(w.__store.dataset.state, 'stopped');
+  h.send({ type: 'busy', busy: true });
+  h.send({ type: 'turnEnd', stopReason: 'error' });
+  h.send({ type: 'busy', busy: false });
+  assert.equal(w.__store.dataset.state, 'error');
+});
+
+test('vigia: trabalhando sem sinal da IA por 5 min avisa e oferece diagnóstico; sinal novo volta ao normal', () => {
+  const h = harness();
+  h.byId.messages.querySelector = () => null;
+  const ticks = [];
+  h.ctx.setInterval = (fn) => (ticks.push(fn), 1);
+  vm.runInContext('const __realNow = Date.now; Date.now = () => globalThis.__fakeNow || __realNow();', h.ctx);
+  h.ctx.__fakeNow = Date.now();
+  const tick = () => ticks.forEach((fn) => fn());
+  h.send({ type: 'busy', busy: true });
+  assert.equal(h.byId.working.__store.dataset.state, 'working');
+  h.ctx.__fakeNow += 6 * 60 * 1000;
+  // leitura de uso não conta como sinal de trabalho
+  h.send({ type: 'update', update: { sessionUpdate: 'usage_update', used: 1, size: 2 } });
+  tick();
+  assert.equal(h.byId.working.__store.dataset.state, 'stalled');
+  h.send({ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'oi' } } });
+  tick();
+  assert.equal(h.byId.working.__store.dataset.state, 'working');
+});
+
+test('fim do turno: lista arquivos alterados com diff e desfazer por arquivo, e mostra o que entrou no pedido', () => {
+  const h = harness();
+  h.send({ type: 'busy', busy: true });
+  h.send({ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'feito' } } });
+  h.send({
+    type: 'turnEnd',
+    stopReason: 'end_turn',
+    checkpoint: { id: 'cp1', files: ['a.js', 'b.js'], changes: [{ path: 'a.js', action: 'modified', lines: 3 }, { path: 'b.js', action: 'created', lines: null }] },
+    audit: { rules: ['Sem comentários'], memories: [], skills: ['gemini-design'] },
+  });
+  const html = h.texts().join('\n');
+  assert.match(html, /Arquivos alterados \(2\)/);
+  assert.match(html, /a\.js/);
+  assert.match(html, /3 linhas/);
+  assert.match(html, /1 regra · 1 skill/);
+  assert.match(html, /Sem comentários/);
+  // desfazer pede confirmação antes de mandar
+  const undo = h.made.find((e) => e.__store.innerHTML === 'desfazer');
+  undo.dispatch('click');
+  assert.notEqual((h.posted.at(-1) || {}).type, 'undoFile');
+  undo.dispatch('click');
+  assert.deepEqual({ ...h.posted.at(-1) }, { type: 'undoFile', id: 'cp1', path: 'a.js' });
+  h.send({ type: 'undoFileResult', id: 'cp1', path: 'a.js', ok: true });
+  assert.equal(undo.__store.textContent, 'desfeito');
+  const diff = h.made.find((e) => e.__store.innerHTML === 'diff');
+  diff.dispatch('click');
+  assert.deepEqual({ ...h.posted.at(-1) }, { type: 'fileDiff', id: 'cp1', path: 'a.js' });
+});
+
+test('economia no rodapé: porta que respondeu mostra que o orquestrador não foi chamado, com a média de custo', () => {
+  const h = harness();
+  h.send({ type: 'busy', busy: true });
+  h.send({ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'a' } } });
+  h.send({ type: 'turnEnd', stopReason: 'end_turn', usage: { input: 1000, output: 100, costUsd: 0.02 } });
+  h.send({ type: 'busy', busy: false });
+  h.send({ type: 'busy', busy: true });
+  h.send({ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'oi!' } } });
+  h.send({ type: 'turnEnd', stopReason: 'end_turn', engine: 'gate', model: 'Porta de entrada · haiku' });
+  assert.match(h.texts().join('\n'), /o orquestrador não foi chamado \(economia ≈ US\$ 0,02\)/);
+});

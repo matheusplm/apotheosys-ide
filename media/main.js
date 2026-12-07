@@ -125,6 +125,19 @@
   let lastSent = '';
   let workTimer = null;
   let busySince = 0;
+  // fim do último trabalho: fica na tela ("Pronto") até a próxima mensagem
+  let lastStop = '';
+  let doneInfo = null;
+  // vigia: trabalhando sem nenhum sinal da IA por muito tempo vira aviso (não é erro: pode ser um comando demorado)
+  const STALL_MS = 5 * 60 * 1000;
+  let lastSignalAt = 0;
+  const QUIET_UPDATES = /usage_update|rate_limits|available_commands_update|config_option_update|current_mode_update/;
+  function stalledFor() {
+    if (!busy || !lastSignalAt) return 0;
+    const idle = Date.now() - lastSignalAt;
+    return idle >= STALL_MS ? idle : 0;
+  }
+  const PLACEHOLDER = 'O que vamos fazer?  @ chama agente · / comandos · Ctrl+V cola imagem';
   let archived = [];
   let olderBtn = null;
   const ARCHIVE_MAX = 80;
@@ -359,6 +372,8 @@
     flowMgr.reset();
     bgRunning = 0;
     busy = false;
+    doneInfo = null;
+    lastStop = '';
     turn = cur = lastUser = lastTurnEl = null;
     tools.clear();
     checkpointBtns.clear();
@@ -958,6 +973,132 @@
     scroll();
   }
 
+  // "Arquivos alterados": o que o turno mudou, com diff e desfazer por arquivo
+  const ACTION_MARK = { created: ['+', 'novo'], deleted: ['−', 'apagado'], modified: ['~', 'alterado'] };
+  const changeRows = new Map();
+  function renderChanges(target, id, changes) {
+    if (target._changes) return;
+    target._changes = true;
+    const box = el('details', 'changes');
+    box.open = changes.length <= 6;
+    const sum = el('summary', 'changes-h', `Arquivos alterados (${changes.length})`);
+    box.appendChild(sum);
+    changes.forEach((c) => {
+      const [mark, word] = ACTION_MARK[c.action] || ['~', 'alterado'];
+      const row = el('div', 'chg chg-' + (c.action || 'modified'));
+      row.innerHTML =
+        `<span class="chg-mark" title="${esc(word)}">${mark}</span><span class="chg-path" title="${esc(c.path)}">${esc(c.path)}</span>` +
+        (typeof c.lines === 'number' ? `<span class="chg-lines">${c.lines} ${c.lines === 1 ? 'linha' : 'linhas'}</span>` : '');
+      const diff = el('button', 'linkbtn chg-btn', 'diff');
+      diff.type = 'button';
+      diff.title = 'Ver antes e depois no editor';
+      diff.addEventListener('click', () => post({ type: 'fileDiff', id, path: c.path }));
+      const undo = el('button', 'linkbtn chg-btn', 'desfazer');
+      undo.type = 'button';
+      undo.title = c.action === 'created' ? 'Apagar este arquivo novo' : 'Voltar este arquivo como estava antes do turno';
+      undo.addEventListener('click', () => {
+        if (undo.disabled === true) return;
+        if (!undo.classList.contains('confirm')) {
+          undo.classList.add('confirm');
+          undo.textContent = 'confirmar?';
+          setTimeout(() => {
+            if (undo.disabled !== true) {
+              undo.classList.remove('confirm');
+              undo.textContent = 'desfazer';
+            }
+          }, 4000);
+          return;
+        }
+        undo.disabled = true;
+        undo.textContent = 'desfazendo…';
+        post({ type: 'undoFile', id, path: c.path });
+      });
+      if (c.action !== 'deleted') row.appendChild(diff);
+      row.appendChild(undo);
+      changeRows.set(`${id}|${c.path}`, { row, undo });
+      box.appendChild(row);
+    });
+    const footer = target.querySelector(':scope > .turn-footer');
+    if (footer) target.insertBefore(box, footer);
+    else target.appendChild(box);
+  }
+
+  function handleUndoFileResult(m) {
+    const r = changeRows.get(`${m.id}|${m.path}`);
+    if (!r) return;
+    if (m.ok) {
+      r.row.classList.add('undone');
+      r.undo.textContent = 'desfeito';
+      r.undo.disabled = true;
+    } else {
+      r.undo.disabled = false;
+      r.undo.classList.remove('confirm');
+      r.undo.textContent = 'desfazer';
+      setBanner(m.message || 'Não foi possível desfazer o arquivo.', 'error');
+    }
+  }
+
+  // "O que entrou neste pedido": regras, memórias e skills que a IA recebeu
+  function renderAudit(target, a) {
+    const rules = Array.isArray(a.rules) ? a.rules : [];
+    const mems = Array.isArray(a.memories) ? a.memories : [];
+    const skills = Array.isArray(a.skills) ? a.skills : [];
+    if (!rules.length && !mems.length && !skills.length) return;
+    const footer = ensureTurnFooter(target);
+    if (!footer || footer._audit) return;
+    footer._audit = true;
+    const n = (k, one, many) => (k ? `${k} ${k === 1 ? one : many}` : '');
+    const box = el('details', 'audit');
+    box.appendChild(el('summary', 'audit-h', esc([n(rules.length, 'regra', 'regras'), n(mems.length, 'memória', 'memórias'), n(skills.length, 'skill', 'skills')].filter(Boolean).join(' · '))));
+    const sec = (title, list) => {
+      if (!list.length) return;
+      box.appendChild(el('div', 'audit-t', esc(title)));
+      const ul = el('ul', 'audit-l');
+      list.forEach((x) => ul.appendChild(el('li', '', esc(x))));
+      box.appendChild(ul);
+    };
+    sec('Regras que valeram', rules);
+    sec('Memórias usadas', mems);
+    sec('Skills oferecidas', skills);
+    box.title = 'O que a IA recebeu junto com o seu pedido. Regras e skills se mudam em Configurações.';
+    footer.appendChild(box);
+  }
+
+  // Economia do turno: agentes baratos no lugar do orquestrador, ou a porta respondendo sozinha
+  let orchCostSum = 0;
+  let orchCostN = 0;
+  const usd = (v) => 'US$ ' + v.toFixed(v < 0.01 ? 4 : 2).replace('.', ',');
+  function renderSavings(target, m) {
+    let text = '';
+    let tip = '';
+    if (m.engine === 'gate') {
+      if (m.stopReason !== 'end_turn') return;
+      const avg = orchCostN ? orchCostSum / orchCostN : 0;
+      text = 'Respondido pela porta de entrada: o orquestrador não foi chamado' + (avg ? ` (economia ≈ ${usd(avg)})` : '');
+      tip = avg ? 'Estimativa: o custo médio dos pedidos que o orquestrador respondeu nesta conversa.' : '';
+    } else {
+      const u = m.usage || {};
+      if (Number(u.costUsd) > 0) {
+        orchCostSum += Number(u.costUsd);
+        orchCostN++;
+      }
+      const s = U.turnSavings ? U.turnSavings(m.usage, m.agents) : null;
+      if (!s) return;
+      if (s.savedUsd != null && s.savedUsd >= 0.001) text = `Economia ≈ ${usd(s.savedUsd)}: ${fmt(s.tokens)} tokens feitos por agentes mais baratos`;
+      else if (s.savedUsd == null) text = `${fmt(s.tokens)} tokens feitos por agentes, fora do orquestrador`;
+      else return;
+      tip =
+        'Estimativa pelo custo por token do orquestrador neste turno.' +
+        (s.otherQuota ? ` ${fmt(s.otherQuota)} tokens saíram de outra cota (Gemini ou GPT pela assinatura).` : '');
+    }
+    const footer = ensureTurnFooter(target);
+    if (!footer || footer._savings) return;
+    footer._savings = true;
+    const el2 = el('div', 'turn-save', esc(text));
+    if (tip) el2.title = tip;
+    footer.appendChild(el2);
+  }
+
   function handleUndoResult(m) {
     const btn = checkpointBtns.get(String(m.id));
     if (m.ok) {
@@ -966,6 +1107,9 @@
         btn.classList.add('done-ok');
         btn.textContent = 'Turno desfeito';
       }
+      changeRows.forEach((r, k) => {
+        if (k.startsWith(String(m.id) + '|')) handleUndoFileResult({ id: m.id, path: k.slice(String(m.id).length + 1), ok: true });
+      });
       if (m.message) setBanner(m.message, 'info');
     } else {
       if (btn) {
@@ -1076,6 +1220,7 @@
 
   function endTurn(m) {
     const stopReason = m.stopReason;
+    lastStop = stopReason || 'end_turn';
     closeThought();
     // parado, com erro ou no limite: o que estava rodando não termina mais
     if (turn && stopReason && stopReason !== 'end_turn') closeOpenTools(turn);
@@ -1096,6 +1241,7 @@
       }
     }
     const accounted = U.usageWithAgents ? U.usageWithAgents(m.usage, m.agents) : m.usage;
+    if (turn) renderSavings(turn, m);
     if (accounted) {
       addUsage(accounted);
       if (turn) {
@@ -1126,7 +1272,9 @@
     }
     if (m.checkpoint && m.checkpoint.id != null) {
       attachCheckpoint(m.checkpoint.id, m.checkpoint.files);
+      if (Array.isArray(m.checkpoint.changes) && m.checkpoint.changes.length && turn) renderChanges(turn, m.checkpoint.id, m.checkpoint.changes);
     }
+    if (m.audit && turn) renderAudit(turn, m.audit);
     if (turn) {
       lastTurnEl = turn;
       turn.classList.add('turn-done');
@@ -1890,18 +2038,48 @@
       workTimer = setInterval(() => {
         if (!busy) return;
         timeEl.textContent = busySince ? fmtDur(Date.now() - busySince) : '';
+        if (stalledFor() || working.dataset.state === 'stalled') renderWorking();
       }, 1000);
     } else if (!busy && workTimer) {
       clearInterval(workTimer);
       workTimer = null;
     }
     timeEl.textContent = busy && busySince ? fmtDur(Date.now() - busySince) : '';
+    const waitingPerm = busy && !!msgs.querySelector('.perm:not(.done)');
+    const stalled = !waitingPerm && stalledFor();
+    const state = busy ? (waitingPerm ? 'waiting' : stalled ? 'stalled' : 'working') : bgRunning ? 'bg' : doneInfo ? doneInfo.state : '';
+    working.dataset.state = state;
+    working.classList.remove('done', 'stopped', 'error');
+    stop.hidden = false;
+    if (composerEl) {
+      composerEl.classList.toggle('is-working', state === 'working' || state === 'bg' || state === 'stalled');
+      composerEl.classList.toggle('is-waiting', state === 'waiting');
+    }
+    input.placeholder =
+      state === 'working' || state === 'bg' || state === 'stalled'
+        ? 'A IA está trabalhando… o que você mandar agora entra na fila'
+        : state === 'waiting'
+        ? 'A IA está esperando você responder a permissão acima'
+        : PLACEHOLDER;
     if (busy) {
       working.hidden = false;
       working.classList.remove('bg');
-      const waitingPerm = !!msgs.querySelector('.perm:not(.done)');
       working.classList.toggle('waiting', waitingPerm);
-      const base = waitingPerm ? 'Esperando sua permissão' : 'Trabalhando';
+      const base = waitingPerm
+        ? 'Esperando você: aprovar permissão'
+        : stalled
+        ? `Sem sinal da IA há ${Math.floor(stalled / 60000)} min`
+        : 'Trabalhando';
+      let diag = working.querySelector('.w-diag');
+      if (stalled && !diag) {
+        diag = el('button', 'linkbtn w-diag', 'gerar diagnóstico');
+        diag.type = 'button';
+        diag.title = 'Gera um relatório do que está acontecendo, sem segredos, para entender o travamento';
+        diag.addEventListener('click', () => post({ type: 'diagnostics' }));
+        working.insertBefore(diag, stop);
+      }
+      if (diag) diag.hidden = !stalled;
+      if (stalled) working.title = 'Pode ser só um comando demorado. Se continuar assim, gere o diagnóstico ou pare.';
       if (label.textContent !== base + (bgRunning ? ` · ${bgRunning} em segundo plano` : '')) {
         label.textContent = base + (bgRunning ? ` · ${bgRunning} em segundo plano` : '');
       }
@@ -1915,9 +2093,22 @@
       label.textContent = `${bgRunning} ${bgRunning === 1 ? 'subagente rodando' : 'subagentes rodando'} em segundo plano`;
       stop.textContent = bgRunning === 1 ? 'encerrar' : 'encerrar todos';
       stop.dataset.mode = 'killAll';
+    } else if (doneInfo) {
+      working.hidden = false;
+      working.classList.remove('waiting', 'bg');
+      working.classList.add(doneInfo.state);
+      label.textContent = doneInfo.label;
+      timeEl.textContent = '';
+      stop.hidden = true;
     } else {
       working.hidden = true;
     }
+  }
+
+  function clearDone() {
+    if (!doneInfo) return;
+    doneInfo = null;
+    renderWorking();
   }
 
   function hasPendingDraft() {
@@ -1949,7 +2140,20 @@
     const was = busy;
     busy = !!b;
     renderPauseExecution();
-    if (busy && !was) busySince = turnStartedAt && Date.now() - turnStartedAt < 5000 ? turnStartedAt : Date.now();
+    if (busy && !was) {
+      busySince = turnStartedAt && Date.now() - turnStartedAt < 5000 ? turnStartedAt : Date.now();
+      doneInfo = null;
+      lastStop = '';
+    }
+    if (!busy && was && !replaying) {
+      const took = busySince ? fmtDur(Date.now() - busySince) : '';
+      doneInfo =
+        lastStop === 'cancelled'
+          ? { state: 'stopped', label: 'Parado por você' }
+          : lastStop === 'error'
+          ? { state: 'error', label: 'Parou com erro: veja a mensagem acima' }
+          : { state: 'done', label: took ? `Pronto ✓ · terminou em ${took}` : 'Pronto ✓' };
+    }
     if (!busy) busySince = 0;
     syncSendBtn();
     renderWorking();
@@ -2061,6 +2265,7 @@
   function send() {
     const text = input.value.trim();
     if (!text && !attachments.length) return;
+    clearDone();
     const cmd = text.match(/^\/([\w-]+)(?:\s+([\s\S]*))?$/);
     if (cmd && BUILTIN.some((b) => b.name === cmd[1].toLowerCase())) {
       runBuiltin(cmd[1].toLowerCase(), cmd[2] || '');
@@ -2609,6 +2814,16 @@
     return h + '</div>';
   }
 
+  // aviso da faxina (regra ou skill que merece revisão)
+  function hygieneHtml(bucket, key) {
+    const list = (kb && kb.hygiene && kb.hygiene[bucket] && kb.hygiene[bucket][key]) || [];
+    return list.length ? `<div class="kb-warn" title="Sugestão de revisão: nada muda sozinho">⚠ ${list.map(esc).join(' · ')}</div>` : '';
+  }
+  function hygieneSummary(bucket, label) {
+    const n = Object.keys((kb && kb.hygiene && kb.hygiene[bucket]) || {}).length;
+    return n ? `<div class="kb-warn sum">⚠ ${n} ${n === 1 ? label + ' merece' : label + 's merecem'} revisão (marcada abaixo). Desligue o que não vale mais.</div>` : '';
+  }
+
   function rulesTab() {
     if (!kb) return '<div class="set-hint">Carregando...</div>';
     const c = kb.config;
@@ -2617,7 +2832,7 @@
     h += '<button type="button" class="btn primary manage" data-act="openRules">Abrir o gerenciador de regras</button>';
     h += composerHtml('rule', 'Escreva uma regra em texto livre. Ex.: nunca use travessão nos textos', 'Validar e adicionar', 'Validando…');
     h += '<div class="set-hint">Uma IA rápida confere se a regra é clara, aplicável e se não briga com as outras. Se passar, ela entra reescrita e já vale na próxima mensagem.</div></div>';
-    h += `<div class="set-sec"><div class="set-title">Regras (${kb.rules.length})</div>`;
+    h += `<div class="set-sec"><div class="set-title">Regras (${kb.rules.length})</div>` + hygieneSummary('rules', 'regra');
     if (!kb.rules.length) h += '<div class="set-hint">Nenhuma regra ainda.</div>';
     kb.rules.forEach((r) => {
       const on = r.enabled !== false;
@@ -2627,7 +2842,7 @@
       const rid = esc(r.id);
       h +=
         `<div class="kb-item rule${on ? '' : ' off'}"><button type="button" role="switch" aria-checked="${on ? 'true' : 'false'}" aria-label="${on ? 'Desativar regra' : 'Ativar regra'}" class="switch small${on ? ' on' : ''}" data-kb="ruleToggle" data-id="${rid}" data-on="${on}" title="${on ? 'Desativar' : 'Ativar'}"><span></span></button>` +
-        `<div class="kb-text" title="${r.original && r.original !== r.text ? 'Você escreveu: ' + esc(r.original) : ''}">${esc(r.text)}</div>` +
+        `<div class="kb-text" title="${r.original && r.original !== r.text ? 'Você escreveu: ' + esc(r.original) : ''}">${esc(r.text)}${hygieneHtml('rules', r.id)}</div>` +
         `<button type="button" class="scope-badge ${scopeCls} clickable" data-kb="ruleScope" data-id="${rid}" data-scope-to="${nextScope}"${disScope ? ' disabled' : ''} title="${disScope ? 'Abra uma pasta para mudar para este projeto' : 'Clique para mudar para ' + (scopeCls === 'project' ? 'global' : 'este projeto')}">${scopeCls === 'project' ? 'Projeto' : 'Global'}</button>` +
         `<button type="button" class="x" data-kb="ruleRemove" data-id="${rid}" title="Apagar" aria-label="Apagar regra">×</button></div>`;
     });
@@ -2680,13 +2895,13 @@
     let h = '<div class="set-sec">' + toggleHtml('kb:skillsOn', c.skillsOn, 'Usar skills', 'O orquestrador recebe só o nome e a descrição de cada skill e carrega o resto quando a tarefa pede.');
     h += composerHtml('skill', 'Descreva a skill. Ex.: revisar acessibilidade de telas React com checklist WCAG', 'Criar com IA', 'Escrevendo…');
     h += '<div class="set-hint">Mesmo formato do Claude Code (SKILL.md): o que você criar aqui também aparece lá.</div></div>';
-    h += `<div class="set-sec"><div class="set-title">Skills (${kb.skills.length})</div>`;
+    h += `<div class="set-sec"><div class="set-title">Skills (${kb.skills.length})</div>` + hygieneSummary('skills', 'skill');
     if (!kb.skills.length) h += '<div class="set-hint">Nenhuma skill em ~/.claude/skills nem em .claude/skills do projeto.</div>';
     kb.skills.forEach((s) => {
       const sName = esc(s.name);
       h +=
         `<div class="kb-item skill${s.enabled ? '' : ' off'}"><button type="button" role="switch" aria-checked="${s.enabled ? 'true' : 'false'}" aria-label="${s.enabled ? 'Desativar skill ' : 'Ativar skill '}${sName}" class="switch small${s.enabled ? ' on' : ''}" data-kb="skillToggle" data-name="${sName}" data-on="${s.enabled}"><span></span></button>` +
-        `<div class="kb-body"><div class="kb-text"><b>${sName}</b> ${scopeBadge(s.scope)}</div><div class="kb-ctx">${esc(s.description)}</div></div>` +
+        `<div class="kb-body"><div class="kb-text"><b>${sName}</b> ${scopeBadge(s.scope)}</div><div class="kb-ctx">${esc(s.description)}</div>${hygieneHtml('skills', s.name)}</div>` +
         `<button type="button" class="linkbtn" data-kb="skillOpen" data-name="${sName}">abrir</button>` +
         (s.ours ? `<button type="button" class="x" data-kb="skillRemove" data-name="${sName}" title="Apagar" aria-label="Apagar skill">×</button>` : '') +
         '</div>';
@@ -3676,9 +3891,21 @@
     window.addEventListener('blur', closeTabMenu);
   }
 
+  let errorsSent = 0;
+  const reportError = (what, e) => {
+    if (errorsSent++ > 20) return;
+    try {
+      post({ type: 'clientError', text: `${what}: ${(e && (e.stack || e.message)) || String(e)}`.slice(0, 2000) });
+    } catch {}
+  };
+  window.addEventListener('error', (ev) => reportError('erro no chat', ev && (ev.error || ev.message)));
+  window.addEventListener('unhandledrejection', (ev) => reportError('promessa rejeitada no chat', ev && ev.reason));
+
   window.addEventListener('message', (ev) => {
     if (!ev.data || typeof ev.data !== 'object') return;
     const m = ev.data;
+    if (m.type === 'busy' || m.type === 'turnEnd' || m.type === 'permission' || (m.type === 'update' && m.update && !QUIET_UPDATES.test(m.update.sessionUpdate || '')))
+      lastSignalAt = Date.now();
     switch (m.type) {
       case 'tabs':
         dockTabs = Array.isArray(m.tabs) ? m.tabs : [];
@@ -3843,6 +4070,9 @@
         break;
       case 'undoResult':
         handleUndoResult(m);
+        break;
+      case 'undoFileResult':
+        handleUndoFileResult(m);
         break;
       case 'contextStats':
         contextStats = m;

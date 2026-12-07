@@ -89,7 +89,12 @@ export function recordUsage(rec) {
   } catch {}
 }
 
+// parâmetros comuns das pontes ask_*
 export const CONTEXT_PARAM = {
+  motivo: {
+    type: "string",
+    description: 'Em até 8 palavras, por que esta IA e este modelo para esta parte (ex.: "log grande: Gemini leve lê barato"). O usuário vê no desenho do fluxo.',
+  },
   com_contexto: {
     type: "boolean",
     description:
@@ -328,6 +333,8 @@ function createRingBuffer(limit) {
 
 // onStdout(chunk, stop): acompanha a saída enquanto roda; stop(motivo) encerra o processo e a
 // chamada volta com { budget: motivo } (orçamento do agente estourado)
+const EXIT_GRACE_MS = 2000;
+
 export function runChild(command, args, { cwd, env, input, timeoutMs, ctx, maxBytes, onStdout } = {}) {
   return new Promise((done) => {
     if (ctx && ctx.cancelled) return done({ code: -1, out: "", err: "", cancelled: true });
@@ -375,6 +382,20 @@ export function runChild(command, args, { cwd, env, input, timeoutMs, ctx, maxBy
     child.stderr.on("data", (d) => errBuf.push(d));
     child.on("error", (e) => finish({ code: -1, err: e.message, spawnError: true }));
     child.on("close", (code, signal) => finish({ code, signal }));
+    // O processo saiu, mas um filho que ele deixou rodando (servidor, comando em segundo plano)
+    // herdou a saída e a mantém aberta: sem isto a chamada só voltava quando esse filho morresse ou
+    // no tempo limite. Dá um instante para o resto da saída chegar e entrega.
+    child.on("exit", (code, signal) => {
+      const t = setTimeout(() => {
+        if (finished) return;
+        try {
+          child.stdout.destroy();
+          child.stderr.destroy();
+        } catch {}
+        finish({ code, signal, lingering: true });
+      }, EXIT_GRACE_MS);
+      if (t.unref) t.unref();
+    });
     if (input != null) child.stdin.end(String(input));
     else child.stdin.end();
   });

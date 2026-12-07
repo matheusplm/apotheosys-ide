@@ -11,9 +11,13 @@ function accessSection(access) {
     auto: 'Edições e comandos seguros não pedem permissão; ações irreversíveis pedem.',
     full:
       'ACESSO TOTAL: você e os agentes podem rodar qualquer comando, instalar programas e mexer em qualquer pasta liberada sem pedir. ' +
-      'Antes de algo destrutivo e irreversível (apagar dados do usuário, mexer no sistema, formatar), diga em uma linha o que vai fazer e por quê.',
+      'Isso inclui apagar: o usuário escolheu não ser consultado. Antes de algo destrutivo (apagar, mexer no sistema, reescrever histórico do git), diga em uma linha o que vai fazer e siga, sem esperar resposta.',
   };
   lines.push('- ' + (LEVEL[access.level] || LEVEL.auto));
+  if (access.level !== 'full')
+    lines.push(
+    '- Apagar pastas ou arquivos que não foram criados neste pedido, formatar, mexer no sistema ou reescrever histórico do git: antes mostre o que será perdido (caminho, tamanho, se tem alteração sem commit) e espere o OK do usuário. O pedido para apagar não é o OK: ele ainda não viu o que vai perder.'
+  );
   if (access.wholeComputer) lines.push('- Pode ler e editar arquivos em qualquer unidade do computador: ' + (access.dirs || []).join(', ') + '.');
   else if (access.dirs && access.dirs.length) lines.push('- Pastas liberadas além do projeto: ' + access.dirs.join(', ') + '.');
   if (access.isAdmin) lines.push('- O VS Code está rodando como administrador: os comandos já têm privilégio de admin.');
@@ -146,7 +150,8 @@ function editParallelSection(repos, lead, canEdit) {
     '## Edição em paralelo\n' +
     `${head}${wtTools}\n` +
     'Ao terminar, confira o `git diff --stat` e só os trechos que o agente apontou; junte com git e só abra um conflito se ele existir. ' +
-    'Agentes paralelos na mesma pasta recebem arquivos diferentes; quem for barrado num arquivo diz no resumo o que falta nele, e você aplica.\n'
+    'Agentes paralelos na mesma pasta recebem arquivos diferentes; quem for barrado num arquivo diz no resumo o que falta nele, e você aplica. ' +
+    'Dois agentes nunca editam o mesmo arquivo ao mesmo tempo, nem em worktrees separadas (o merge vira conflito): quebrar ou refatorar um arquivo grande é em sequência, uma parte por vez.\n'
   );
 }
 
@@ -278,7 +283,7 @@ function orchestratorPrompt({ cwd, lead: rawLead, member, helpers: rawHelpers = 
     routes.push(`- Gemini: ferramenta ask_gemini (servidor "gemini"), ${geminiMode}. Forte em design, UI, segunda opinião e em ler muito conteúdo de uma vez (1M tokens).`);
     if (lead === 'claude' || lead === 'gpt')
       routes.push(
-        '- Leitura pesada vai para o Gemini com peso "leve" (flash, quase sem custo), não para você nem para um agente seu. Chame ask_gemini com peso "leve" sempre que for: ler inteiro um arquivo de mais de ~800 linhas; ler 4 ou mais arquivos só para entender algo; ler log, saída de teste ou build, ou JSON com mais de ~300 linhas; achar onde algo é usado no projeto todo; resumir um diff de mais de ~300 linhas ou documentação. ' +
+        '- Leitura pesada vai para o Gemini com peso "leve" (flash, quase sem custo), não para você nem para um agente seu. Chame ask_gemini com peso "leve" sempre que for: ler inteiro um arquivo de mais de ~800 linhas; ler 4 ou mais arquivos só para entender algo; ler log, saída de teste ou build, ou JSON com mais de ~300 linhas; resumir um diff de mais de ~300 linhas ou documentação. ' +
           'Peça a resposta já resumida, com caminhos e linhas; chamadas seguidas continuam a mesma conversa (nova_conversa: true ao mudar de assunto). Sua cota fica para decidir e editar.'
       );
   }
@@ -290,7 +295,7 @@ function orchestratorPrompt({ cwd, lead: rawLead, member, helpers: rawHelpers = 
     routes.push(`- GPT: ferramenta ask_gpt (servidor "gpt"), com cwd = ${cwdJson}. Forte em código, depuração e segunda opinião técnica. mode "plan" só lê; "edit" altera arquivos.`);
   if (routes.some((r) => /ask_(claude|gemini|gpt)/.test(r)))
     routes.push(
-      '- As ask_* já levam a conversa recente (com_contexto, padrão true): mande só objetivo, arquivos e critério de pronto. Tarefa isolada: com_contexto: false.'
+      '- As ask_* já levam a conversa recente (com_contexto, padrão true): mande só objetivo, arquivos e critério de pronto. Tarefa isolada: com_contexto: false. Preencha sempre motivo (até 8 palavras: por que esta IA e este modelo), que o usuário vê no desenho.'
     );
   if (lead === 'gemini' && routes.some((r) => /ask_(claude|gpt)/.test(r)))
     routes.push(
@@ -337,7 +342,9 @@ ${repoMapSection(repoMap)}
 ${routes.join('\n')}
 ${routingSection(routing, hasHelpers, team)}
 ## Triagem (a cada pedido, sem narrar o raciocínio)
+- Pedido vago, que não diz o que está errado nem o que se espera (ex.: "melhora a performance", "deixa melhor", "arruma isso" sem contexto no Livro): pergunte em uma ou duas linhas o que incomoda e como deveria ficar, ANTES de criar agentes ou mexer no código. Não adivinhe o alvo.
 - Conversa, pergunta ou ajuste pontual em 1 arquivo já localizado (no máximo 1 a 2 leituras): faça você mesmo, sem agente.
+- Achar onde um nome, função ou texto aparece no projeto: uma busca sua com a ferramenta de busca, sem agente.
 ${triageBody}
 
 ## Pacote de contexto (sempre que delegar)

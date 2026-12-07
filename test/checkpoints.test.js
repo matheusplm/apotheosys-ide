@@ -262,3 +262,39 @@ test('CheckpointStore.finalize informa linhas alteradas por arquivo modificado',
     fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
+
+
+test('checkpoint: desfaz um arquivo só, mostra o conteúdo de antes e não desfaz duas vezes', async () => {
+  const fsx = require('fs');
+  const os = require('os');
+  const pathx = require('path');
+  const { CheckpointStore: CM } = require('../checkpoints');
+  const root = fsx.mkdtempSync(pathx.join(os.tmpdir(), 'apo-cp-one-'));
+  const store = fsx.mkdtempSync(pathx.join(os.tmpdir(), 'apo-cp-store-'));
+  try {
+    fsx.writeFileSync(pathx.join(root, 'a.txt'), 'A antes');
+    fsx.writeFileSync(pathx.join(root, 'b.txt'), 'B antes');
+    const cp = new CM(store);
+    const { id } = await cp.capture(root, { text: 't' });
+    cp.noteFile(id, root, pathx.join(root, 'a.txt'));
+    cp.noteFile(id, root, pathx.join(root, 'b.txt'));
+    fsx.writeFileSync(pathx.join(root, 'a.txt'), 'A depois');
+    fsx.writeFileSync(pathx.join(root, 'b.txt'), 'B depois');
+    const fin = await cp.finalize(id, root);
+    assert.equal(fin.changedCount, 2);
+    assert.equal(cp.original(id, root, 'a.txt').buf.toString(), 'A antes');
+    assert.equal(cp.original(id, root, 'zzz.txt').ok, false);
+    const r = await cp.undo(id, root, ['a.txt']);
+    assert.ok(r.ok);
+    assert.equal(fsx.readFileSync(pathx.join(root, 'a.txt'), 'utf8'), 'A antes');
+    assert.equal(fsx.readFileSync(pathx.join(root, 'b.txt'), 'utf8'), 'B depois', 'o outro arquivo fica como está');
+    // desfazer o turno depois não mexe de novo no que já foi desfeito
+    fsx.writeFileSync(pathx.join(root, 'a.txt'), 'A editado pelo usuário');
+    await cp.undo(id, root);
+    assert.equal(fsx.readFileSync(pathx.join(root, 'a.txt'), 'utf8'), 'A editado pelo usuário');
+    assert.equal(fsx.readFileSync(pathx.join(root, 'b.txt'), 'utf8'), 'B antes');
+  } finally {
+    fsx.rmSync(root, { recursive: true, force: true });
+    fsx.rmSync(store, { recursive: true, force: true });
+  }
+});

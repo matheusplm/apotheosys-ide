@@ -129,6 +129,11 @@
           subLabel = n.sub && !n.subId ? `falhou · ${n.sub}` : 'falhou';
         }
       }
+      if (n.why && !n.whyEl) {
+        n.whyEl = el('div', 'fn-why');
+        n.subEl.after(n.whyEl);
+      }
+      if (n.whyEl) n.whyEl.textContent = n.why ? `por quê: ${n.why}` : '';
       n.subEl.textContent = warn
         ? `⚠ ${warn}${n.activity ? ' · ' + n.activity : ''}`
         : subLabel;
@@ -467,6 +472,7 @@
       }
       const ri = d.rawInput || d.args || {};
       const s = d.agentStats || {};
+      if (typeof ri.motivo === 'string' && ri.motivo.trim()) n.why = ri.motivo.trim().slice(0, 80);
       if (d.kind === 'agent') {
         n.title = s.agentType || ri.subagent_type || 'agente';
         n.sub = ri.description || deps.cleanTitle(d.title || '');

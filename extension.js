@@ -25,11 +25,24 @@ const { QUOTA_NAME, quotaOf, quotaStatus, isLimitError, pickFallback, untilText,
 const { SessionStore, transcriptFromEvents } = require('./sessions');
 const { RulesPanel } = require('./rules-panel');
 const { GitGraphPanel, GitContentProvider, GIT_CONTENT_SCHEME } = require('./git-graph-panel');
+const BEFORE_SCHEME = 'apotheosys-antes';
+// o que entrou no pedido (regras, memórias, skills), curto, para o rodapé da resposta
+function auditSummary(a) {
+  const clip = (s) => String(s || '').replace(/\s+/g, ' ').slice(0, 140);
+  return {
+    rules: (a.rules || []).map(clip).slice(0, 30),
+    memories: (a.memories || []).map(clip).slice(0, 10),
+    skills: (a.skills || []).map(clip).slice(0, 30),
+  };
+}
 const { ProjectOrchestrator } = require('./project-orchestrator');
 const { HubView } = require('./hub-view');
 const { RulesStore, MemoryStore, SkillsStore, AgentsStore, normalize } = require('./knowledge');
 const { quickAI, validateRulePrompt, tagMemoryPrompt, draftSkillPrompt } = require('./ai-quick');
 const gate = require('./gate');
+const workStatus = require('./work-status');
+const { installErrorGuard } = require('./error-guard');
+const { hygiene: kbHygiene } = require('./kb-hygiene');
 const { buildRepoMap, clearRepoMapCache } = require('./repo-map');
 const { CheckpointStore, isTrivialChange } = require('./checkpoints');
 const { WorktreeManager } = require('./worktrees');
@@ -902,12 +915,65 @@ class ApotheosysProvider {
     if (this.guardTimer) return;
     this.guardTimer = setTimeout(() => {
       this.guardTimer = null;
+      this.renderWorkStatus();
       const n = this.workingCount();
       if (n === this.lastWorkingCount) return;
       this.lastWorkingCount = n;
       vscode.commands.executeCommand('setContext', 'apotheosys.working', n).then(undefined, () => {});
       if (!isApotheosysIde()) setCloseConfirm(this.context, n > 0).catch(() => {});
     }, 150);
+  }
+
+  // Barra de status da IDE e aviso do sistema: o mesmo estado para todas as conversas da janela
+  renderWorkStatus() {
+    if (this.parent) return this.parent.renderWorkStatus();
+    const st = workStatus.workState(
+      [this, ...this.tabs].map((p) => ({
+        working: p.isWorking(),
+        waiting: (p.permissions ? p.permissions.size : 0) + (p.remotePermPayloads ? p.remotePermPayloads.size : 0) > 0,
+      }))
+    );
+    const prev = this.workState || 'idle';
+    if (st.state !== prev) {
+      if (st.state === 'working' && prev === 'idle') this.workSince = Date.now();
+      const focused = !vscode.window.state || vscode.window.state.focused !== false;
+      const msg = config().get('notify.enabled', true) !== false ? workStatus.notice(prev, st.state, focused) : null;
+      if (msg) {
+        vscode.window.showInformationMessage(`Apotheosys: ${msg}`, 'Abrir o chat').then((pick) => {
+          if (pick) vscode.commands.executeCommand('apotheosys.focus');
+        }, () => {});
+      }
+      this.workState = st.state;
+    }
+    if (!this.workBar) {
+      this.workBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 1000);
+      this.workBar.command = 'apotheosys.focus';
+      this.context.subscriptions.push(this.workBar);
+    }
+    clearTimeout(this.workDoneTimer);
+    clearInterval(this.workTick);
+    this.workTick = null;
+    const shown = st.state === 'idle' && this.workSince ? { state: 'done' } : st;
+    const t = workStatus.statusText(shown, this.workSince, Date.now());
+    if (!t) {
+      this.workBar.hide();
+      return;
+    }
+    this.workBar.text = t.text;
+    this.workBar.tooltip = t.tooltip;
+    this.workBar.backgroundColor = st.state === 'waiting' ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
+    this.workBar.show();
+    if (st.state === 'working') {
+      this.workTick = setInterval(() => this.renderWorkStatus(), 60000);
+      if (this.workTick.unref) this.workTick.unref();
+    } else if (shown.state === 'done') {
+      // "pronto" fica 10 minutos e some
+      this.workDoneTimer = setTimeout(() => {
+        this.workSince = 0;
+        if (this.workBar) this.workBar.hide();
+      }, 600000);
+      if (this.workDoneTimer.unref) this.workDoneTimer.unref();
+    }
   }
 
   notifyKeepsRunning() {
@@ -1659,6 +1725,7 @@ class ApotheosysProvider {
     if (host.view && host.activeDock === this) host.view.badge = badge;
     if (!this.parent && this.hub.view) this.hub.view.badge = badge;
     this.hub.schedule();
+    this.syncWorkingGuard();
   }
 
   hubState() {
@@ -3149,6 +3216,21 @@ class ApotheosysProvider {
     }
   }
 
+  // Diff de um arquivo do turno: antes (do checkpoint) x agora, no editor de diff da IDE
+  async openTurnDiff(id, rel) {
+    if (!id || !rel) return;
+    const cwd = workspaceCwd();
+    const orig = this.checkpoints.original(id, cwd, rel);
+    if (!orig.ok) {
+      this.post({ type: 'note', text: `Não consegui abrir o diff de ${rel}: ${orig.error}` });
+      return;
+    }
+    const before = vscode.Uri.from({ scheme: BEFORE_SCHEME, path: '/' + rel.split('\\').join('/'), query: new URLSearchParams({ id, rel }).toString() });
+    const now = vscode.Uri.file(path.join(cwd, rel));
+    const exists = fs.existsSync(now.fsPath);
+    await vscode.commands.executeCommand('vscode.diff', before, exists ? now : before.with({ query: new URLSearchParams({ id, rel, vazio: '1' }).toString() }), `${path.basename(rel)} (antes ↔ depois do turno)`);
+  }
+
   async handleWorktreeAction(action, id) {
     const wid = String(id || '').trim();
     if (!wid) return;
@@ -3866,6 +3948,25 @@ class ApotheosysProvider {
         }
         break;
       }
+      case 'fileDiff':
+        await this.openTurnDiff(String(m.id || ''), String(m.path || ''));
+        break;
+      case 'undoFile': {
+        const id = String(m.id || '').trim();
+        const rel = String(m.path || '');
+        if (!id || !rel) break;
+        if (this.busy) {
+          this.post({ type: 'undoFileResult', id, path: rel, ok: false, message: 'Aguarde o turno atual terminar antes de desfazer.' });
+          break;
+        }
+        try {
+          const r = await this.checkpoints.undo(id, workspaceCwd(), [rel]);
+          this.post({ type: 'undoFileResult', id, path: rel, ok: !!r.ok, message: r.ok ? `Desfeito: ${rel}` : (r.errors || []).join('; ') });
+        } catch (e) {
+          this.post({ type: 'undoFileResult', id, path: rel, ok: false, message: e.message });
+        }
+        break;
+      }
       case 'worktreeAction':
         await this.handleWorktreeAction(m.action, m.id);
         break;
@@ -3953,6 +4054,9 @@ class ApotheosysProvider {
         break;
       case 'diagnostics':
         return vscode.commands.executeCommand('apotheosys.diagnostics');
+      case 'clientError':
+        this.output.appendLine(`[chat] ${String(m.text || '').slice(0, 2000)}`);
+        break;
       case 'restart':
         await this.restart();
         break;
@@ -5196,16 +5300,19 @@ class ApotheosysProvider {
     const hasProj = hasProjectWorkspace();
     const kbCwd = hasProj ? workspaceCwd() : null;
     const k = this.kbConfig();
+    const rulesList = this.rules.list(kbCwd);
+    const skillsList = this.skills.list(kbCwd, k.disabledSkills);
     this.post({
       type: 'kb',
       config: k,
-      rules: this.rules.list(kbCwd),
+      hygiene: kbHygiene({ rules: rulesList, skills: skillsList }),
+      rules: rulesList,
       memories: this.memory
         .all(kbCwd)
         .sort((a, b) => (b.updated || b.created) - (a.updated || a.created))
         .slice(0, 500),
       topics: this.memory.topics(kbCwd).slice(0, 40),
-      skills: this.skills.list(kbCwd, k.disabledSkills),
+      skills: skillsList,
       hasProject: hasProj,
     });
   }
@@ -6787,7 +6894,7 @@ class ApotheosysProvider {
           fin = await this.checkpoints.finalize(cpId, cwd);
           cpId = null;
           if (fin && fin.ok && fin.changedCount > 0) {
-            checkpoint = { id: fin.id, files: (fin.changes || []).map((c) => c.path) };
+            checkpoint = { id: fin.id, files: (fin.changes || []).map((c) => c.path), changes: fin.changes || [] };
           }
         } catch (e) {
           this.output.appendLine(`[checkpoint] falha ao finalizar: ${e.message}`);
@@ -6803,6 +6910,7 @@ class ApotheosysProvider {
         engine: (res && res.engine) || (this.engine && this.engine.kind),
         ...(agents ? { agents } : {}),
         ...(checkpoint ? { checkpoint } : {}),
+        ...(this.turnAudit ? { audit: auditSummary(this.turnAudit) } : {}),
       });
       if (this.cancelPending) wasCancelled = true;
       const automation = this.automationConfig();
@@ -7416,6 +7524,13 @@ async function setCloseConfirm(context, on) {
 function activate(context) {
   const provider = new ApotheosysProvider(context);
   activeProvider = provider;
+  const guard = installErrorGuard({
+    extensionPath: context.extensionPath,
+    log: (line) => provider.output.appendLine(line),
+    notify: (message) =>
+      provider.post({ type: 'note', text: `Algo falhou por dentro da Apotheosys (${String(message).slice(0, 160)}). Detalhe em Saída → Apotheosys. Se o chat ficar parado, use "parar".` }),
+  });
+  context.subscriptions.push(guard);
   vscode.commands.executeCommand('setContext', 'apotheosys.working', 0).then(undefined, () => {});
   if (!isApotheosysIde()) setCloseConfirm(context, false).catch(() => {});
   provider.ensureIdeBridge().catch((e) => {
@@ -7452,6 +7567,14 @@ function activate(context) {
     vscode.window.registerWebviewViewProvider(VIEW_ID, provider, { webviewOptions: { retainContextWhenHidden: true } }),
     vscode.window.registerWebviewViewProvider('apotheosys.hub', provider.hub),
     vscode.workspace.registerTextDocumentContentProvider(GIT_CONTENT_SCHEME, gitContent),
+    vscode.workspace.registerTextDocumentContentProvider(BEFORE_SCHEME, {
+      provideTextDocumentContent(uri) {
+        const q = new URLSearchParams(uri.query);
+        if (q.get('vazio')) return '';
+        const r = provider.checkpoints.original(q.get('id') || '', workspaceCwd(), q.get('rel') || '');
+        return r.ok ? r.buf.toString('utf8') : `(${r.error})`;
+      },
+    }),
     gitContent,
     gitStatusBar,
     vscode.commands.registerCommand('apotheosys.focus', () => vscode.commands.executeCommand(VIEW_ID + '.focus')),

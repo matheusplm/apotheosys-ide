@@ -61,6 +61,38 @@
     return out;
   }
 
+  // Quanto o turno poupou por ter passado trabalho a agentes mais baratos. Base: o custo por token
+  // do próprio orquestrador neste turno. Agente sem custo informado (Gemini, GPT pela assinatura)
+  // gasta outra cota: conta inteiro como poupado da cota do orquestrador. Estimativa, não fatura.
+  function turnSavings(usage, agents) {
+    const num = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0);
+    const u = usage || {};
+    const orchTokens = num(u.input) + num(u.output) + num(u.cacheRead) + num(u.cacheWrite);
+    const rate = orchTokens && num(u.costUsd) ? num(u.costUsd) / orchTokens : 0;
+    let tokens = 0;
+    let saved = 0;
+    let otherQuota = 0;
+    for (const [engine, a] of Object.entries(agents || {})) {
+      if (!a || !num(a.tokens)) continue;
+      const models = a.byModel && Object.keys(a.byModel).length ? a.byModel : { [engine]: { tokens: a.tokens, costUsd: a.costIncomplete ? null : a.costUsd } };
+      for (const m of Object.values(models)) {
+        const t = num(m.tokens);
+        if (!t) continue;
+        const known = m.costUsd != null && num(m.costUsd) > 0;
+        if (known) {
+          const diff = t * rate - num(m.costUsd);
+          if (diff <= 0) continue;
+          saved += diff;
+        } else {
+          saved += t * rate;
+          otherQuota += t;
+        }
+        tokens += t;
+      }
+    }
+    return tokens ? { tokens, savedUsd: rate ? saved : null, otherQuota } : null;
+  }
+
   const EFF_LABEL = {
     minimal: 'Mínimo',
     low: 'Baixo',
@@ -229,6 +261,7 @@
 
   window.ApoUtils = {
     usageWithAgents,
+    turnSavings,
     accountsHtml,
     wireAccountDrag,
     esc,

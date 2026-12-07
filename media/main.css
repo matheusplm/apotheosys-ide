@@ -563,9 +563,82 @@ a.loc {
 #working {
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 0.9em;
+  gap: 8px;
+  padding: 7px 10px;
+  margin-bottom: 6px;
+  border-radius: var(--radius);
+  font-weight: 600;
+  color: var(--fg);
+  border: 1px solid color-mix(in srgb, var(--apo-cyan) 55%, var(--border));
+  background: color-mix(in srgb, var(--apo-cyan) 12%, var(--input-bg));
+}
+#working .linkbtn {
+  font-weight: 400;
+  white-space: nowrap;
+}
+#working .spin {
+  width: 12px;
+  height: 12px;
+}
+#working .w-time {
+  font-weight: 400;
   color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+#working[data-state='stalled'] {
+  border-color: color-mix(in srgb, var(--warn) 70%, var(--border));
+  color: var(--warn);
+}
+#working .w-diag {
+  margin-left: auto;
+}
+#working .w-diag + .linkbtn {
+  margin-left: 10px;
+}
+#working[data-state='waiting'] {
+  border-color: color-mix(in srgb, var(--warn) 70%, var(--border));
+  background: color-mix(in srgb, var(--warn) 14%, var(--input-bg));
+}
+#working.done {
+  border-color: color-mix(in srgb, var(--ok) 60%, var(--border));
+  background: color-mix(in srgb, var(--ok) 12%, var(--input-bg));
+  color: var(--ok);
+}
+#working.stopped {
+  border-color: var(--border);
+  background: var(--input-bg);
+  color: var(--muted);
+}
+#working.error {
+  border-color: color-mix(in srgb, var(--bad) 60%, var(--border));
+  background: color-mix(in srgb, var(--bad) 12%, var(--input-bg));
+  color: var(--bad);
+}
+#working.done .spin,
+#working.stopped .spin,
+#working.error .spin,
+#working.done .dots,
+#working.stopped .dots,
+#working.error .dots {
+  display: none;
+}
+#composer.is-working .box {
+  border-color: transparent;
+  background:
+    linear-gradient(var(--input-bg), var(--input-bg)) padding-box,
+    linear-gradient(90deg, var(--apo-cyan), var(--apo-purple), var(--apo-cyan)) border-box;
+  background-size: 100% 100%, 200% 100%;
+  animation: workborder 2.4s linear infinite;
+}
+#composer.is-waiting .box {
+  border-color: var(--warn);
+}
+@keyframes workborder {
+  from { background-position: 0 0, 0% 0; }
+  to { background-position: 0 0, 200% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #composer.is-working .box { animation: none; }
 }
 #working[hidden] {
   display: none;
@@ -2801,4 +2874,101 @@ body.tab-dragging * {
 }
 .model-policy-efforts .seg-btn {
   min-height: 28px;
+}
+
+/* arquivos alterados pelo turno */
+.changes {
+  margin: 8px 0 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 4px 8px;
+  font-size: 0.9em;
+}
+.changes-h {
+  cursor: pointer;
+  font-weight: 600;
+  padding: 2px 0;
+}
+.chg {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+  min-width: 0;
+}
+.chg-mark {
+  width: 1em;
+  text-align: center;
+  font-weight: 700;
+  color: var(--apo-cyan);
+}
+.chg-created .chg-mark {
+  color: var(--ok);
+}
+.chg-deleted .chg-mark {
+  color: var(--bad);
+}
+.chg-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+.chg-lines {
+  color: var(--muted);
+  flex: none;
+}
+.chg .chg-btn {
+  margin-left: 0;
+  flex: none;
+}
+.chg .chg-btn.confirm {
+  color: var(--warn);
+}
+.chg.undone .chg-path {
+  text-decoration: line-through;
+  color: var(--muted);
+}
+/* o que entrou no pedido */
+.audit {
+  font-size: 0.85em;
+  color: var(--muted);
+}
+.audit-h {
+  cursor: pointer;
+}
+.audit-t {
+  margin-top: 4px;
+  font-weight: 600;
+}
+.audit-l {
+  margin: 2px 0 4px 16px;
+  padding: 0;
+}
+
+.fn-why {
+  font-size: 0.86em;
+  color: var(--muted);
+  font-style: italic;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.kb-warn {
+  margin-top: 3px;
+  font-size: 0.85em;
+  color: var(--warn);
+}
+.kb-warn.sum {
+  margin: 0 0 6px;
+}
+
+.turn-save {
+  font-size: 0.85em;
+  color: var(--ok);
 }

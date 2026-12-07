@@ -308,3 +308,10 @@ test('modo unificado: Claude via Antigravity entra logo depois do Claude da assi
   status.claude = { exhausted: false, worst: 0.1 };
   assert.equal(new UnifiedEngine({ available: ['claude', 'agyc'], statusOf: (id) => status[QUOTA_OF[id]], choices, log() {} }).plan('@agyc revise isto').order[0].engine, 'agyc');
 });
+
+test('roteador: redesenho e restyle de tela são construção, não camada rápida', () => {
+  const { classify: c } = require('../engines/unified');
+  assert.strictEqual(c('a barra de entrada do chat tá feia, redesenha ela').tier, 'construcao');
+  assert.strictEqual(c('reestiliza a tela de login').tier, 'construcao');
+  assert.strictEqual(c('o que é um closure?').tier, 'rapido');
+});

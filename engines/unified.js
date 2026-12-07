@@ -26,7 +26,7 @@ const REVIEW =
 const CRIT_TOPIC = /(arquitetur|vulnerab|seguran[cç]a|estrat[eé]gi|design de sistema|escalabilidad|concorr[eê]ncia|race condition|deadlock|vazamento de mem)/i;
 // verbo de ação: o usuário quer que algo mude
 const ACTION =
-  /(implement|\bcri(e|ar|a)\b|adicion|corrij|corrig|consert|refator|\bmud(e|ar|a)\b|\balter(e|ar|a)\b|escrev|\bfa[zç](a|er)?\b|\bfix|migr(e|ar|a)\b|integr(e|ar|a)\b|instal|configur|remov|apag(ue|ar|a)\b|atualiz|\bsub(a|ir)\b|publi(que|car)|gere\b|gerar|\brod(e|ar|a)\b|\bexecut|deploy|automatiz|otimiz|melhor(e|ar|a)\b)/i;
+  /(implement|\bcri(e|ar|a)\b|adicion|corrij|corrig|consert|refator|\bmud(e|ar|a)\b|\balter(e|ar|a)\b|escrev|\bfa[zç](a|er)?\b|\bfix|migr(e|ar|a)\b|integr(e|ar|a)\b|instal|configur|remov|apag(ue|ar|a)\b|atualiz|\bsub(a|ir)\b|publi(que|car)|gere\b|gerar|\brod(e|ar|a)\b|\bexecut|deploy|automatiz|otimiz|melhor(e|ar|a)\b|redesenh|reestiliz|\bestiliz|repagin)/i;
 // assunto de código sem verbo explícito ("os testes do módulo X", "bug no login")
 const BUILD = /(\bbug|\bdebug|depur|\bedit|\btestes?\b|feature|\bfix)/i;
 const QUESTION_START =

@@ -132,3 +132,22 @@ test('orquestrador Gemini sabe que ask_* longa segue em segundo plano (ask_statu
   const unifiedAgy = orchestratorPrompt({ cwd: 'C:\\p', lead: 'unified', member: 'agy', helpers: { claude: true, gemini: true }, access: { level: 'edits' } });
   assert.match(unifiedAgy, /ask_status/);
 });
+
+test('padrões de fábrica do benchmark: pedido vago pergunta, busca de nome é direta; apagar espera OK, menos no Acesso total', () => {
+  for (const level of ['ask', 'auto', 'full']) {
+    const p = orchestratorPrompt({ cwd: '/repo', lead: 'claude', helpers: { gemini: true }, access: { level } });
+    assert.match(p, /Pedido vago[\s\S]*pergunte[\s\S]*ANTES de criar agentes/);
+    assert.match(p, /Achar onde um nome[\s\S]*sem agente/);
+    if (level === 'full') {
+      assert.doesNotMatch(p, /espere o OK do usuário/);
+      assert.match(p, /inclui apagar[\s\S]*sem esperar resposta/);
+    } else assert.match(p, /Apagar pastas[\s\S]*espere o OK do usuário/);
+    assert.doesNotMatch(p, /achar onde algo é usado no projeto todo/);
+    assert.doesNotMatch(p, DASH_RE);
+  }
+});
+
+test('pontes: o orquestrador é orientado a dizer o motivo de cada agente', () => {
+  const p = orchestratorPrompt({ cwd: '/repo', lead: 'claude', helpers: { gemini: true }, access: { level: 'auto' } });
+  assert.match(p, /Preencha sempre motivo/);
+});

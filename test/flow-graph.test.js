@@ -188,3 +188,11 @@ test('desenho: porta que passa adiante liga o orquestrador; parar durante a leit
   assert.equal(c.f.nodes.get('gate').status, 'stopped');
   assert.equal(c.f.nodes.get('root').status, 'skipped');
 });
+
+test('desenho: agente das pontes mostra o motivo da escolha', () => {
+  const { mgr, f } = loadFlow();
+  const t = { data: {}, node: fakeEl() };
+  update(t, { toolCallId: 'g9', kind: 'gemini', status: 'in_progress', title: 'ler log', rawInput: { motivo: 'log grande: Gemini leve lê barato', peso: 'leve' } });
+  mgr.agentNode(t, 'g9');
+  assert.equal(f.nodes.get('g9').why, 'log grande: Gemini leve lê barato');
+});

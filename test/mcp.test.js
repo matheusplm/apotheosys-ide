@@ -319,3 +319,20 @@ test('pasta fora do projeto: acesso total aceita (ex.: projeto irmão); nos outr
     fs.rmSync(base, { recursive: true, force: true });
   }
 });
+
+test('ponte: agente que terminou mas deixou um processo filho segurando a saída não prende a chamada até o tempo limite', async () => {
+  const { runChild } = await import('../mcp/lib/server.mjs');
+  // o "agente" imprime o resultado, deixa um neto vivo com a mesma saída e sai
+  const script =
+    "const { spawn } = require('child_process');" +
+    "const c = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'inherit', detached: true }); c.unref();" +
+    "console.log('RESULTADO pid=' + c.pid); setTimeout(() => process.exit(0), 200);";
+  const t0 = Date.now();
+  const r = await runChild(process.execPath, ['-e', script], { timeoutMs: 25000 });
+  const pid = Number((r.out.match(/pid=(\d+)/) || [])[1]);
+  try { if (pid) process.kill(pid); } catch {}
+  assert.match(r.out, /RESULTADO/);
+  assert.equal(r.code, 0);
+  assert.ok(!r.timedOut, 'não pode esperar o tempo limite');
+  assert.ok(Date.now() - t0 < 10000, `demorou ${Date.now() - t0} ms`);
+});

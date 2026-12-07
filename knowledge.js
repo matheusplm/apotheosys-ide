@@ -586,7 +586,7 @@ class SkillsStore {
         const name = typeof meta.name === 'string' && meta.name ? meta.name : n;
         if (seen.has(name)) continue;
         seen.add(name);
-        out.push({ name, description: typeof meta.description === 'string' ? meta.description : '', scope, file, ours: meta['created-by'] === 'apotheosys', enabled: !off.has(name) });
+        out.push({ name, description: typeof meta.description === 'string' ? meta.description : '', scope, file, ours: meta['created-by'] === 'apotheosys', author: meta['created-by'] === 'apotheosys' ? String(meta.author || 'usuario') : 'externo', enabled: !off.has(name) });
       }
     }
     return out;

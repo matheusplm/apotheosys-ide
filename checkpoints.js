@@ -637,7 +637,20 @@ class CheckpointStore {
     }
   }
 
-  async undo(checkpointId, cwd) {
+  // Conteúdo de um arquivo antes do turno (para o diff). null: o arquivo não existia.
+  original(checkpointId, cwd, rel) {
+    const cpDirPath = this.findCpDir(checkpointId, cwd);
+    const rec = readJsonSafe(path.join(cpDirPath, 'meta.json'));
+    const item = rec && (rec.changes || []).find((c) => c && c.path === rel);
+    if (!item) return { ok: false, error: 'arquivo não está neste checkpoint' };
+    if (!item.existed) return { ok: true, existed: false, buf: Buffer.alloc(0) };
+    const blobFile = item.blob ? path.join(cpDirPath, 'blobs', item.blob) : null;
+    if (!blobFile || !fs.existsSync(blobFile)) return { ok: false, error: 'conteúdo original indisponível' };
+    return { ok: true, existed: true, buf: fs.readFileSync(blobFile) };
+  }
+
+  async undo(checkpointId, cwd, onlyPaths) {
+    const only = Array.isArray(onlyPaths) && onlyPaths.length ? new Set(onlyPaths) : null;
     const cpDirPath = this.findCpDir(checkpointId, cwd);
     const rec = readJsonSafe(path.join(cpDirPath, 'meta.json'));
     if (!rec) return { ok: false, restored: [], removed: [], errors: ['checkpoint não encontrado'] };
@@ -648,6 +661,8 @@ class CheckpointStore {
     const errors = [];
 
     for (const item of rec.changes || []) {
+      if (only && !(item && only.has(item.path))) continue;
+      if (item && (rec.undoneFiles || []).includes(item.path)) continue;
       if (!item || !item.path || !isInsideRoot(root, item.path)) {
         errors.push(`caminho inválido: ${item && item.path}`);
         continue;
@@ -686,7 +701,8 @@ class CheckpointStore {
     }
 
     if (!errors.length) {
-      rec.undoneAt = Date.now();
+      rec.undoneFiles = [...new Set([...(rec.undoneFiles || []), ...restored, ...removed, ...(only ? [...only] : [])])];
+      if (!only || (rec.changes || []).every((c) => rec.undoneFiles.includes(c.path))) rec.undoneAt = Date.now();
       try {
         writeAtomicJson(path.join(cpDirPath, 'meta.json'), rec);
       } catch {}

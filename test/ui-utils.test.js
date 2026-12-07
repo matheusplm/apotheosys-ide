@@ -199,3 +199,21 @@ test('ApoMd.renderStreaming preserva blocos fechados sem recriar DOM anterior', 
   assert.strictEqual(container.children[1], para1Node);
   assert.ok(container.children[3].innerHTML.includes('Terceiro'));
 });
+
+test('economia do turno: agentes mais baratos e cota de outra IA contam; agente mais caro não', () => {
+  const win = {};
+  require('vm').runInNewContext(require('fs').readFileSync(require('path').join(__dirname, '..', 'media', 'shared', 'utils.js'), 'utf8'), { window: win, document: { createElement: () => ({}) } });
+  const s = win.ApoUtils.turnSavings;
+  // orquestrador: 100k tokens por US$ 1 (US$ 0,00001 por token)
+  const usage = { input: 100000, costUsd: 1 };
+  const r = s(usage, {
+    claude: { tokens: 50000, byModel: { haiku: { tokens: 50000, costUsd: 0.05 }, opus: { tokens: 10000, costUsd: 0.5 } } },
+    gemini: { tokens: 200000, costIncomplete: true, byModel: { 'gemini-flash': { tokens: 200000, costUsd: 0 } } },
+  });
+  assert.equal(r.tokens, 250000, 'opus (mais caro) não entra');
+  assert.ok(Math.abs(r.savedUsd - (0.5 - 0.05 + 2)) < 1e-9);
+  assert.equal(r.otherQuota, 200000);
+  assert.equal(s(usage, {}), null);
+  // orquestrador sem custo informado: só conta os tokens
+  assert.equal(s({ input: 1000 }, { gemini: { tokens: 10, byModel: { x: { tokens: 10 } } } }).savedUsd, null);
+});
