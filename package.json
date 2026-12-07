@@ -3,7 +3,7 @@
   "displayName": "Apotheosys",
   "description": "Central de IAs no VS Code: Claude, Gemini e GPT orquestrando agentes juntos, com regras, memória, skills e limites de uso.",
   "publisher": "matheus-local",
-  "version": "2.16.0",
+  "version": "2.17.0",
   "icon": "media/logo.png",
   "license": "MIT",
   "private": true,
@@ -568,14 +568,14 @@
         },
         "apotheosys.gate.model": {
           "type": "string",
-          "enum": ["", "haiku", "sonnet"],
-          "enumDescriptions": [
-            "Desligada: todo pedido vai direto ao orquestrador.",
-            "Haiku lê cada pedido simples antes do orquestrador: responde conversa e perguntas que não dependem do projeto e deixa o resto para o orquestrador.",
-            "Igual, com o Sonnet (mais caro, erra menos ao decidir)."
-          ],
           "default": "",
-          "description": "Porta de entrada: um modelo barato do Claude lê os pedidos simples antes do orquestrador. Responde sozinho o que dá para responder sem olhar o projeto; o resto segue para o orquestrador, que fica sem gastar nada nas perguntas simples. Pedidos de construção, arquitetura, revisão, com imagem ou que continuam uma tarefa vão direto ao orquestrador."
+          "description": "Porta de entrada: um modelo barato lê os pedidos simples antes do orquestrador. Responde sozinho o que dá para responder sem olhar o projeto; o resto segue para o orquestrador. Vazio desliga. Valores: haiku (recomendado), sonnet, gemini:<modelo> ou gpt:<modelo>. Mais fácil escolher no seletor de modelos do chat."
+        },
+        "apotheosys.gate.effort": {
+          "type": "string",
+          "enum": ["auto", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
+          "default": "auto",
+          "description": "Esforço da porta de entrada. Em auto, escolhe conforme o pedido."
         },
         "apotheosys.rotate.enabled": {
           "type": "boolean",

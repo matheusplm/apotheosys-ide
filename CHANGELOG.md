@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.17.0
+
+- Porta de entrada: agora dá para escolher qualquer modelo permitido (Claude, Gemini ou GPT) e o esforço dele. O Haiku vem marcado como recomendado.
+- Esforço automático: na porta e no orquestrador, o esforço pode variar conforme o pedido. Quem não tinha escolhido um esforço passa a usar o automático.
+
 ## 2.16.0
 
 - Ficou claro quando a IA está trabalhando: faixa colorida acima da caixa de texto (trabalhando, esperando você, pronto, parado ou erro), borda animada na caixa e texto avisando que o que for mandado entra na fila. "Pronto" fica na tela até a próxima mensagem.

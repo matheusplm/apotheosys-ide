@@ -87,6 +87,9 @@
   let orchLabel = '';
   let effort = null;
   let gateModel = '';
+  let gateEffort = 'auto';
+  let gateOptions = [];
+  let effortAuto = false;
   let engineKind = '';
   // modo unificado: cota da IA que respondeu por último (o anel de uso mostra a dela)
   let lastEngineQuota = '';
@@ -1747,7 +1750,7 @@
     if (!o) return;
     modelBtn.innerHTML =
       `<span class="eng-dot eng-${esc(String(o.value || '').split(':')[0])}"></span><span class="mb-name">${esc(o.name)}</span>` +
-      (effort && o.efforts && o.efforts.length > 1 ? `<span class="mb-eff">${esc(EFF_LABEL[effort] || effort)}</span>` : '') +
+      (effort && o.efforts && o.efforts.length > 1 ? `<span class="mb-eff">${effortAuto ? 'Auto · ' : ''}${esc(EFF_LABEL[effort] || effort)}</span>` : '') +
       ICON_CHEVRON;
   }
 
@@ -1776,6 +1779,7 @@
         if (o.value === orchestrator) return;
         orchestrator = o.value;
         effort = null;
+        effortAuto = false;
         renderModelBtn();
         post({ type: 'setConfig', configId: 'orchestrator', value: o.value });
       });
@@ -1784,28 +1788,68 @@
     picker.appendChild(list);
     const gateRow = el('div', 'pk-gate', '<span class="pk-gate-name">Porta de entrada <span class="muted">(lê o pedido simples antes)</span></span>');
     const gateTrack = el('div', 'gate-track');
-    [['', 'Desligada'], ['haiku', 'Haiku'], ['sonnet', 'Sonnet']].forEach(([v, label]) => {
-      const b = el('button', 'gate-opt' + (gateModel === v ? ' on' : ''), esc(label));
+    const chip = (track, on, html, title, click) => {
+      const b = el('button', 'gate-opt' + (on ? ' on' : ''), html);
       b.type = 'button';
-      b.setAttribute('aria-pressed', gateModel === v ? 'true' : 'false');
-      b.title = v ? 'Um modelo ' + label + ' responde conversa e perguntas simples sem chamar o orquestrador; o resto segue para ele.' : 'Todo pedido vai direto ao orquestrador.';
-      b.addEventListener('click', () => {
-        if (gateModel === v) return;
-        gateModel = v;
-        renderPicker();
-        post({ type: 'setConfig', configId: 'gate', value: v });
-      });
-      gateTrack.appendChild(b);
+      b.title = title;
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      b.addEventListener('click', click);
+      track.appendChild(b);
+      return b;
+    };
+    const setGate = (v) => {
+      if (gateModel === v) return;
+      gateModel = v;
+      renderPicker();
+      post({ type: 'setConfig', configId: 'gate', value: v });
+    };
+    chip(gateTrack, !gateModel, 'Desligada', 'Todo pedido vai direto ao orquestrador.', () => setGate(''));
+    gateOptions.forEach((g) => {
+      const b = chip(
+        gateTrack,
+        gateModel === g.value,
+        esc(g.name) + (g.recommended ? ' <span class="gate-rec">★ Recomendado</span>' : ''),
+        g.available ? g.name + ' responde conversa e perguntas simples sem chamar o orquestrador; o resto segue para ele.' : 'Conecte o Claude para usar o ' + g.name + '.',
+        () => g.available && setGate(g.value)
+      );
+      if (!g.available) b.disabled = true;
     });
     gateRow.appendChild(gateTrack);
+    const picked = gateOptions.find((g) => g.value === gateModel);
+    if (picked && picked.efforts && picked.efforts.length > 1) {
+      gateRow.appendChild(el('span', 'pk-gate-name muted', 'Esforço da porta'));
+      const levels = el('div', 'gate-track gate-effort');
+      ['auto', ...picked.efforts].forEach((lv) => {
+        const label = lv === 'auto' ? 'Auto' : EFF_LABEL[lv] || lv;
+        chip(levels, gateEffort === lv, esc(label), lv === 'auto' ? 'Escolhe o esforço conforme o pedido.' : 'Esforço fixo: ' + label, () => {
+          if (gateEffort === lv) return;
+          gateEffort = lv;
+          renderPicker();
+          post({ type: 'setConfig', configId: 'gateEffort', value: lv });
+        });
+      });
+      gateRow.appendChild(levels);
+    }
     // rodapé fixo: porta de entrada e esforço ficam sempre à vista, sem precisar rolar a lista
     const foot = el('div', 'pk-foot');
     foot.appendChild(gateRow);
     const o = currentOrch();
     if (o && o.efforts && o.efforts.length > 1) {
-      const row = el('div', 'pk-effort', `<span>Esforço <span class="muted">(${esc(EFF_LABEL[effort] || effort || '')})</span></span>`);
+      const row = el('div', 'pk-effort', `<span>Esforço <span class="muted">(${effortAuto ? 'automático, conforme o pedido' : esc(EFF_LABEL[effort] || effort || '')})</span></span>`);
       const track = el('div', 'eff-track');
-      const idx = o.efforts.indexOf(effort);
+      const idx = effortAuto ? -1 : o.efforts.indexOf(effort);
+      const auto = el('button', 'gate-opt' + (effortAuto ? ' on' : ''), 'Auto');
+      auto.type = 'button';
+      auto.title = 'Escolhe o esforço conforme o pedido: baixo para pergunta, médio para construir, alto para revisão e arquitetura.';
+      auto.setAttribute('aria-pressed', effortAuto ? 'true' : 'false');
+      auto.addEventListener('click', () => {
+        if (effortAuto) return;
+        effortAuto = true;
+        renderPicker();
+        renderModelBtn();
+        post({ type: 'setConfig', configId: 'effort', value: 'auto' });
+      });
+      track.appendChild(auto);
       o.efforts.forEach((lv, i) => {
         const d = el('button', 'edot' + (i === idx ? ' on' : i < idx ? ' past' : ''));
         d.type = 'button';
@@ -1814,8 +1858,9 @@
         d.setAttribute('aria-label', 'Esforço: ' + lbl);
         d.setAttribute('aria-pressed', i === idx ? 'true' : 'false');
         d.addEventListener('click', () => {
-          if (lv === effort) return;
+          if (lv === effort && !effortAuto) return;
           effort = lv;
+          effortAuto = false;
           renderPicker();
           renderModelBtn();
           const again = picker.querySelectorAll('.edot')[i];
@@ -1826,6 +1871,8 @@
       });
       row.appendChild(track);
       foot.appendChild(row);
+    } else if (o && String(o.value).startsWith('unified')) {
+      foot.appendChild(el('div', 'pk-effort', '<span>Esforço <span class="muted">(automático: o Apotheosys escolhe a IA e o esforço pelo pedido)</span></span>'));
     }
     picker.appendChild(foot);
     const s = picker.querySelector('.pk-item.sel');
@@ -3938,6 +3985,9 @@
         orchLabel = m.orchestratorName || '';
         effort = m.effort;
         gateModel = m.gate || '';
+        gateEffort = m.gateEffort || 'auto';
+        gateOptions = m.gateOptions || [];
+        effortAuto = !!m.effortAuto;
         usage.plans = m.plans || {};
         quotas = m.quotas || [];
         subLimits = m.subLimits || subLimits;

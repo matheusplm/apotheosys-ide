@@ -1482,7 +1482,8 @@ test('porta de entrada: respondeu sozinha, o orquestrador nem é chamado e fica 
     cancelPending: false,
     output: { appendLine() {} },
     post: (m) => posts.push(m),
-    gateConfig: () => ({ enabled: true, model: 'haiku' }),
+    gateConfig: () => ({ enabled: true, model: 'haiku', provider: 'claude', name: 'Haiku', effort: 'auto' }),
+    gateOptions: () => [{ value: 'haiku', efforts: ['low', 'medium', 'high'] }],
     quickAiExes: async () => ({}),
     recordLedger: (...a) => ledger.push(a),
     gateAsk: async (prompt, exes) => (asks.push({ prompt, order: exes.order, model: exes.preferred.claude }), asks.length === 1 ? { rota: 'responder', resposta: 'Closure é uma função que lembra o escopo.' } : asks.length === 2 ? { rota: 'subir' } : { rota: 'orquestrar' }),
@@ -1520,6 +1521,68 @@ test('porta de entrada: respondeu sozinha, o orquestrador nem é chamado e fica 
   p.gateConfig = () => ({ enabled: false, model: '' });
   p.gateAsk = async () => { throw new Error('não deveria chamar'); };
   assert.equal(await p.tryGate('o que é um closure?', [], {}), false);
+});
+
+test('porta de entrada no Gemini: usa o modelo escolhido, e o esforço auto muda com o pedido', async () => {
+  const asks = [];
+  const p = Object.assign(Object.create(ApotheosysProvider.prototype), {
+    transcript: [],
+    output: { appendLine() {} },
+    post() {},
+    gateConfig: () => ({ enabled: true, model: 'gemini:gemini-flash', provider: 'gemini', name: 'Flash', effort: 'auto' }),
+    gateOptions: () => [{ value: 'gemini:gemini-flash', efforts: ['low', 'medium', 'high'] }],
+    quickAiExes: async () => ({}),
+    gateAsk: async (_, exes) => (asks.push(exes), { rota: 'orquestrar' }),
+  });
+  await p.tryGate('oi', [], {});
+  await p.tryGate('me explica por que o céu é azul?', [], {});
+  assert.deepEqual(asks[0].order, ['gemini']);
+  assert.equal(asks[0].geminiModel, 'gemini-flash');
+  assert.deepEqual(asks.map((x) => x.effort), ['low', 'medium']);
+});
+
+test('porta de entrada: o Haiku é sempre o primeiro e o recomendado, mesmo sem o Claude conectado', () => {
+  const models = {
+    claude: [{ value: 'claude:sonnet', name: 'Sonnet' }, { value: 'claude:haiku', name: 'Haiku' }],
+    gemini: [{ value: 'gemini:gemini-flash', name: 'Flash' }, { value: 'gemini:claude-sonnet', name: 'Claude via agy' }],
+    gpt: [],
+  };
+  const make = (on) => Object.assign(Object.create(ApotheosysProvider.prototype), { connected: (id) => on.includes(id), allowedModels: (id) => models[id] });
+  const all = make(['claude', 'gemini']).gateOptions();
+  assert.deepEqual(all.map((o) => o.value), ['haiku', 'sonnet', 'gemini:gemini-flash']);
+  assert.equal(all[0].recommended, true);
+  const noClaude = make(['gemini']).gateOptions();
+  assert.equal(noClaude[0].value, 'haiku');
+  assert.equal(noClaude[0].available, false);
+});
+
+test('esforço automático: segue o tipo do pedido; no Claude reabre só para subir', async () => {
+  const starts = [];
+  const choice = { value: 'claude:opus', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' };
+  const p = Object.assign(Object.create(ApotheosysProvider.prototype), {
+    orchestrator: 'claude:opus',
+    efforts: {},
+    transcript: [{ role: 'user', text: 'x' }],
+    silentDepth: 0,
+    currentChoice: () => choice,
+    engine: { kind: 'claude', sessionId: 's1', opts: { effort: 'medium' } },
+    swapEngine: (fn) => fn(),
+    start: async (resume) => starts.push(resume.sessionId),
+    postSession() {},
+    output: { appendLine() {} },
+  });
+  p.pickAutoEffort('o que é um closure?');
+  assert.equal(p.currentEffort(), 'low');
+  await p.syncAutoEffort();
+  assert.equal(starts.length, 0);
+  p.pickAutoEffort('revisa a arquitetura do módulo de pagamentos');
+  assert.equal(p.currentEffort(), 'high');
+  await p.syncAutoEffort();
+  assert.deepEqual(starts, ['s1']);
+  // esforço escolhido à mão não muda com o pedido
+  p.efforts = { 'claude:opus': 'low' };
+  p.pickAutoEffort('revisa a arquitetura do módulo de pagamentos');
+  assert.equal(p.currentEffort(), 'low');
 });
 
 test('motor do Claude: lista vazia de ferramentas desliga todas (--tools ""), sem a opção valem as padrão', () => {

@@ -162,12 +162,14 @@ async function askGpt(exe, prompt, selected = {}) {
 const ASKERS = {
   claude: (x, p) => askClaude(x.claudeExe, p, quickSelection(x, 'claude', (x.preferred && x.preferred.claude) || 'haiku')),
   gemini: (x, p) => { const selected = quickSelection(x, 'gemini', x.geminiModel); return askGemini(x.agyExe, p, selected.model, selected.effort, selected.restricted); },
-  gpt: (x, p) => askGpt(x.gptExe, p, quickSelection(x, 'gpt')),
+  gpt: (x, p) => askGpt(x.gptExe, p, quickSelection(x, 'gpt', x.gptModel)),
 };
 
 function quickSelection(x, id, preferred) {
   const restricted = modelPolicy.restricted(x.modelPolicy, id);
-  if (!restricted) return { model: preferred || null };
+  // x.effort: quem chama escolheu modelo e esforço (porta de entrada); respeita os dois
+  if (!restricted) return { model: preferred || null, ...(x.effort ? { effort: x.effort } : {}) };
+  if (x.effort) return { ...modelPolicy.resolve(id, preferred, x.effort, x.modelCatalog, x.modelPolicy), restricted };
   const choices = modelPolicy.filterChoices((x.modelCatalog || []).filter(c => c.value.startsWith(id + ':')), x.modelPolicy, id);
   const light = choices.find(c => /luna|mini|nano|haiku|flash|lite/i.test(c.value)) || choices[0];
   return { ...modelPolicy.resolve(id, light && light.value, 'low', x.modelCatalog, x.modelPolicy), restricted };

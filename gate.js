@@ -29,6 +29,21 @@ function clip(s, n) {
   return t.length > n ? t.slice(0, n) + '…' : t;
 }
 
+// Esforço "auto" da porta: só passam por ela pedidos curtos e simples, então varia entre baixo e médio.
+const THINK = /(por ?qu|expli[cq]|como funciona|diferen[cç]a|compar|vantagen)/i;
+function autoEffort(text) {
+  const t = String(text || '').trim();
+  return t.length > 150 || THINK.test(t) ? 'medium' : 'low';
+}
+
+// Valor salvo -> IA e modelo. "haiku" e "sonnet" (sem prefixo) são do Claude.
+function parseModel(value) {
+  const v = String(value || '').trim();
+  if (!v || v === 'off') return null;
+  const m = v.match(/^(claude|gemini|gpt):(.+)$/);
+  return m ? { provider: m[1], model: m[2] } : { provider: 'claude', model: v };
+}
+
 function gatePrompt(text, recent) {
   const last = (recent || [])
     .slice(-2)
@@ -71,4 +86,4 @@ function pendingNote(list) {
 
 const HINT_SUBIR = '[Apotheosys: a porta de entrada achou este pedido pequeno e claro. Faça direto, sem plano e sem criar agentes. Se na verdade for maior do que parece, trate como de costume.]';
 
-module.exports = { shouldGate, gatePrompt, parseGate, runGate, pendingNote, HINT_SUBIR, ROUTES, MAX_CHARS };
+module.exports = { autoEffort, parseModel, shouldGate, gatePrompt, parseGate, runGate, pendingNote, HINT_SUBIR, ROUTES, MAX_CHARS };

@@ -949,17 +949,18 @@ a.loc {
 .pk-gate {
   padding: 10px 14px;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
   border-top: 1px solid var(--border);
   font-weight: 600;
 }
 .gate-track {
   display: flex;
+  flex-wrap: wrap;
   gap: 2px;
   padding: 2px;
-  border-radius: 999px;
+  border-radius: 14px;
   background: var(--soft);
 }
 .gate-opt {
@@ -976,6 +977,18 @@ a.loc {
 .gate-opt.on {
   background: var(--vscode-button-background);
   color: var(--vscode-button-foreground);
+}
+.gate-opt:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.gate-rec {
+  margin-left: 4px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--vscode-badge-background);
+  color: var(--vscode-badge-foreground);
+  font-size: 0.85em;
 }
 .pk-effort {
   padding: 10px 14px;

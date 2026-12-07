@@ -290,6 +290,7 @@
       const state = info.state;
       f.gateState = state;
       n.model = prettyModel(info.model);
+      if (info.provider) n.eng = info.provider;
       n.sub =
         state === 'checking' ? 'lendo o pedido'
         : state === 'answered' ? 'respondeu sozinha'

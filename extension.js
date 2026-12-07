@@ -13,7 +13,7 @@ const { credentialGuidance } = require('./lib/credential-policy');
 const modelPolicy = require('./lib/model-policy');
 const { JsonlTail, promptKey } = require('./lib/codex-agents');
 const { PROVIDERS, run, fetchClaudeUsage, fetchGeminiUsage, fetchGptUsage, groupGptModels, unifiedChoice, installSteps, NO_PERMISSION } = require('./providers');
-const { UnifiedEngine } = require('./engines/unified');
+const { UnifiedEngine, classify } = require('./engines/unified');
 const { modelLabel } = require('./engines/agy-subagents');
 const { Ledger, ledgerUpdatePrompt, applyLedgerUpdate, rehydrationPack } = require('./lib/ledger');
 const { AccountStore, PROVIDERS: ACCOUNT_PROVIDERS, MACHINE: MACHINE_ACCOUNT, orderQueue, activeAccount, moveInQueue } = require('./accounts');
@@ -40,6 +40,7 @@ const { HubView } = require('./hub-view');
 const { RulesStore, MemoryStore, SkillsStore, AgentsStore, normalize } = require('./knowledge');
 const { quickAI, validateRulePrompt, tagMemoryPrompt, draftSkillPrompt } = require('./ai-quick');
 const gate = require('./gate');
+const AUTO_EFFORT = { rapido: 'low', construcao: 'medium', critico: 'high' };
 const workStatus = require('./work-status');
 const { installErrorGuard } = require('./error-guard');
 const { hygiene: kbHygiene } = require('./kb-hygiene');
@@ -1947,7 +1948,52 @@ class ApotheosysProvider {
     const o = this.currentChoice();
     if (!o || !o.efforts || !o.efforts.length) return null;
     const saved = this.efforts[this.orchestrator];
-    return o.efforts.includes(saved) ? saved : o.defaultEffort || o.efforts[0];
+    if (o.efforts.includes(saved)) return saved;
+    const auto = this.effortAuto() && this.autoLevel ? modelPolicy.effortFor(o, this.autoLevel) : null;
+    return auto || o.defaultEffort || o.efforts[0];
+  }
+
+  // Sem escolha do usuário, o esforço é automático: muda conforme o pedido.
+  effortAuto() {
+    const saved = this.efforts && this.efforts[this.orchestrator];
+    return !saved || saved === 'auto';
+  }
+
+  pickAutoEffort(text) {
+    if (!this.effortAuto()) return;
+    const { tier } = classify(text, this.effortTier);
+    this.effortTier = tier;
+    this.autoLevel = AUTO_EFFORT[tier];
+  }
+
+  // Aplica o esforço escolhido na IA já aberta. No Claude ele só entra ao abrir o processo:
+  // reabre (retomando a sessão) quando precisa subir; para descer no meio da conversa não vale
+  // perder o cache.
+  async syncAutoEffort() {
+    const engine = this.engine;
+    const kind = this.orchestrator.split(':')[0];
+    const want = this.currentEffort();
+    if (!this.effortAuto() || !engine || engine.kind !== kind || !want) return;
+    try {
+      if (kind === 'gemini') await engine.setModel(this.engineModelId());
+      else if (kind === 'gpt') {
+        await engine.setModel(this.engineModelId());
+        await engine.setConfig('effort', want);
+      } else if (kind === 'claude') {
+        const have = engine.opts && engine.opts.effort;
+        if (!have || have === want || (this.transcript.length && modelPolicy.LEVELS.indexOf(want) < modelPolicy.LEVELS.indexOf(have))) return;
+        const resumeFrom = this.transcript.length && engine.sessionId ? { sessionId: engine.sessionId, totals: engine.totals } : null;
+        this.silentDepth++;
+        try {
+          await this.swapEngine(() => this.start(resumeFrom, true));
+        } finally {
+          this.silentDepth = Math.max(0, this.silentDepth - 1);
+        }
+      }
+      this.postSession();
+    } catch (e) {
+      this.output.appendLine(`[esforço] não consegui aplicar ${want}: ${e.message}`);
+    }
   }
 
   engineModelId() {
@@ -2558,6 +2604,9 @@ class ApotheosysProvider {
       orchestratorName: this.orchestratorName(),
       effort: this.currentEffort(),
       gate: this.gateConfig().model,
+      gateEffort: this.gateConfig().effort,
+      gateOptions: this.gateOptions().map(({ ids, ...o }) => o),
+      effortAuto: this.effortAuto(),
       subtitle: choices.length ? '' : Object.keys(this.providers).some(id => this.connected(id)) ? 'Nenhum modelo permitido. Ajuste Configurações → Modelos.' : 'Conecte uma IA para começar',
       engine: kind,
       plans: {
@@ -4790,6 +4839,8 @@ class ApotheosysProvider {
       this.transcript = [];
       this.gatePending = [];
       this.gateTier = null;
+      this.effortTier = null;
+      this.autoLevel = null;
       this.lastUsageCtx = null;
       this.turnAudit = null;
       this.newSessionRecord();
@@ -5048,6 +5099,8 @@ class ApotheosysProvider {
       this.transcript = [];
       this.gatePending = [];
       this.gateTier = null;
+      this.effortTier = null;
+      this.autoLevel = null;
       this.session = null;
       this.writeLedgerPointer();
       this.channelLabel = `Chat #${this.channelNumber}`;
@@ -6692,7 +6745,9 @@ class ApotheosysProvider {
       }
       // porta de entrada: se ela mesma responde, o orquestrador (e o que ele custa) nem é chamado
       if (!fromOrchestrator && !isVerifyFix && (await this.tryGate(text, images, opts))) return;
+      this.pickAutoEffort(text);
       await this.swapEngine(() => this.ensureStarted(true));
+      await this.syncAutoEffort();
       if (!this.engine) {
         this.post({ type: 'turnEnd', stopReason: 'error' });
         this.post({ type: 'status', state: 'noProviders' });
@@ -7012,9 +7067,26 @@ class ApotheosysProvider {
     }
   }
 
+  // Modelos que a porta de entrada pode usar. O Haiku é o recomendado e aparece sempre.
+  gateOptions() {
+    const list = [];
+    const add = (id) => (this.connected(id) ? this.allowedModels(id) : []).forEach((c) => {
+      const base = c.value.slice(id.length + 1);
+      if (id === 'gemini' && !/^gemini/i.test(base)) return;
+      list.push({ value: id === 'claude' ? base : c.value, name: c.name, provider: id, efforts: c.efforts || [], ids: c.ids, available: true });
+    });
+    ['claude', 'gemini', 'gpt'].forEach(add);
+    let haiku = list.findIndex((o) => o.value === 'haiku');
+    const rec = haiku >= 0 ? list.splice(haiku, 1)[0] : { value: 'haiku', name: 'Haiku', provider: 'claude', efforts: [], available: false };
+    return [{ ...rec, recommended: true }, ...list];
+  }
+
   gateConfig() {
-    const model = String(config().get('gate.model', '') || '').trim();
-    return { enabled: !!model && model !== 'off', model };
+    const value = String(config().get('gate.model', '') || '').trim();
+    const parsed = gate.parseModel(value);
+    const opt = parsed ? this.gateOptions().find((o) => o.value === value) : null;
+    const effort = String(config().get('gate.effort', 'auto') || 'auto');
+    return { enabled: !!parsed, model: parsed ? value : '', ...(parsed || {}), name: (opt && opt.name) || (parsed && parsed.model) || '', option: opt, effort };
   }
 
   // Porta de entrada (ver gate.js). Devolve true quando ela mesma respondeu o pedido.
@@ -7026,7 +7098,7 @@ class ApotheosysProvider {
     // cada passo vai para o chat (e fica na sessão): o desenho mostra por onde o pedido passou
     const started = Date.now();
     const status = (state, extra) =>
-      this.post({ type: 'update', update: { sessionUpdate: 'gate_status', state, model: cfg.model, ms: Date.now() - started, ...(extra || {}) } });
+      this.post({ type: 'update', update: { sessionUpdate: 'gate_status', state, model: cfg.name, provider: cfg.provider, ms: Date.now() - started, ...(extra || {}) } });
     if (!v.gate) {
       this.output.appendLine(`[porta] direto ao orquestrador: ${v.reason}`);
       if (v.reason !== 'pedido interno') status('skip', { reason: v.reason });
@@ -7035,7 +7107,13 @@ class ApotheosysProvider {
     status('checking');
     let r;
     try {
-      const exes = { ...(await this.quickAiExes()), order: ['claude'], preferred: { claude: cfg.model } };
+      const base = await this.quickAiExes();
+      const choice = this.gateOptions().find((o) => o.value === cfg.model);
+      const wanted = cfg.effort === 'auto' ? gate.autoEffort(text) : cfg.effort;
+      const effort = modelPolicy.effortFor(choice, wanted);
+      // no GPT o id do modelo pode mudar conforme o esforço
+      const gptModel = cfg.provider !== 'gpt' || cfg.model === 'gpt:default' ? null : (choice && choice.ids && (choice.ids[effort] || choice.ids.default)) || cfg.model.slice(4);
+      const exes = { ...base, order: [cfg.provider], preferred: { claude: cfg.model }, geminiModel: cfg.provider === 'gemini' ? cfg.model.slice(7) : undefined, gptModel, effort };
       r = await gate.runGate(this.gateAsk || quickAI, exes, text, this.transcript);
     } catch (e) {
       this.output.appendLine(`[porta] falhou (${e.message}); seguindo com o orquestrador`);
@@ -7046,7 +7124,7 @@ class ApotheosysProvider {
       this.post({ type: 'turnEnd', stopReason: 'cancelled' });
       return true;
     }
-    this.output.appendLine(`[porta] ${cfg.model}: ${r.route}`);
+    this.output.appendLine(`[porta] ${cfg.name}: ${r.route}`);
     if (r.route === 'subir') this.gateHint = gate.HINT_SUBIR;
     status(r.route === 'responder' ? 'answered' : r.route);
     if (r.route !== 'responder') return false;
@@ -7054,9 +7132,9 @@ class ApotheosysProvider {
     this.post({ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: r.answer } } });
     this.transcript.push({ role: 'user', text }, { role: 'assistant', text: r.answer });
     if (this.transcript.length > 60) this.transcript = this.transcript.slice(-60);
-    this.recordLedger(text, r.answer, 'claude');
+    this.recordLedger(text, r.answer, cfg.provider);
     this.gatePending = [...(this.gatePending || []), { user: text, answer: r.answer }].slice(-6);
-    this.post({ type: 'turnEnd', stopReason: 'end_turn', model: `Porta de entrada · ${cfg.model}`, engine: 'gate' });
+    this.post({ type: 'turnEnd', stopReason: 'end_turn', model: `Porta de entrada · ${cfg.name}`, engine: 'gate' });
     return true;
   }
 
@@ -7141,8 +7219,14 @@ class ApotheosysProvider {
 
   async setConfig(configId, value) {
     if (configId === 'gate') {
-      const v = ['haiku', 'sonnet'].includes(value) ? value : '';
+      const v = this.gateOptions().some((o) => o.available && o.value === value) ? value : '';
       await config().update('gate.model', v, vscode.ConfigurationTarget.Global);
+      this.postSession();
+      return;
+    }
+    if (configId === 'gateEffort') {
+      const v = modelPolicy.LEVELS.includes(value) ? value : 'auto';
+      await config().update('gate.effort', v, vscode.ConfigurationTarget.Global);
       this.postSession();
       return;
     }
@@ -7156,7 +7240,7 @@ class ApotheosysProvider {
     }
     if (configId === 'orchestrator' || configId === 'effort') {
       if (configId === 'orchestrator' && !this.orchestratorChoices().some(c => c.value === value)) throw new Error('Modelo bloqueado ou fora do catálogo atual.');
-      if (configId === 'effort' && !((this.currentChoice() && this.currentChoice().efforts) || []).includes(value)) throw new Error('Esforço bloqueado ou fora do catálogo atual.');
+      if (configId === 'effort' && value !== 'auto' && !((this.currentChoice() && this.currentChoice().efforts) || []).includes(value)) throw new Error('Esforço bloqueado ou fora do catálogo atual.');
       const prevKind = this.orchestrator.split(':')[0];
       const prevName = this.orchestratorName();
       if (configId === 'orchestrator') {
@@ -7170,7 +7254,7 @@ class ApotheosysProvider {
         await this.context.globalState.update('efforts', this.efforts);
       }
       const kind = this.orchestrator.split(':')[0];
-      const label = configId === 'effort' ? `Esforço agora é ${value}.` : `Orquestrador agora é ${this.orchestratorName()}.`;
+      const label = configId === 'effort' ? `Esforço agora é ${value === 'auto' ? 'automático' : value}.` : `Orquestrador agora é ${this.orchestratorName()}.`;
       if (this.engine && kind === prevKind && this.engine.kind === kind) {
         if (kind === 'gemini') {
           await this.engine.setModel(this.engineModelId());
