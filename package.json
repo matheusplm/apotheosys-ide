@@ -3,7 +3,7 @@
   "displayName": "Apotheosys",
   "description": "Central de IAs no VS Code: Claude, Gemini e GPT orquestrando agentes juntos, com regras, memória, skills e limites de uso.",
   "publisher": "matheus-local",
-  "version": "2.20.0-beta.3",
+  "version": "2.20.0",
   "icon": "media/logo.png",
   "license": "MIT",
   "private": true,

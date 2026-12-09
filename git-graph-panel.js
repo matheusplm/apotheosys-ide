@@ -402,11 +402,24 @@ class GitGraphPanel {
         }
         return;
 
-      case 'checkout': {
+      case 'checkout':
+      case 'checkoutBranch': {
         if (!repo) return;
-        await gitData.checkoutRef(repo, String(m.ref || ''));
-        this.post({ type: 'toast', ok: true, message: `Checkout concluído em ${m.ref}.` });
-        await this.refresh();
+        let ref = String(m.ref || '');
+        let refType = m.refType || 'branch';
+        if (m.type === 'checkoutBranch') {
+          const refs = (Array.isArray(m.refs) ? m.refs : [])
+            .filter((item) => (item?.type === 'branch' || item?.type === 'remote') && typeof item.name === 'string')
+            .map((item) => ({ label: item.name, description: item.type === 'remote' ? 'Remota' : 'Local', refType: item.type }));
+          if (!refs.length) return;
+          const choice = refs.length === 1 ? refs[0] : await vscode.window.showQuickPick(refs, { placeHolder: 'Trocar para uma branch neste commit' });
+          if (!choice || this.currentRepo !== repo) return;
+          ref = choice.label;
+          refType = choice.refType;
+        }
+        const result = await gitData.checkoutRef(repo, ref, refType);
+        this.post({ type: 'toast', ok: true, message: result.detached ? `${ref} aberto em HEAD desanexado.` : `Branch atual: ${result.branch}.` });
+        if (this.currentRepo === repo) await this.refresh();
         return;
       }
 

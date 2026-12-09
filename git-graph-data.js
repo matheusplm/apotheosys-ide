@@ -763,9 +763,40 @@ async function getCommitPatch(cwd, hash, maxChars) {
   return r.out.slice(0, cap);
 }
 
-async function checkoutRef(cwd, ref) {
-  if (!isValidRef(ref) && !isValidHash(ref)) throw new Error('Referência inválida para checkout.');
-  return gitOk(cwd, ['checkout', ref]);
+async function checkoutRef(cwd, name, type = 'branch') {
+  const ref = String(name || '').trim();
+  if (type === 'commit' || type === 'tag') {
+    if (!(type === 'commit' ? isValidHash(ref) : isValidBranchName(ref))) {
+      throw new Error('Commit ou tag inválidos.');
+    }
+    const target = type === 'tag' ? `refs/tags/${ref}` : ref;
+    await gitOk(cwd, ['switch', '--detach', '--', target]);
+    return { detached: true };
+  }
+  if (!isValidBranchName(ref) || (type !== 'branch' && type !== 'remote')) {
+    throw new Error('Branch inválida.');
+  }
+  if (type === 'branch') {
+    await gitOk(cwd, ['switch', '--no-guess', '--', ref]);
+    return { branch: ref };
+  }
+
+  const upstream = `refs/remotes/${ref}`;
+  await gitOk(cwd, ['show-ref', '--verify', upstream]);
+  const localRefs = await gitOk(cwd, ['for-each-ref', '--format=%(refname:lstrip=2)%09%(upstream)', 'refs/heads/']);
+  const tracking = localRefs.split(/\r?\n/).map((line) => line.split('\t')).filter(([, source]) => source === upstream);
+  if (tracking.length > 1) {
+    throw new Error(`Mais de uma branch local acompanha ${ref}. Escolha a branch local no Git Graph.`);
+  }
+  if (tracking.length) {
+    const [branch] = tracking[0];
+    await gitOk(cwd, ['switch', '--no-guess', '--', branch]);
+    return { branch };
+  }
+
+  await gitOk(cwd, ['switch', '--track', '--', upstream]);
+  const head = await gitOk(cwd, ['symbolic-ref', 'HEAD']);
+  return { branch: head.trim().slice('refs/heads/'.length) };
 }
 
 async function createBranch(cwd, name, startPoint, checkout) {

@@ -119,6 +119,10 @@ const CASES = [
       if (graph.graphPage.data.commits.length !== 1 || graph.graphPage.data.commits[0].hash !== hashes.at(-1)) {
         throw new Error('a busca não encontrou o commit mais antigo');
       }
+      await graph.onMessage({ type: 'setFilters', filters: { search: '' } });
+      const branchCommit = graph.graphPage.data.commits.find((commit) => commit.refs.some((ref) => ref.type === 'branch' && ref.name === 'feature/grafo'));
+      await graph.onMessage({ type: 'checkoutBranch', refs: branchCommit.refs.filter((ref) => ref.type === 'branch') });
+      await waitFor(() => graph.graphPage.data.status.branch === 'feature/grafo', 10000, 'checkout da branch no Git Graph');
     },
   ],
   [

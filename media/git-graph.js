@@ -214,9 +214,12 @@
       el.repo.hidden = true;
     }
 
+    const detached = d.status.branch === '(detached)';
+    const currentBranch = d.status.branch || 'HEAD';
+    const currentFilter = detached ? 'Histórico do HEAD' : `Branch atual (${currentBranch})`;
     const opts = [
       `<option value="__ALL__"${state.filters.branch === '__ALL__' ? ' selected' : ''}>Todas as branches</option>`,
-      `<option value="__CURRENT__"${state.filters.branch === '__CURRENT__' ? ' selected' : ''}>Branch atual (${U.esc(d.status.branch || 'HEAD')})</option>`,
+      `<option value="__CURRENT__"${state.filters.branch === '__CURRENT__' ? ' selected' : ''}>${U.esc(currentFilter)}</option>`,
     ];
     if (d.branches && d.branches.length) {
       opts.push('<optgroup label="Locais">');
@@ -255,7 +258,7 @@
 
     const headParts = [];
     headParts.push(`<span class="gg-pill-mini">${U.esc(d.repo.name)}</span>`);
-    headParts.push(`<span class="gg-pill-mini ok">${U.esc(d.status.branch || 'HEAD desanexado')}</span>`);
+    headParts.push(`<span class="gg-pill-mini ${detached ? 'warn' : 'ok'}">${U.esc(detached ? 'HEAD desanexado' : currentBranch)}</span>`);
     if (d.status.upstream) {
       headParts.push(`<span>${U.esc(d.status.upstream)}</span>`);
     }
@@ -402,6 +405,16 @@
     return html;
   }
 
+  function checkoutBranches(commit) {
+    return (commit.refs || []).filter((ref) => ref.type === 'branch' || (ref.type === 'remote' && state.filters.showRemotes));
+  }
+
+  function branchCheckoutLabel(branches) {
+    if (branches.length !== 1) return 'Trocar de branch…';
+    const [branch] = branches;
+    return branch.type === 'remote' ? `Acompanhar ${branch.name}` : `Trocar para ${branch.name}`;
+  }
+
   function renderDetails() {
     const det = state.details;
     const visible = Boolean(det || state.detailsLoading || state.detailsError);
@@ -418,7 +431,8 @@
 
     if (det.isUncommitted) {
       const total = det.staged.length + det.unstaged.length + det.untracked.length + det.conflicted.length;
-      el.detailTitle.innerHTML = `<span class="gg-ref uncommitted">Mudanças pendentes</span><span>${U.esc(det.branch || 'HEAD')} · ${total} arquivo${total === 1 ? '' : 's'}</span>`;
+      const branch = det.branch === '(detached)' ? 'HEAD desanexado' : det.branch || 'HEAD';
+      el.detailTitle.innerHTML = `<span class="gg-ref uncommitted">Mudanças pendentes</span><span>${U.esc(branch)} · ${total} arquivo${total === 1 ? '' : 's'}</span>`;
 
       const aiBusy = !!state.busy.aiMsg;
       const infoHtml = `<div class="gg-detail-info">
@@ -499,6 +513,7 @@
       : '<span class="gg-k">Commit inicial</span>';
 
     const fullMsg = det.body ? `${det.subject}\n\n${det.body}` : det.subject;
+    const branches = checkoutBranches(det);
 
     const infoHtml = `<div class="gg-detail-info">
       <div class="gg-commit-msg">${U.esc(fullMsg)}</div>
@@ -513,8 +528,8 @@
         <div class="gg-v">${parentsHtml}</div>
       </div>
       <div class="gg-action-bar">
-        <button class="btn small" data-a="checkout" data-ref="${U.esc(det.hash)}">Checkout</button>
-        <button class="btn small" data-a="createBranch" data-hash="${U.esc(det.hash)}">+ Branch aqui</button>
+        ${branches.length ? `<button class="btn small" data-a="checkoutBranch">${U.esc(branchCheckoutLabel(branches))}</button>` : ''}
+        <button class="btn small" data-a="createBranch" data-hash="${U.esc(det.hash)}">Criar branch aqui</button>
         <button class="btn small" data-a="cherryPick" data-hash="${U.esc(det.hash)}">Cherry-pick</button>
         <button class="btn small" data-a="revert" data-hash="${U.esc(det.hash)}">Reverter</button>
         <button class="btn small" data-a="reset" data-hash="${U.esc(det.hash)}">Reset...</button>
@@ -611,10 +626,11 @@
     if (refTarget) {
       const rType = refTarget.dataset.refType;
       const rName = refTarget.dataset.refName;
-      if (rType === 'branch' || rType === 'head' || rType === 'remote') {
+      const detachedHead = rType === 'head' && commit.refs.some((ref) => ref.type === 'head' && ref.detached);
+      if (rType === 'branch' || rType === 'remote' || (rType === 'head' && !detachedHead)) {
         items.push({ header: `Branch: ${rName}` });
         if (rType !== 'head') {
-          items.push({ id: 'ref-checkout', label: `Checkout "${rName}"`, run: () => vscode.postMessage({ type: 'checkout', ref: rName }) });
+          items.push({ id: 'ref-checkout', label: branchCheckoutLabel([{ type: rType, name: rName }]), run: () => vscode.postMessage({ type: 'checkout', ref: rName, refType: rType }) });
           items.push({ id: 'ref-merge', label: `Merge "${rName}" na atual`, run: () => vscode.postMessage({ type: 'merge', ref: rName }) });
           items.push({ id: 'ref-rebase', label: `Rebase atual sobre "${rName}"`, run: () => vscode.postMessage({ type: 'rebase', ref: rName }) });
         }
@@ -627,7 +643,7 @@
         items.push({ sep: true });
       } else if (rType === 'tag') {
         items.push({ header: `Tag: ${rName}` });
-        items.push({ id: 'tag-checkout', label: `Checkout tag "${rName}"`, run: () => vscode.postMessage({ type: 'checkout', ref: rName }) });
+        items.push({ id: 'tag-checkout', label: `Abrir tag "${rName}" (HEAD desanexado)`, run: () => vscode.postMessage({ type: 'checkout', ref: rName, refType: 'tag' }) });
         items.push({ id: 'tag-del', label: `Excluir tag "${rName}"`, danger: true, run: () => vscode.postMessage({ type: 'deleteTag', name: rName }) });
         items.push({ sep: true });
       }
@@ -651,8 +667,12 @@
     }
 
     items.push({ header: `Commit ${commit.shortHash}` });
-    items.push({ id: 'c-checkout', label: 'Checkout neste commit', run: () => vscode.postMessage({ type: 'checkout', ref: commit.hash }) });
+    const branches = checkoutBranches(commit);
+    if (!refTarget && branches.length) {
+      items.push({ id: 'c-branch-checkout', label: branchCheckoutLabel(branches), run: () => vscode.postMessage({ type: 'checkoutBranch', refs: branches }) });
+    }
     items.push({ id: 'c-branch', label: 'Criar branch a partir daqui...', run: () => vscode.postMessage({ type: 'createBranch', startPoint: commit.hash }) });
+    items.push({ id: 'c-checkout', label: 'Abrir commit (HEAD desanexado)', run: () => vscode.postMessage({ type: 'checkout', ref: commit.hash, refType: 'commit' }) });
     items.push({ id: 'c-tag', label: 'Criar tag aqui...', run: () => vscode.postMessage({ type: 'createTag', hash: commit.hash }) });
     items.push({ sep: true });
     items.push({ id: 'c-cherry', label: 'Cherry-pick na branch atual', run: () => vscode.postMessage({ type: 'cherryPick', hash: commit.hash }) });
@@ -811,7 +831,7 @@
       const a = actionBtn.dataset.a;
       if (a === 'copyHash') return vscode.postMessage({ type: 'copy', text: actionBtn.dataset.hash, label: 'Hash copiado.' });
       if (a === 'jumpCommit') return selectCommit(actionBtn.dataset.hash, false);
-      if (a === 'checkout') return vscode.postMessage({ type: 'checkout', ref: actionBtn.dataset.ref });
+      if (a === 'checkoutBranch' && state.details) return vscode.postMessage({ type: 'checkoutBranch', refs: checkoutBranches(state.details) });
       if (a === 'createBranch') return vscode.postMessage({ type: 'createBranch', startPoint: actionBtn.dataset.hash });
       if (a === 'cherryPick') return vscode.postMessage({ type: 'cherryPick', hash: actionBtn.dataset.hash });
       if (a === 'revert') return vscode.postMessage({ type: 'revert', hash: actionBtn.dataset.hash });

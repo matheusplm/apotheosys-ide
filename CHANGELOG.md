@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.20.0
+
+- Trocar de branch no Git Graph mantém o HEAD ligado à branch local. Ao escolher uma remota, a IDE usa a branch local que já a acompanha ou cria uma com o upstream configurado.
+- Os detalhes do commit oferecem troca de branch e criação de branch. Abrir um commit ou uma tag diretamente avisa que o HEAD ficará desanexado.
+
 ## 2.20.0-beta.3
 
 - O Git Graph destaca o commit selecionado, o HEAD e os merges e adapta as colunas a janelas estreitas.

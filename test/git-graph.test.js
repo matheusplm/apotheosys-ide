@@ -167,6 +167,42 @@ test('getGraphData, detalhes, comparacao e acoes git funcionam em repositorio re
   }
 });
 
+test('checkout do grafo segue branches e só desanexa o HEAD por commit ou tag explícitos', async () => {
+  const dir = fs.realpathSync.native(await createTempRepo());
+  assert.equal(path.dirname(dir), fs.realpathSync.native(os.tmpdir()));
+  try {
+    await runGit(dir, ['remote', 'add', 'origin', '.']);
+    await runGit(dir, ['update-ref', 'refs/remotes/origin/feature/grafo', 'HEAD']);
+
+    assert.deepEqual(await gitData.checkoutRef(dir, 'origin/feature/grafo', 'remote'), { branch: 'feature/grafo' });
+    assert.equal(await runGit(dir, ['symbolic-ref', 'HEAD']), 'refs/heads/feature/grafo');
+    assert.equal(await runGit(dir, ['rev-parse', '--symbolic-full-name', '@{upstream}']), 'refs/remotes/origin/feature/grafo');
+
+    await runGit(dir, ['branch', '-m', 'grafo-local']);
+    await gitData.checkoutRef(dir, 'main', 'branch');
+    assert.deepEqual(await gitData.checkoutRef(dir, 'origin/feature/grafo', 'remote'), { branch: 'grafo-local' });
+    assert.equal(await runGit(dir, ['symbolic-ref', 'HEAD']), 'refs/heads/grafo-local');
+
+    const hash = await runGit(dir, ['rev-parse', 'HEAD']);
+    await runGit(dir, ['tag', 'grafo-local']);
+    await runGit(dir, ['tag', 'v1.0.0']);
+    await runGit(dir, ['update-ref', 'refs/remotes/origin/main', hash]);
+    await assert.rejects(gitData.checkoutRef(dir, 'origin/main', 'remote'));
+    await assert.rejects(gitData.checkoutRef(dir, 'v1.0.0'));
+    await assert.rejects(gitData.checkoutRef(dir, hash));
+    assert.equal(await runGit(dir, ['symbolic-ref', 'HEAD']), 'refs/heads/grafo-local');
+
+    assert.deepEqual(await gitData.checkoutRef(dir, 'grafo-local', 'tag'), { detached: true });
+    assert.equal((await gitData.getGraphData(dir)).status.branch, '(detached)');
+    await gitData.checkoutRef(dir, 'grafo-local', 'branch');
+    assert.equal(await runGit(dir, ['symbolic-ref', 'HEAD']), 'refs/heads/grafo-local');
+    assert.deepEqual(await gitData.checkoutRef(dir, hash, 'commit'), { detached: true });
+    assert.equal(await runGit(dir, ['rev-parse', '--abbrev-ref', 'HEAD']), 'HEAD');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
 test('discoverRepos acha repositorios aninhados e repoForFile escolhe o mais interno', async () => {
   // caminho real: no CI do Windows o tmpdir vem curto (RUNNER~1) e o git devolve o longo
   const outer = fs.realpathSync.native(await createTempRepo());
