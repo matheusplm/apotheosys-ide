@@ -4,18 +4,17 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const gate = require('../gate');
 
-test('porta: é obrigatória; só vazio, comando e pedido interno pulam; responder sozinha só vale para pedido curto e simples', () => {
+test('porta: responde perguntas simples e deixa pedidos claros seguirem direto', () => {
   const s = (text, extra) => gate.shouldGate({ text, ...(extra || {}) });
   assert.deepEqual([s('o que é um closure em javascript?').gate, s('o que é um closure em javascript?').canAnswer], [true, true]);
   assert.equal(s('oi, tudo bem?').gate, true);
-  // construção, arquitetura, longo, imagem e continuação também passam pela porta, mas ela só roteia
-  for (const t of ['implementa o login com google nas telas de auth e atualiza os testes', 'revisa a arquitetura do módulo de pagamentos', 'x'.repeat(gate.MAX_CHARS + 1)]) {
-    assert.equal(s(t).gate, true, t.slice(0, 30));
-    assert.equal(s(t).canAnswer, false, t.slice(0, 30));
+  for (const t of ['implementa o login com google nas telas de auth e atualiza os testes', 'revisa a arquitetura do módulo de pagamentos']) {
+    assert.equal(s(t).gate, false, t);
   }
-  assert.deepEqual([s('o que é um closure?', { images: 1 }).gate, s('o que é um closure?', { images: 1 }).canAnswer], [true, false]);
-  assert.equal(s('e o CORS?', { previousTier: 'construcao' }).canAnswer, false);
-  // só estes pulam
+  assert.equal(s('Somente leitura. Abra src/labels.js e diga o valor de RELEASE_MARKER. Não altere arquivos.').direct, true);
+  assert.equal(s('x'.repeat(gate.MAX_CHARS + 1)).canAnswer, false);
+  assert.equal(s('o que é um closure?', { images: 1 }).gate, false);
+  assert.equal(s('e o CORS?', { previousTier: 'construcao' }).gate, false);
   assert.equal(s('/compactar').reason, 'comando');
   assert.equal(s('pergunta qualquer?', { opts: { agentFollowUp: true } }).reason, 'pedido interno');
   assert.equal(s('pergunta qualquer?', { opts: { isVerifyFix: true } }).gate, false);
@@ -65,7 +64,9 @@ test('porta: o prompt leva o pedido e a última troca; o orquestrador fica saben
 
 test('porta: passou do limite de tempo, falha rápido para o fluxo seguir sem ela', async () => {
   const t0 = Date.now();
-  await assert.rejects(gate.runGate(() => new Promise(() => {}), {}, 'oi', [], [], 50), /demorou/);
+  let aborted = false;
+  await assert.rejects(gate.runGate((_, { signal }) => new Promise(() => signal.addEventListener('abort', () => { aborted = true; })), {}, 'oi', [], [], 50), /demorou/);
+  assert.equal(aborted, true);
   assert.ok(Date.now() - t0 < 2000);
   assert.equal((await gate.runGate(async () => ({ rota: 'subir' }), {}, 'oi', [], [], 50)).route, 'subir');
 });

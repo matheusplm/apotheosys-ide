@@ -12,6 +12,7 @@ class HubView {
 
   resolveWebviewView(view) {
     this.view = view;
+    this.lastState = '';
     // a página nova manda "sideSections" ao carregar
     this.openSections = new Set();
     const media = vscode.Uri.joinPath(this.p.context.extensionUri, 'media');
@@ -47,7 +48,12 @@ class HubView {
   }
 
   refresh() {
-    if (this.view && this.view.visible) this.view.webview.postMessage({ type: 'state', state: this.p.hubState() });
+    if (!this.view?.visible) return;
+    const state = this.p.hubState();
+    const serialized = JSON.stringify(state);
+    if (this.lastState === serialized) return;
+    this.lastState = serialized;
+    this.view.webview.postMessage({ type: 'state', state });
   }
 
   // seções abertas na própria Central (Agentes, IAs, Configuração...): só elas recebem estado

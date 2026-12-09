@@ -62,8 +62,8 @@ function extractJson(text) {
   return extractFromBlock(s);
 }
 
-async function askClaude(exe, prompt, selected = {}) {
-  const r = await run(exe, ['-p', '--model', selected.model || 'haiku', ...(selected.effort ? ['--effort', selected.effort] : []), '--output-format', 'json', '--strict-mcp-config', '--disable-slash-commands', '--tools', '', '--no-session-persistence'], 120000, prompt, selected.restricted ? { CLAUDE_CODE_EFFORT_LEVEL: selected.effort || '' } : undefined);
+async function askClaude(exe, prompt, selected = {}, options) {
+  const r = await run(exe, ['-p', '--model', selected.model || 'haiku', ...(selected.effort ? ['--effort', selected.effort] : []), '--output-format', 'json', '--strict-mcp-config', '--disable-slash-commands', '--tools', '', '--no-session-persistence'], 120000, prompt, selected.restricted ? { CLAUDE_CODE_EFFORT_LEVEL: selected.effort || '' } : undefined, options);
   const outer = extractJson(r.out);
   if (!outer) throw new Error((r.err || r.out || 'sem resposta').trim().slice(-300));
   if (outer.is_error) throw new Error(String(outer.result || 'erro do Claude').slice(0, 300));
@@ -111,7 +111,7 @@ function readOnlySettingsFile(restrictedModels) {
   return file;
 }
 
-async function askGemini(exe, prompt, model, effort, restrictedModels) {
+async function askGemini(exe, prompt, model, effort, restrictedModels, options) {
   const chosen = model || process.env.APO_GEMINI_QUICK_MODEL || (await geminiFastModel(exe)) || '';
   // via cmd.exe (shim .cmd) quebra de linha corta o argumento: manda o pedido num arquivo
   let spill = null;
@@ -127,7 +127,7 @@ async function askGemini(exe, prompt, model, effort, restrictedModels) {
     const args = ['-p', body, '--output-format', 'text', '--mode', 'plan', '--settings', settings, '--print-timeout', '100s'];
     if (chosen && !String(chosen).startsWith('-') && !/[\r\n\0]/.test(String(chosen))) args.push('--model', String(chosen));
     if (effort) args.push('--effort', effort);
-    const r = await run(exe, args, 130000);
+    const r = await run(exe, args, 130000, undefined, undefined, options);
     const j = extractJson(r.out);
     if (!j && r.code !== 0) throw new Error((r.err || r.out || 'sem resposta').trim().slice(-300));
     return j;
@@ -141,10 +141,10 @@ async function askGemini(exe, prompt, model, effort, restrictedModels) {
   }
 }
 
-async function askGpt(exe, prompt, selected = {}) {
+async function askGpt(exe, prompt, selected = {}, options) {
   const file = path.join(os.tmpdir(), `apotheosys-quick-${crypto.randomUUID()}.txt`);
   try {
-      const r = await run(exe, ['exec', '--skip-git-repo-check', '--ephemeral', '-s', 'read-only', '-c', 'approval_policy="never"', '-c', `model_reasoning_effort="${selected.effort || 'low'}"`, ...(selected.model ? ['-m', selected.model] : []), ...(selected.restricted ? ['-c', 'features.multi_agent=false', '-c', 'features.multi_agent_v2=false'] : []), '-o', file, '-'], 150000, prompt);
+      const r = await run(exe, ['exec', '--skip-git-repo-check', '--ephemeral', '-s', 'read-only', '-c', 'approval_policy="never"', '-c', `model_reasoning_effort="${selected.effort || 'low'}"`, ...(selected.model ? ['-m', selected.model] : []), ...(selected.restricted ? ['-c', 'features.multi_agent=false', '-c', 'features.multi_agent_v2=false'] : []), '-o', file, '-'], 150000, prompt, undefined, options);
     let last = '';
     try {
       last = fs.readFileSync(file, 'utf8');
@@ -160,9 +160,9 @@ async function askGpt(exe, prompt, selected = {}) {
 }
 
 const ASKERS = {
-  claude: (x, p) => askClaude(x.claudeExe, p, quickSelection(x, 'claude', (x.preferred && x.preferred.claude) || 'haiku')),
-  gemini: (x, p) => { const selected = quickSelection(x, 'gemini', x.geminiModel); return askGemini(x.agyExe, p, selected.model, selected.effort, selected.restricted); },
-  gpt: (x, p) => askGpt(x.gptExe, p, quickSelection(x, 'gpt', x.gptModel)),
+  claude: (x, p) => askClaude(x.claudeExe, p, quickSelection(x, 'claude', (x.preferred && x.preferred.claude) || 'haiku'), { signal: x.signal, cwd: x.cwd }),
+  gemini: (x, p) => { const selected = quickSelection(x, 'gemini', x.geminiModel); return askGemini(x.agyExe, p, selected.model, selected.effort, selected.restricted, { signal: x.signal, cwd: x.cwd }); },
+  gpt: (x, p) => askGpt(x.gptExe, p, quickSelection(x, 'gpt', x.gptModel), { signal: x.signal, cwd: x.cwd }),
 };
 
 function quickSelection(x, id, preferred) {
@@ -197,6 +197,7 @@ async function quickAI(prompt, exes) {
   const order = (x.order && x.order.length ? x.order : ['claude', 'gemini', 'gpt']).filter((id) => ASKERS[id] && isAvailable(id, x));
   const errors = [];
   for (const id of order) {
+    if (x.signal?.aborted) throw new Error('consulta cancelada');
     try {
       const j = await ASKERS[id](x, prompt);
       if (j) return j;

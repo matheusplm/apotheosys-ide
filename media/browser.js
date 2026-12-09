@@ -70,8 +70,7 @@
     const input = document.getElementById('url');
     const url = input.value.trim();
     if (!url) return;
-    post({ type: 'open', url });
-    input.value = '';
+    post({ type: 'open', url, input: url });
   });
 
   root.addEventListener('click', (e) => {
@@ -92,7 +91,12 @@
 
   window.addEventListener('message', (e) => {
     const m = e.data;
-    if (m && typeof m === 'object' && m.type === 'state') render(m);
+    if (!m || typeof m !== 'object') return;
+    if (m.type === 'state') render(m);
+    if (m.type === 'opened') {
+      const input = document.getElementById('url');
+      if (input && input.value.trim() === m.input) input.value = '';
+    }
   });
 
   render({ recent: [], integrated: true });

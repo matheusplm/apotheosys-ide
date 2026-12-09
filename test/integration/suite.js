@@ -3,6 +3,7 @@
 // As webviews não expõem o DOM para cá; o teste cobre o que a API do VS Code alcança:
 // ativação, comandos, vistas e abas abrindo sem erro, e o diagnóstico sem segredos.
 const fs = require('fs');
+const path = require('path');
 const vscode = require('vscode');
 
 const EXT_ID = 'matheus-local.apotheosys';
@@ -71,10 +72,53 @@ const CASES = [
     },
   ],
   [
-    'o Git Graph abre',
+    'o chat encontra um arquivo local sem iniciar o orquestrador',
+    async () => {
+      const provider = vscode.extensions.getExtension(EXT_ID).exports._provider;
+      const seen = [];
+      const post = provider.post;
+      const swapEngine = provider.swapEngine;
+      provider.post = function (message) {
+        seen.push(message);
+        return post.call(this, message);
+      };
+      provider.swapEngine = async () => {
+        throw new Error('a busca local tentou iniciar o orquestrador');
+      };
+      try {
+        await provider.prompt('Onde fica o arquivo README.md?', false, null, [], { _fromOrchestrator: true });
+        const end = seen.find((message) => message.type === 'turnEnd');
+        const result = seen.find((message) => message.update?.sessionUpdate === 'agent_message_chunk');
+        if (end?.engine !== 'local' || !result?.update.content.text.includes('README.md:1')) {
+          throw new Error('o chat não respondeu com o caminho do arquivo local');
+        }
+      } finally {
+        provider.post = post;
+        provider.swapEngine = swapEngine;
+      }
+    },
+  ],
+  [
+    'o Git Graph abre, recebe dados e mostra commits depois dos primeiros mil',
     async () => {
       await vscode.commands.executeCommand('apotheosys.gitGraph');
-      await waitFor(() => tabsOf((t) => /git/i.test(t.label)).length, 10000, 'aba do Git Graph');
+      await waitFor(() => tabsOf((t) => t.input instanceof vscode.TabInputWebview && /Git Graph/.test(t.label)).length, 10000, 'aba do Git Graph');
+      const graph = vscode.extensions.getExtension(EXT_ID).exports._provider.gitGraphPanel;
+      await waitFor(() => graph.graphPage?.data.commits.length >= 150, 15000, 'primeira página');
+      const firstPage = graph.graphPage.data.commits;
+      if (!firstPage.some((commit) => commit.isHead && commit.isMerge && commit.graph.outgoing.length === 2)) {
+        throw new Error('o merge no HEAD não abriu as duas linhas');
+      }
+      if (!firstPage.some((commit) => commit.refs.some((ref) => ref.type === 'branch' && ref.name === 'feature/grafo'))) {
+        throw new Error('a branch local com barra não apareceu como local');
+      }
+      for (let i = 0; i < 12 && graph.graphPage.data.hasMore; i++) await graph.onMessage({ type: 'loadMore' });
+      const hashes = graph.graphPage.data.commits.filter((commit) => !commit.isUncommitted).map((commit) => commit.hash);
+      if (hashes.length !== 1420 || new Set(hashes).size !== hashes.length) throw new Error(`esperava 1420 commits únicos, vieram ${hashes.length}`);
+      await graph.onMessage({ type: 'setFilters', filters: { search: 'marco-inicial' } });
+      if (graph.graphPage.data.commits.length !== 1 || graph.graphPage.data.commits[0].hash !== hashes.at(-1)) {
+        throw new Error('a busca não encontrou o commit mais antigo');
+      }
     },
   ],
   [
@@ -97,6 +141,21 @@ const CASES = [
       try {
         fs.unlinkSync(doc.fileName);
       } catch {}
+    },
+  ],
+  [
+    'o terminal integrado executa um comando na pasta de teste',
+    async () => {
+      const cwd = process.env.APO_UI_WORKSPACE;
+      const windows = process.platform === 'win32';
+      const terminal = vscode.window.createTerminal({ name: 'Teste Apotheosys', cwd, shellPath: windows ? process.env.ComSpec || 'cmd.exe' : '/bin/sh' });
+      const result = path.join(cwd, 'terminal-test.txt');
+      try {
+        terminal.sendText(windows ? 'echo IDE_OK>terminal-test.txt' : 'printf IDE_OK > terminal-test.txt');
+        await waitFor(() => fs.existsSync(result) && fs.readFileSync(result, 'utf8').trim() === 'IDE_OK', 15000, 'um comando no terminal integrado');
+      } finally {
+        terminal.dispose();
+      }
     },
   ],
   [
@@ -125,6 +184,13 @@ if (process.env.APO_UI_PROMPT === '1') {
     async () => {
       const p = vscode.extensions.getExtension(EXT_ID).exports._provider;
       if (!p) throw new Error('provider não exposto');
+      const provider = process.env.APO_UI_PROVIDER;
+      if (provider) {
+        await p.ensureProviders();
+        const choice = p.orchestratorChoices().find(({ value }) => value.startsWith(provider + ':'));
+        if (!choice) throw new Error(`Nenhum modelo disponível para ${provider}.`);
+        await p.setConfig('orchestrator', choice.value);
+      }
       const seen = [];
       const orig = p.post.bind(p);
       p.post = (m) => {
@@ -154,9 +220,36 @@ if (process.env.APO_UI_PROMPT === '1') {
   ]);
 }
 
+if (process.env.APO_UI_PROVIDER === 'claude') {
+  CASES.push([
+    'o cartão de uso do Claude recebe as janelas de 5h e da semana',
+    async () => {
+      const p = vscode.extensions.getExtension(EXT_ID).exports._provider;
+      await p.ensureProviders();
+      const account = p.usageAccountId('claude');
+      const started = Date.now();
+      await p.sideAction({ type: 'refreshUsageNow' });
+      const result = await waitFor(() => {
+        const usage = p.subUsage.claude;
+        return usage?.at >= started && usage?.account === account && usage;
+      }, 45000, 'a atualização de uso do Claude');
+      const summary = p.usageSummary('claude', result);
+      if (!result.ok || summary.five === null || summary.week === null) {
+        throw new Error(result.error || 'O comando de uso não retornou as duas janelas.');
+      }
+      const card = p.accountsSummary('claude').find((item) => item.id === account);
+      if (card?.five !== summary.five || card?.week !== summary.week) {
+        throw new Error('os valores fornecidos ao cartão não correspondem à resposta da CLI');
+      }
+    },
+  ]);
+}
+
 async function run() {
   const results = [];
+  const save = (state) => fs.writeFileSync(process.env.APO_UI_RESULT, JSON.stringify({ results, ...state }));
   for (const [name, fn] of CASES) {
+    save({ current: name });
     try {
       await fn();
       results.push({ name, ok: true });
@@ -164,7 +257,7 @@ async function run() {
       results.push({ name, ok: false, error: e && e.message ? e.message : String(e) });
     }
   }
-  fs.writeFileSync(process.env.APO_UI_RESULT, JSON.stringify({ results }));
+  save({ complete: true });
   // a IDE fecha quando run() termina; o run.js lê o resultado
 }
 

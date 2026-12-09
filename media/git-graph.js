@@ -4,18 +4,18 @@
     esc: (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]),
   };
 
-  const ROW_H = 30;
-  const LANE_W = 16;
-  const PAD_X = 12;
+  const ROW_H = parseInt(getComputedStyle(document.body).getPropertyValue('--gg-row-height'), 10) || 34;
+  const LANE_W = 18;
+  const PAD_X = 13;
   const LANE_COLORS = [
     'var(--apo-cyan)',
     'var(--apo-purple)',
     'var(--apo-green)',
-    'var(--apo-blue)',
-    'var(--warn)',
     'var(--vscode-charts-orange, #d18616)',
+    'var(--gg-lane-teal)',
     'var(--vscode-charts-red, #f14c4c)',
     'var(--vscode-charts-yellow, #cca700)',
+    'var(--gg-lane-rose)',
   ];
 
   const state = {
@@ -26,6 +26,8 @@
     compareFrom: null,
     compareTo: null,
     details: null,
+    detailsLoading: false,
+    detailsError: '',
     treeView: true,
     collapsedDirs: new Set(),
     commitDraft: '',
@@ -54,6 +56,7 @@
     compareClear: $('gg-compare-clear'),
     headInfo: $('gg-head-info'),
     statsInfo: $('gg-stats-info'),
+    history: $('gg-history'),
     rows: $('gg-rows'),
     loadMoreWrap: $('gg-load-more-wrap'),
     loadMore: $('gg-load-more'),
@@ -148,60 +151,47 @@
     return PAD_X + col * LANE_W;
   }
 
-  function renderGraphSvg(commit, maxCols) {
+  function renderGraphSvg(commit, width) {
     const g = commit.graph || { col: 0, color: 0, incoming: [], outgoing: [], passThrough: [] };
-    const w = Math.max(64, PAD_X * 2 + Math.max(1, maxCols) * LANE_W);
     const mid = ROW_H / 2;
     const parts = [];
 
     for (const p of g.passThrough || []) {
       const x = xOf(p.col);
       const dash = p.dashed ? ' stroke-dasharray="3 3"' : '';
-      parts.push(`<line x1="${x}" y1="0" x2="${x}" y2="${ROW_H}" stroke="${laneColor(p.color)}" stroke-width="2"${dash} />`);
+      parts.push(`<path class="gg-edge" d="M ${x} 0 V ${ROW_H}" stroke="${laneColor(p.color)}"${dash} />`);
     }
 
-    for (const e of g.incoming || []) {
+    const edge = (e, start, end) => {
       const x1 = xOf(e.fromCol);
       const x2 = xOf(e.toCol);
       const dash = e.dashed ? ' stroke-dasharray="3 3"' : '';
-      if (x1 === x2) {
-        parts.push(`<line x1="${x1}" y1="0" x2="${x2}" y2="${mid}" stroke="${laneColor(e.color)}" stroke-width="2"${dash} />`);
-      } else {
-        const d = `M ${x1} 0 C ${x1} ${mid * 0.65}, ${x2} ${mid * 0.35}, ${x2} ${mid}`;
-        parts.push(`<path d="${d}" fill="none" stroke="${laneColor(e.color)}" stroke-width="2"${dash} />`);
-      }
-    }
-
-    for (const e of g.outgoing || []) {
-      const x1 = xOf(e.fromCol);
-      const x2 = xOf(e.toCol);
-      const dash = e.dashed ? ' stroke-dasharray="3 3"' : '';
-      if (x1 === x2) {
-        parts.push(`<line x1="${x1}" y1="${mid}" x2="${x2}" y2="${ROW_H}" stroke="${laneColor(e.color)}" stroke-width="2"${dash} />`);
-      } else {
-        const d = `M ${x1} ${mid} C ${x1} ${mid + mid * 0.65}, ${x2} ${mid + mid * 0.35}, ${x2} ${ROW_H}`;
-        parts.push(`<path d="${d}" fill="none" stroke="${laneColor(e.color)}" stroke-width="2"${dash} />`);
-      }
-    }
+      const bend = (end - start) * 0.66;
+      const d = x1 === x2
+        ? `M ${x1} ${start} V ${end}`
+        : `M ${x1} ${start} C ${x1} ${start + bend}, ${x2} ${end - bend}, ${x2} ${end}`;
+      parts.push(`<path class="gg-edge" d="${d}" stroke="${laneColor(e.color)}"${dash} />`);
+    };
+    for (const e of g.incoming) edge(e, 0, mid);
+    for (const e of g.outgoing) edge(e, mid, ROW_H);
 
     const cx = xOf(g.col);
     const col = laneColor(g.color);
+    const halo = commit.isHead ? ' gg-head-ring' : '';
+    parts.push(`<circle class="gg-node-ring${halo}" cx="${cx}" cy="${mid}" r="8.5" stroke="${col}" />`);
 
     if (commit.isUncommitted) {
-      parts.push(`<circle cx="${cx}" cy="${mid}" r="5.5" fill="var(--vscode-editor-background)" stroke="var(--warn)" stroke-width="2" stroke-dasharray="2.5 2" />`);
+      parts.push(`<path class="gg-node" d="M ${cx} ${mid - 5.5} L ${cx + 5.5} ${mid} L ${cx} ${mid + 5.5} L ${cx - 5.5} ${mid} Z" stroke="var(--warn)" />`);
     } else if (commit.isStash) {
-      parts.push(`<rect x="${cx - 4.5}" y="${mid - 4.5}" width="9" height="9" rx="2" fill="var(--vscode-editor-background)" stroke="var(--apo-blue)" stroke-width="2" />`);
-    } else if (commit.isHead) {
-      parts.push(`<circle cx="${cx}" cy="${mid}" r="6.5" fill="none" stroke="${col}" stroke-width="1.5" opacity="0.55" />`);
-      parts.push(`<circle cx="${cx}" cy="${mid}" r="4.5" fill="${col}" stroke="var(--vscode-editor-background)" stroke-width="1.5" />`);
+      parts.push(`<rect class="gg-node" x="${cx - 4.5}" y="${mid - 4.5}" width="9" height="9" rx="2" stroke="var(--apo-blue)" />`);
     } else if (commit.isMerge) {
-      parts.push(`<circle cx="${cx}" cy="${mid}" r="4.8" fill="var(--vscode-editor-background)" stroke="${col}" stroke-width="2.2" />`);
-      parts.push(`<circle cx="${cx}" cy="${mid}" r="1.8" fill="${col}" />`);
+      parts.push(`<circle class="gg-node" cx="${cx}" cy="${mid}" r="5.1" stroke="${col}" />`);
+      parts.push(`<circle cx="${cx}" cy="${mid}" r="2.2" fill="${col}" />`);
     } else {
-      parts.push(`<circle cx="${cx}" cy="${mid}" r="4" fill="${col}" />`);
+      parts.push(`<circle class="gg-node-dot" cx="${cx}" cy="${mid}" r="4.4" fill="${col}" />`);
     }
 
-    return `<svg class="gg-svg" width="${w}" height="${ROW_H}" viewBox="0 0 ${w} ${ROW_H}">${parts.join('')}</svg>`;
+    return `<svg class="gg-svg" width="${width}" height="${ROW_H}" viewBox="0 0 ${width} ${ROW_H}" aria-hidden="true">${parts.join('')}</svg>`;
   }
 
   function renderToolbarMeta() {
@@ -251,9 +241,10 @@
     }
     el.branch.innerHTML = opts.join('');
 
-    el.tRemotes.classList.toggle('on', !!state.filters.showRemotes);
-    el.tStashes.classList.toggle('on', !!state.filters.showStashes);
-    el.tFirst.classList.toggle('on', !!state.filters.firstParent);
+    for (const [button, pressed] of [[el.tRemotes, state.filters.showRemotes], [el.tStashes, state.filters.showStashes], [el.tFirst, state.filters.firstParent]]) {
+      button.classList.toggle('on', !!pressed);
+      button.setAttribute('aria-pressed', String(!!pressed));
+    }
 
     const ahead = d.status.ahead || 0;
     const behind = d.status.behind || 0;
@@ -273,17 +264,12 @@
     }
     el.headInfo.innerHTML = headParts.join('');
 
-    const stats = [];
-    stats.push(`${(d.commits || []).length} exibidos`);
-    stats.push(`${(d.branches || []).length} branch${(d.branches || []).length === 1 ? '' : 'es'}`);
-    if (d.tags && d.tags.length) stats.push(`${d.tags.length} tag${d.tags.length === 1 ? '' : 's'}`);
-    if (d.stashes && d.stashes.length) stats.push(`${d.stashes.length} stash${d.stashes.length === 1 ? '' : 'es'}`);
-    if (d.worktrees && d.worktrees.length > 1) stats.push(`${d.worktrees.length} worktrees`);
-    el.statsInfo.textContent = stats.join(' · ');
+    const visible = (d.commits || []).filter((commit) => !commit.isUncommitted && !commit.isStash).length;
+    el.statsInfo.textContent = `${visible.toLocaleString('pt-BR')} commit${visible === 1 ? '' : 's'} exibido${visible === 1 ? '' : 's'}`;
 
     if (state.compareFrom && state.compareTo) {
       el.compareBar.hidden = false;
-      el.compareLabel.textContent = `Comparando ${state.compareFrom.slice(0, 7)} .. ${state.compareTo.slice(0, 7)} (Shift+clique em outro commit para alterar)`;
+      el.compareLabel.textContent = `Comparando ${state.compareFrom.slice(0, 7)} → ${state.compareTo.slice(0, 7)}`;
     } else {
       el.compareBar.hidden = true;
     }
@@ -293,17 +279,18 @@
     const d = state.data;
     if (!d || !d.commits || !d.commits.length) {
       el.rows.innerHTML = '';
-      el.loadMoreWrap.hidden = true;
+      syncActiveRow();
+      el.loadMoreWrap.hidden = !d?.hasMore;
       el.empty.hidden = false;
       el.empty.textContent = state.filters.search
-        ? `Nenhum commit encontrado para "${state.filters.search}".`
+        ? d?.hasMore ? 'Ainda há commits antigos para buscar.' : `Nenhum commit encontrado para “${state.filters.search}”.`
         : 'Nenhum commit encontrado neste repositório.';
       return;
     }
     el.empty.hidden = true;
 
-    const graphW = Math.min(280, Math.max(84, PAD_X * 2 + Math.max(1, d.maxCols || 1) * LANE_W + 10));
-    document.documentElement.style.setProperty('--gg-graph-w', `${graphW}px`);
+    const graphWidth = Math.max(62, PAD_X * 2 + (Math.max(1, d.maxCols || 1) - 1) * LANE_W);
+    el.history.style.setProperty('--gg-graph-w', `${graphWidth}px`);
 
     const html = d.commits
       .map((c) => {
@@ -314,15 +301,16 @@
         if (state.compareFrom === c.hash) classes.push('compare-a');
         if (state.compareTo === c.hash) classes.push('compare-b');
 
-        const refsHtml = (c.refs || [])
+        const refs = c.refs || [];
+        const refsHtml = refs
           .map((r) => `<span class="gg-ref ${U.esc(r.type)}" data-ref-type="${U.esc(r.type)}" data-ref-name="${U.esc(r.name)}" title="${U.esc(r.name)}">${U.esc(r.name)}</span>`)
           .join('');
 
-        return `<div class="${classes.join(' ')}" role="option" aria-selected="${c.hash === state.selectedHash ? 'true' : 'false'}" data-hash="${U.esc(c.hash)}" data-stash-ref="${U.esc(c.stashRef || '')}">
-          <div class="gg-col-graph">${renderGraphSvg(c, d.maxCols || 1)}</div>
+        return `<div id="gg-commit-${U.esc(c.hash)}" class="${classes.join(' ')}" role="option" aria-selected="${c.hash === state.selectedHash ? 'true' : 'false'}" data-hash="${U.esc(c.hash)}" data-stash-ref="${U.esc(c.stashRef || '')}">
+          <div class="gg-col-graph">${renderGraphSvg(c, graphWidth)}</div>
           <div class="gg-col-desc">
-            ${refsHtml ? `<div class="gg-refs">${refsHtml}</div>` : ''}
             <span class="gg-subject" title="${U.esc(c.subject)}">${U.esc(c.subject)}</span>
+            ${refsHtml ? `<div class="gg-refs" title="${U.esc(refs.map((ref) => ref.name).join(', '))}">${refsHtml}</div>` : ''}
           </div>
           <div class="gg-col-author" title="${U.esc(c.author)}${c.email ? ` <${U.esc(c.email)}>` : ''}">
             <span class="gg-avatar" data-bg="${U.esc(hashColor(c.author))}">${U.esc(initials(c.author))}</span>
@@ -336,6 +324,7 @@
 
     el.rows.innerHTML = html;
     applyDataStyles(el.rows);
+    syncActiveRow();
     el.loadMoreWrap.hidden = !d.hasMore;
   }
 
@@ -415,13 +404,16 @@
 
   function renderDetails() {
     const det = state.details;
+    const visible = Boolean(det || state.detailsLoading || state.detailsError);
+    el.detailPane.hidden = el.resizer.hidden = !visible;
+    if (!visible) return;
+    el.viewTree.disabled = !det;
+    el.detailBody.setAttribute('aria-busy', String(state.detailsLoading));
     if (!det) {
-      el.detailPane.hidden = true;
-      el.resizer.hidden = true;
+      el.detailTitle.textContent = state.compareFrom ? 'Comparação' : 'Detalhes do commit';
+      el.detailBody.innerHTML = `<div class="gg-detail-status" role="status">${U.esc(state.detailsError || 'Carregando detalhes…')}</div>`;
       return;
     }
-    el.detailPane.hidden = false;
-    el.resizer.hidden = false;
     el.viewTree.classList.toggle('on', !!state.treeView);
 
     if (det.isUncommitted) {
@@ -554,17 +546,45 @@
     if (shiftOrCtrl && state.selectedHash && state.selectedHash !== 'UNCOMMITTED' && hash !== 'UNCOMMITTED' && hash !== state.selectedHash) {
       state.compareFrom = state.selectedHash;
       state.compareTo = hash;
-      renderToolbarMeta();
-      renderRows();
-      vscode.postMessage({ type: 'compareCommits', fromHash: state.compareFrom, toHash: state.compareTo });
-      return;
+    } else {
+      state.compareFrom = state.compareTo = null;
+      state.selectedHash = hash;
     }
-    state.compareFrom = null;
-    state.compareTo = null;
-    state.selectedHash = hash;
+    requestDetails();
+  }
+
+  function requestDetails() {
     renderToolbarMeta();
-    renderRows();
-    vscode.postMessage({ type: 'commitDetails', hash });
+    highlightRows();
+    state.details = null;
+    state.detailsLoading = Boolean(state.selectedHash);
+    state.detailsError = '';
+    renderDetails();
+    if (state.compareFrom) {
+      vscode.postMessage({ type: 'compareCommits', fromHash: state.compareFrom, toHash: state.compareTo });
+    } else if (state.selectedHash) {
+      vscode.postMessage({ type: 'commitDetails', hash: state.selectedHash });
+    }
+  }
+
+  function syncActiveRow() {
+    const row = state.selectedHash && $('gg-commit-' + state.selectedHash);
+    if (row) el.rows.setAttribute('aria-activedescendant', row.id);
+    else el.rows.removeAttribute('aria-activedescendant');
+  }
+
+  function highlightRows() {
+    for (const row of el.rows.querySelectorAll('.selected, .compare-a, .compare-b')) {
+      row.classList.remove('selected', 'compare-a', 'compare-b');
+      row.setAttribute('aria-selected', 'false');
+    }
+    const find = (hash) => hash && el.rows.querySelector(`[data-hash="${CSS.escape(hash)}"]`);
+    const selected = find(state.selectedHash);
+    selected?.classList.add('selected');
+    selected?.setAttribute('aria-selected', 'true');
+    find(state.compareFrom)?.classList.add('compare-a');
+    find(state.compareTo)?.classList.add('compare-b');
+    syncActiveRow();
   }
 
   function openContextMenu(x, y, items) {
@@ -671,6 +691,7 @@
   });
 
   el.clearSearch.addEventListener('click', () => {
+    clearTimeout(searchTimer);
     el.search.value = '';
     el.clearSearch.hidden = true;
     applyFilterUpdate({ search: '', limit: 150 });
@@ -698,18 +719,14 @@
     vscode.postMessage({ type: 'loadMore' });
   };
   el.loadMore.addEventListener('click', requestMore);
-  el.rows.addEventListener('scroll', () => {
-    if (el.rows.scrollHeight - el.rows.scrollTop - el.rows.clientHeight < 240) requestMore();
+  el.history.addEventListener('scroll', () => {
+    if (el.history.scrollHeight - el.history.scrollTop - el.history.clientHeight < 240) requestMore();
   });
 
   el.compareClear.addEventListener('click', () => {
     state.compareFrom = null;
     state.compareTo = null;
-    if (state.selectedHash) vscode.postMessage({ type: 'commitDetails', hash: state.selectedHash });
-    else state.details = null;
-    renderToolbarMeta();
-    renderRows();
-    renderDetails();
+    requestDetails();
   });
 
   el.viewTree.addEventListener('click', () => {
@@ -718,13 +735,10 @@
   });
 
   el.detailClose.addEventListener('click', () => {
-    state.details = null;
     state.selectedHash = null;
     state.compareFrom = null;
     state.compareTo = null;
-    renderToolbarMeta();
-    renderRows();
-    renderDetails();
+    requestDetails();
   });
 
   el.rows.addEventListener('click', (ev) => {
@@ -809,12 +823,8 @@
         return;
       }
       if (a === 'swapCompare' && state.compareFrom && state.compareTo) {
-        const tmp = state.compareFrom;
-        state.compareFrom = state.compareTo;
-        state.compareTo = tmp;
-        renderToolbarMeta();
-        renderRows();
-        return vscode.postMessage({ type: 'compareCommits', fromHash: state.compareFrom, toHash: state.compareTo });
+        [state.compareFrom, state.compareTo] = [state.compareTo, state.compareFrom];
+        return requestDetails();
       }
       if (a === 'clearCompare') return el.compareClear.click();
       if (a === 'stage') return vscode.postMessage({ type: 'stageFile', filePath: actionBtn.dataset.path });
@@ -928,38 +938,55 @@
     const m = ev.data;
     if (!m || typeof m !== 'object' || !m.type) return;
     switch (m.type) {
-      case 'graphData':
+      case 'graphData': {
+        const oldRepo = state.data?.repo?.path;
+        const sameRepo = oldRepo && oldRepo === m.data?.repo?.path;
+        const top = el.history.scrollTop;
+        const oldRows = state.data?.commits || [];
+        const topHash = oldRows[Math.floor(top / ROW_H)]?.hash;
         state.repos = m.repos || [];
         state.filters = m.filters || state.filters;
         state.data = m.data;
+        if ((oldRepo && !sameRepo) || (state.selectedHash === 'UNCOMMITTED' && !state.data?.status?.totalChanges)) {
+          state.selectedHash = state.compareFrom = state.compareTo = state.details = null;
+          state.detailsLoading = false;
+          state.detailsError = '';
+          state.commitDraft = '';
+          renderDetails();
+        }
         loadingMore = false;
         el.loadMore.disabled = false;
         renderToolbarMeta();
         renderRows();
-        if (state.selectedHash && state.data && !(state.data.commits || []).some((c) => c.hash === state.selectedHash)) {
-          if (state.selectedHash === 'UNCOMMITTED') {
-            state.selectedHash = null;
-            state.details = null;
-            renderDetails();
-          }
-        }
+        const nextTop = sameRepo && topHash ? (state.data?.commits || []).findIndex((commit) => commit.hash === topHash) : -1;
+        el.history.scrollTop = nextTop >= 0 ? nextTop * ROW_H + top % ROW_H : 0;
         return;
+      }
 
       case 'empty':
         state.data = null;
-        el.rows.innerHTML = '';
-        el.loadMoreWrap.hidden = true;
+        state.selectedHash = state.compareFrom = state.compareTo = state.details = null;
+        state.detailsLoading = false;
+        state.detailsError = '';
+        renderRows();
+        renderDetails();
         el.empty.hidden = false;
         el.empty.textContent = m.message || 'Nenhum repositório Git encontrado.';
         return;
 
       case 'commitDetails':
+        if (state.compareFrom || m.hash !== state.selectedHash) return;
         state.details = m.details;
+        state.detailsLoading = false;
+        state.detailsError = m.error || '';
         renderDetails();
         return;
 
       case 'compareDetails':
+        if (m.fromHash !== state.compareFrom || m.toHash !== state.compareTo) return;
         state.details = m.details;
+        state.detailsLoading = false;
+        state.detailsError = m.error || '';
         renderDetails();
         return;
 
@@ -971,9 +998,7 @@
 
       case 'commitCleared':
         state.commitDraft = '';
-        state.selectedHash = null;
-        state.details = null;
-        renderDetails();
+        el.detailClose.click();
         return;
 
       case 'busy':
@@ -991,6 +1016,16 @@
           el.loadMore.disabled = false;
         }
         showToast(m.message, m.ok);
+        return;
+      case 'graphError':
+        loadingMore = false;
+        el.loadMore.disabled = false;
+        if (!state.data) {
+          el.empty.hidden = false;
+          el.empty.textContent = m.message || 'Falha ao carregar o Git Graph.';
+        } else {
+          showToast(m.message, false);
+        }
         return;
     }
   });

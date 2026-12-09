@@ -196,7 +196,13 @@ class RulesStore {
   }
 
   active(cwd) {
-    return this.list(cwd).filter((r) => r.enabled !== false);
+    const seen = new Set();
+    return this.list(cwd).filter((rule) => {
+      const key = normalize(rule.text);
+      if (rule.enabled === false || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
   }
 
   add(cwd, { text, scope, original, category, source }) {
@@ -452,6 +458,7 @@ class MemoryStore {
     const wantTags = (tags || []).map(normTag).filter(Boolean);
     const base = bm25Score(idx.index, q);
     const now = Date.now();
+    const seen = new Set();
     const scored = idx.items
       .map((x, i) => {
         const m = x.m;
@@ -469,6 +476,12 @@ class MemoryStore {
       })
       .filter((r) => r.s > 0 && r.s >= (minScore == null ? 1 : minScore))
       .sort((a, b) => b.s - a.s)
+      .filter(({ x }) => {
+        const key = normalize(x.m.text);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      })
       .slice(0, limit || 5)
       .map((r) => {
         const out = this.withHits(r.x.m, r.x.scope, hits);

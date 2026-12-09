@@ -3,7 +3,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveToolchain, runPnpm } from './toolchain.mjs';
+import { resolveToolchain } from './toolchain.mjs';
+import { installerNames } from './artifact-names.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -85,7 +86,10 @@ syncProductAndChecksums();
 
 const gulpTarget = `vscode-win32-${arch}-${setupKind}-setup`;
 console.log(`Compilando instalador Inno Setup (${gulpTarget})...`);
-runOrExit(runPnpm(tc, ['run', 'gulp', gulpTarget], vscodeDir));
+runOrExit(spawnSync(tc.nodeBin, [
+	'--experimental-strip-types', '--max-old-space-size=8192',
+	path.join(vscodeDir, 'node_modules', 'gulp', 'bin', 'gulp.js'), gulpTarget
+], { cwd: vscodeDir, env: tc.env, stdio: 'inherit' }));
 
 const builtExe = path.join(vscodeDir, '.build', `win32-${arch}`, `${setupKind}-setup`, 'VSCodeSetup.exe');
 if (!fs.existsSync(builtExe)) {
@@ -95,9 +99,8 @@ if (!fs.existsSync(builtExe)) {
 
 const distDir = path.join(ideDir, 'dist');
 fs.mkdirSync(distDir, { recursive: true });
-const outFileName = setupKind === 'system'
-	? `ApotheosysIDE-SystemSetup-${arch}.exe`
-	: `ApotheosysIDE-Setup-${arch}.exe`;
+const { version } = JSON.parse(fs.readFileSync(path.join(appDir, 'extensions', 'apotheosys', 'package.json'), 'utf8'));
+const outFileName = installerNames(version, arch)[setupKind];
 const destExe = path.join(distDir, outFileName);
 fs.copyFileSync(builtExe, destExe);
 

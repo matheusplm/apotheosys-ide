@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { buildRepoMap, formatRepoMap, clearRepoMapCache } = require('../repo-map');
+const { buildRepoMap, formatRepoMap, clearRepoMapCache, planVerification, verificationRoots } = require('../repo-map');
 
 function makeTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'apo-repomap-'));
@@ -176,6 +176,44 @@ test('isGit true ao apontar para subpasta src/ dentro de um repositorio git', ()
     assert.equal(map.isGit, true);
   } finally {
     clearRepoMapCache(subDir);
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test('verificação seleciona os pacotes afetados e herda o gerenciador do monorepo', () => {
+  const dir = makeTempDir();
+  const api = path.join(dir, 'packages', 'api');
+  const web = path.join(dir, 'packages', 'web');
+  try {
+    fs.mkdirSync(path.join(api, 'src'), { recursive: true });
+    fs.mkdirSync(web, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n');
+    writeJson(path.join(api, 'package.json'), { name: 'api', scripts: { test: 'node --test' } });
+    writeJson(path.join(web, 'package.json'), { name: 'web', scripts: { build: 'vite build' } });
+    const changes = [
+      { path: 'README.md' },
+      { path: 'packages/api/src/index.js' },
+      { path: 'packages/api/src/routes.js' },
+      { path: 'packages/web/main.js' },
+      { path: '../fora.js' },
+    ];
+    assert.deepEqual(verificationRoots(dir, changes), [api, web]);
+    assert.equal(buildRepoMap(api).scripts.test, 'pnpm test');
+    assert.equal(buildRepoMap(web).scripts.build, 'pnpm run build');
+    assert.deepEqual(planVerification(dir, changes).checks, [
+      { dir: api, cmd: 'pnpm test' },
+      { dir: web, cmd: 'pnpm run build' },
+    ]);
+    writeJson(path.join(dir, 'package.json'), { name: 'raiz', scripts: { lint: 'eslint .' } });
+    writeJson(path.join(web, 'package.json'), { name: 'web', scripts: { test: 'vitest --watch' } });
+    clearRepoMapCache(web);
+    assert.deepEqual(planVerification(dir, [{ path: 'packages/web/main.js' }], 'rode o lint').checks, [
+      { dir, cmd: 'pnpm run lint' },
+    ]);
+  } finally {
+    clearRepoMapCache(dir);
+    clearRepoMapCache(api);
+    clearRepoMapCache(web);
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

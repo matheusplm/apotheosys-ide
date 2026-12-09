@@ -126,6 +126,10 @@ function registerInlineEdit(context, provider) {
       return;
     }
     const target = buildTargetContext(resolved.doc, resolved.range);
+    const sourceVersion = resolved.doc.version;
+    const sourceEditor = vscode.window.visibleTextEditors.find((editor) => editor.document === resolved.doc);
+    const originalSelection = sourceEditor?.selection || resolved.range;
+    const originalViewport = sourceEditor?.visibleRanges[0];
     const instruction = await vscode.window.showInputBox({
       title: 'Apotheosys: Edição inline',
       prompt: `O que mudar em ${target.rel} (linhas ${target.startLine} a ${target.endLine})?`,
@@ -151,27 +155,43 @@ function registerInlineEdit(context, provider) {
         {
           location: vscode.ProgressLocation.Notification,
           title: `Apotheosys: preparando edição em ${path.basename(target.rel)}...`,
-          cancellable: false,
+          cancellable: true,
         },
-        async () => {
-          const exes = await prov.quickAiExes();
-          return quickAI(buildInlineEditPrompt(target, trimmed), exes);
+        async (_, token) => {
+          const controller = new AbortController();
+          const listener = token.onCancellationRequested(() => controller.abort());
+          try {
+            const exes = await prov.quickAiExes();
+            if (token.isCancellationRequested) return { cancelled: true };
+            return await quickAI(buildInlineEditPrompt(target, trimmed), { ...exes, signal: controller.signal });
+          } catch (error) {
+            if (controller.signal.aborted) return { cancelled: true };
+            throw error;
+          } finally {
+            listener.dispose();
+          }
         }
       );
     } catch {
       proposal = null;
     }
 
+    if (proposal?.cancelled) return;
     if (!proposal || typeof proposal.codigo !== 'string') {
       await sendToProvider(prov, chatFallbackText, `${target.rel}:${target.startLine}-${target.endLine}`);
       return;
     }
 
-    const versionAtProposal = resolved.doc.version;
+    if (resolved.doc.version !== sourceVersion) {
+      vscode.window.showWarningMessage('O trecho mudou enquanto a edição era preparada. Rode a edição inline de novo.');
+      return;
+    }
     const originalFull = resolved.doc.getText();
     const startOffset = resolved.doc.offsetAt(target.range.start);
     const endOffset = resolved.doc.offsetAt(target.range.end);
-    const proposedFull = originalFull.slice(0, startOffset) + proposal.codigo + originalFull.slice(endOffset);
+    const eol = resolved.doc.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
+    const replacement = proposal.codigo.replace(/\r?\n/g, eol);
+    const proposedFull = originalFull.slice(0, startOffset) + replacement + originalFull.slice(endOffset);
 
     const baseName = path.basename(target.fullPath || target.rel);
     const previewUri = vscode.Uri.from({
@@ -183,32 +203,38 @@ function registerInlineEdit(context, provider) {
     previewEmitter.fire(previewUri);
 
     const diffTitle = `${baseName} (Apotheosys: linhas ${target.startLine} a ${target.endLine})`;
-    await vscode.commands.executeCommand('vscode.diff', resolved.doc.uri, previewUri, diffTitle);
+    try {
+      await vscode.commands.executeCommand('vscode.diff', resolved.doc.uri, previewUri, diffTitle);
 
-    const summary = proposal.resumo ? ` ${proposal.resumo}` : '';
-    const choice = await vscode.window.showInformationMessage(
-      `Apotheosys: proposta pronta para ${baseName}.${summary}`,
-      'Aplicar alteração',
-      'Enviar para o chat',
-      'Cancelar'
-    );
+      const summary = proposal.resumo ? ` ${proposal.resumo}` : '';
+      const choice = await vscode.window.showInformationMessage(
+        `Apotheosys: proposta pronta para ${baseName}.${summary}`,
+        'Aplicar alteração',
+        'Enviar para o chat',
+        'Cancelar'
+      );
 
-    if (choice === 'Aplicar alteração' && resolved.doc.version !== versionAtProposal) {
-      // o arquivo mudou enquanto a proposta era revisada: o intervalo antigo apontaria para o lugar errado
-      vscode.window.showWarningMessage(`${baseName} mudou desde a proposta; não apliquei para não sobrescrever o lugar errado. Rode a edição inline de novo.`);
-    } else if (choice === 'Aplicar alteração') {
-      const edit = new vscode.WorkspaceEdit();
-      edit.replace(resolved.doc.uri, target.range, proposal.codigo);
-      const ok = await vscode.workspace.applyEdit(edit);
-      if (ok) {
-        vscode.window.showInformationMessage(`Alteração aplicada em ${baseName}.`);
-      } else {
-        vscode.window.showErrorMessage(`Não foi possível aplicar a alteração em ${baseName}.`);
+      if (choice === 'Aplicar alteração' && resolved.doc.version !== sourceVersion) {
+        vscode.window.showWarningMessage(`${baseName} mudou desde a proposta. Rode a edição inline de novo para revisar o trecho atualizado.`);
+      } else if (choice === 'Aplicar alteração') {
+        const edit = new vscode.WorkspaceEdit();
+        edit.replace(resolved.doc.uri, target.range, replacement);
+        const ok = await vscode.workspace.applyEdit(edit);
+        if (ok) {
+          vscode.window.showInformationMessage(`Alteração aplicada em ${baseName}.`);
+        } else {
+          vscode.window.showErrorMessage(`Não foi possível aplicar a alteração em ${baseName}.`);
+        }
+      } else if (choice === 'Enviar para o chat') {
+        await sendToProvider(prov, chatFallbackText, `${target.rel}:${target.startLine}-${target.endLine}`);
       }
-    } else if (choice === 'Enviar para o chat') {
-      await sendToProvider(prov, chatFallbackText, `${target.rel}:${target.startLine}-${target.endLine}`);
+      if (choice !== 'Enviar para o chat' && !resolved.doc.isClosed) {
+        const editor = await vscode.window.showTextDocument(resolved.doc, { viewColumn: sourceEditor?.viewColumn, selection: originalSelection, preview: false });
+        if (originalViewport) editor.revealRange(originalViewport, vscode.TextEditorRevealType.AtTop);
+      }
+    } finally {
+      previewContents.delete(previewUri.toString());
     }
-    previewContents.delete(previewUri.toString());
   }
 
   async function runFixDiagnostic(uri, range, diagnostics) {
@@ -222,7 +248,11 @@ function registerInlineEdit(context, provider) {
     if (!diags.length) {
       const all = vscode.languages.getDiagnostics(resolved.doc.uri);
       diags = all.filter((d) => d.range.intersection(target.range));
-      if (!diags.length) diags = all.slice(0, 10);
+      if (!diags.length && all.length) {
+        const distance = (d) => Math.abs(d.range.start.line - target.range.start.line);
+        const nearest = [...all].sort((a, b) => distance(a) - distance(b))[0];
+        diags = all.filter((d) => distance(d) <= distance(nearest) + 2 && d.source === nearest.source);
+      }
     }
     if (!diags.length) {
       vscode.window.showInformationMessage('Nenhum diagnóstico encontrado neste trecho.');

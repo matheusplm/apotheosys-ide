@@ -12,8 +12,10 @@ const MANIFESTS = [
   'build.gradle.kts',
   'composer.json',
   'Gemfile',
-  '.git/HEAD',
+  'tsconfig.json',
+  'pytest.ini',
 ];
+const JS_LOCKFILES = ['pnpm-lock.yaml', 'pnpm-workspace.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb', 'package-lock.json'];
 
 const IGNORED_DIRS = new Set([
   'node_modules',
@@ -78,9 +80,34 @@ function readTextSafe(p) {
 
 function computeSignature(root) {
   const parts = [String(statMtime(root))];
+  const checkout = gitRoot(root);
+  try {
+    const marker = path.join(checkout || root, '.git');
+    const gitDir = fs.statSync(marker).isDirectory() ? marker : path.resolve(path.dirname(marker), readTextSafe(marker).trim().replace(/^gitdir:\s*/i, ''));
+    const head = readTextSafe(path.join(gitDir, 'HEAD')).trim();
+    if (head) parts.push('HEAD:' + head);
+    if (head.startsWith('ref: refs/')) {
+      const commonPath = readTextSafe(path.join(gitDir, 'commondir')).trim();
+      const common = commonPath ? path.resolve(gitDir, commonPath) : gitDir;
+      const ref = head.slice(5);
+      const target = path.resolve(common, ref);
+      if (target.startsWith(path.join(common, 'refs') + path.sep)) {
+        parts.push(readTextSafe(target).trim() || String(statMtime(path.join(common, 'packed-refs'))));
+      }
+    }
+  } catch {}
   for (const rel of MANIFESTS) {
     const m = statMtime(path.join(root, rel));
     if (m) parts.push(`${rel}:${m}`);
+  }
+  for (let dir = root, depth = 0; depth < 8; depth++) {
+    for (const name of JS_LOCKFILES) {
+      const mtime = statMtime(path.join(dir, name));
+      if (mtime) parts.push(`${dir}/${name}:${mtime}`);
+    }
+    const parent = path.dirname(dir);
+    if (dir === checkout || dir === parent) break;
+    dir = parent;
   }
   try {
     const topDirs = fs
@@ -96,12 +123,12 @@ function computeSignature(root) {
   return parts.join('|');
 }
 
-function hasGitUpwards(startDir) {
+function gitRoot(startDir) {
   let cur = path.resolve(String(startDir));
   while (true) {
-    if (exists(path.join(cur, '.git'))) return true;
+    if (exists(path.join(cur, '.git'))) return cur;
     const parent = path.dirname(cur);
-    if (parent === cur) return false;
+    if (parent === cur) return null;
     cur = parent;
   }
 }
@@ -142,7 +169,19 @@ function detectPackageManager(root, pkg) {
   if (exists(path.join(root, 'pnpm-lock.yaml')) || pmField.startsWith('pnpm')) return 'pnpm';
   if (exists(path.join(root, 'yarn.lock')) || pmField.startsWith('yarn')) return 'yarn';
   if (exists(path.join(root, 'bun.lockb')) || exists(path.join(root, 'bun.lock')) || pmField.startsWith('bun')) return 'bun';
-  if (exists(path.join(root, 'package-lock.json')) || pkg) return 'npm';
+  if (exists(path.join(root, 'package-lock.json')) || pmField.startsWith('npm')) return 'npm';
+  if (pkg) {
+    for (let dir = root, depth = 0; depth < 8 && !exists(path.join(dir, '.git')); depth++) {
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      if (exists(path.join(parent, 'pnpm-workspace.yaml')) || exists(path.join(parent, 'pnpm-lock.yaml'))) return 'pnpm';
+      if (exists(path.join(parent, 'yarn.lock'))) return 'yarn';
+      if (exists(path.join(parent, 'bun.lockb')) || exists(path.join(parent, 'bun.lock'))) return 'bun';
+      if (exists(path.join(parent, 'package-lock.json'))) break;
+      dir = parent;
+    }
+    return 'npm';
+  }
   if (exists(path.join(root, 'uv.lock'))) return 'uv';
   if (exists(path.join(root, 'poetry.lock')) || /\[tool\.poetry\]/.test(readTextSafe(path.join(root, 'pyproject.toml')))) return 'poetry';
   if (exists(path.join(root, 'pyproject.toml')) || exists(path.join(root, 'requirements.txt')) || exists(path.join(root, 'Pipfile'))) return 'pip';
@@ -164,7 +203,9 @@ function detectScripts(root, pkg, pm) {
   const scripts = {};
   const raw = pkg && pkg.scripts && typeof pkg.scripts === 'object' ? pkg.scripts : null;
   if (raw) {
-    const pick = (names) => names.find((k) => typeof raw[k] === 'string' && raw[k].trim());
+    const pick = (names) => names.find((k) => typeof raw[k] === 'string' && raw[k].trim()
+      && !/(?:^|\s)--watch(?:[=\s]|$)|(?:^|\s)(?:nodemon|webpack-dev-server|vite dev|vitest watch|jest --watchAll)(?:\s|$)/i.test(raw[k])
+      && !/^\s*vitest\s*$/i.test(raw[k]));
     const testKey = pick(['test', 'test:unit']);
     if (testKey && !/no test specified/i.test(raw[testKey])) scripts.test = npmScriptCmd(pm || 'npm', testKey);
     const tcKey = pick(['typecheck', 'type-check', 'check-types', 'tsc', 'check']);
@@ -275,7 +316,7 @@ function buildRepoMap(cwd, opts) {
   const packageManager = detectPackageManager(root, pkg);
   const scripts = detectScripts(root, pkg, packageManager);
   const { topDirs, approxFiles, capped, bigFiles } = scanTree(root);
-  const isGit = hasGitUpwards(root);
+  const isGit = Boolean(gitRoot(root));
   const data = {
     cwd: root,
     name: (pkg && typeof pkg.name === 'string' && pkg.name) || path.basename(root),
@@ -321,4 +362,37 @@ function clearRepoMapCache(cwd) {
   else cache.clear();
 }
 
-module.exports = { buildRepoMap, formatRepoMap, clearRepoMapCache };
+function verificationRoots(cwd, changes) {
+  const root = path.resolve(cwd);
+  const roots = new Set();
+  for (const { path: file = '' } of changes || []) {
+    if (!file || /\.(?:md|rst)$/i.test(file)) continue;
+    let dir = path.dirname(path.resolve(root, file));
+    if (dir !== root && !dir.startsWith(root + path.sep)) continue;
+    while (dir !== root && !['package.json', 'pyproject.toml', 'Cargo.toml', 'go.mod'].some((name) => exists(path.join(dir, name)))) {
+      dir = path.dirname(dir);
+    }
+    roots.add(dir);
+  }
+  return roots.size || changes?.length ? [...roots] : [root];
+}
+
+function planVerification(cwd, changes, request) {
+  const root = path.resolve(cwd);
+  const roots = verificationRoots(root, changes);
+  const preferred = /\blint|eslint|biome/i.test(request || '') ? 'lint' : /\bbuild|compil/i.test(request || '') ? 'build' : 'test';
+  const order = [...new Set([preferred, 'test', 'typecheck', 'lint', 'build'])];
+  const checks = new Map();
+  for (let dir of roots) {
+    let scripts = buildRepoMap(dir)?.scripts || {};
+    while (!order.some((key) => scripts[key]) && dir !== root) {
+      dir = path.dirname(dir);
+      scripts = buildRepoMap(dir)?.scripts || {};
+    }
+    const commands = [...new Set(order.map((key) => scripts[key]).filter(Boolean))].slice(0, roots.length > 1 ? 1 : 2);
+    for (const cmd of commands) checks.set(JSON.stringify([dir, cmd]), { dir, cmd });
+  }
+  return { roots, checks: [...checks.values()] };
+}
+
+module.exports = { buildRepoMap, formatRepoMap, clearRepoMapCache, verificationRoots, planVerification };

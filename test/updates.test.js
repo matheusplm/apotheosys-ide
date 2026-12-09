@@ -7,6 +7,9 @@ test('compara versões e escolhe a tag mais nova', () => {
   assert.equal(u.compareVersions('2.4.0', '2.10.0'), -1);
   assert.equal(u.compareVersions('v2.4.0', '2.4.0'), 0);
   assert.equal(u.compareVersions('3.0.0', '2.9.9'), 1);
+  assert.ok(u.compareVersions('2.20.0-beta.1', '2.19.0') > 0);
+  assert.ok(u.compareVersions('2.20.0-beta.2', '2.20.0-beta.10') < 0);
+  assert.ok(u.compareVersions('2.20.0-beta.10', '2.20.0') < 0);
   const tags = 'aaa\trefs/tags/v2.3.0\nbbb\trefs/tags/v2.10.0\nccc\trefs/tags/v2.10.0^{}\nddd\trefs/tags/teste\n';
   assert.equal(u.latestFromTags(tags), '2.10.0');
   assert.equal(u.latestFromTags(''), null);

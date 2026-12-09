@@ -44,8 +44,8 @@ const AUTO_EFFORT = { rapido: 'low', construcao: 'medium', critico: 'high' };
 const workStatus = require('./work-status');
 const { installErrorGuard } = require('./error-guard');
 const { hygiene: kbHygiene } = require('./kb-hygiene');
-const { buildRepoMap, clearRepoMapCache } = require('./repo-map');
-const { CheckpointStore, isTrivialChange } = require('./checkpoints');
+const { buildRepoMap, formatRepoMap, clearRepoMapCache, verificationRoots, planVerification } = require('./repo-map');
+const { CheckpointStore } = require('./checkpoints');
 const { WorktreeManager } = require('./worktrees');
 const { ToolStore, McpStore } = require('./toolsmith');
 const { IdeBridge } = require('./ide-bridge');
@@ -280,6 +280,15 @@ function normPath(p) {
   return String(p || '').replace(/^\/(?=[a-zA-Z]:)/, '').replace(/[\\/]+/g, '/').replace(/\/$/, '').toLowerCase();
 }
 
+function verificationFileStamp(file) {
+  try {
+    const st = fs.statSync(file, { bigint: true });
+    return st.isFile() ? [st.size, st.mtimeNs, st.ctimeNs].join(':') : null;
+  } catch {
+    return null;
+  }
+}
+
 function timeAgo(iso) {
   const t = Date.parse(iso);
   if (!t) return '';
@@ -325,6 +334,7 @@ function compactPrompt(transcript, focus) {
   const focusLine = focus ? `\nO usuário pediu para preservar com prioridade: ${clip(String(focus), 500)}\n` : '';
   return `Resuma a conversa abaixo para continuar o trabalho sem perder contexto.
 Português do Brasil, direto, sem travessão. Preserve as decisões antigas (estão no começo) e não só as recentes.${focusLine}
+Preserve os últimos comandos confirmados e seus resultados, o erro pendente e os caminhos já alterados. Informe quando uma verificação ainda está pendente.
 
 Começo da conversa (pedido original ou resumo anterior):
 ${head}
@@ -351,7 +361,7 @@ function deterministicCompact(transcript) {
   }
   if (fileMatches.length) parts.push(`Arquivos citados: ${fileMatches.join(', ')}`);
   if (assistants.length) {
-    const last = assistants[assistants.length - 1].replace(/\s+/g, ' ').slice(0, 600);
+    const last = assistants[assistants.length - 1].replace(/\s+/g, ' ').slice(-850);
     parts.push(`Último estado reportado: ${last}`);
   }
   return parts.join('\n');
@@ -521,7 +531,8 @@ class ApotheosysProvider {
     this.agySubs = [];
     this.subWarned = new Set();
     this.pendingKills = new Set();
-    this.pendingProviderChange = null;
+    this.pendingProviderChanges = new Map();
+    this.pendingModelConfig = new Map();
     this.pendingAccessRestart = false;
     this.queue = [];
     this.pendingSteer = null;
@@ -912,7 +923,7 @@ class ApotheosysProvider {
   }
 
   isWorking() {
-    return !!(this.busy || this.queue.length || this.pendingVerifyFix);
+    return !!(this.busy || this.turnRunning || this.verifyAbort || this.queue.length || this.pendingVerifyFix);
   }
 
   workingCount() {
@@ -1315,6 +1326,7 @@ class ApotheosysProvider {
       entry.modelSeen = true;
     }
     if (st.activity) entry.activity = String(st.activity).slice(0, 160);
+    if (!entry.activity && u.asyncAgent) entry.activity = 'Aguardando o resultado do agente';
     if (st.toolUses != null) entry.steps = Number(st.toolUses) || entry.steps;
     if (u.subActivity && u.subActivity.title) {
       entry.activity = String(u.subActivity.title).slice(0, 160);
@@ -1557,6 +1569,7 @@ class ApotheosysProvider {
       return;
     }
     if (this.session && (msg.type === 'update' || msg.type === 'turnEnd' || msg.type === 'note')) this.store.record(this.session, msg);
+    if (this.session && msg.type === 'verifyStatus' && msg.status !== 'running') this.store.record(this.session, { ...msg, output: String(msg.output || '').slice(-4000) });
     if (msg.type === 'turnEnd' && this.session) this.checkSpendAlert();
     if (msg.type === 'turnEnd') this.learnFromTurn(msg);
     this.chatWebviews().forEach((wv) => {
@@ -1858,7 +1871,8 @@ class ApotheosysProvider {
     this.hub.schedule();
     this.post({ type: 'note', text: on ? `${name} ligado de novo.` : `${name} desligado: não orquestra, não vira agente e não entra na reserva até você ligar de novo.` });
     if (this.engineBusy()) {
-      this.pendingProviderChange = { id, on };
+      this.pendingProviderChanges ||= new Map();
+      this.pendingProviderChanges.set(id, { id, on });
       return;
     }
     await this.applyProviderChange(id, on);
@@ -2375,6 +2389,19 @@ class ApotheosysProvider {
   // force (pós-turno): lê o /usage no máximo a cada 5 min por provedor; sem force (abrir a aba), a cada 60s.
   // (cada leitura é um spawn frio do CLI; o roteador e o failover só precisam de um saldo recente).
   // maxAgeMs: idade máxima da leitura guardada (o ritmo da leitura decide; 0 = ler agora)
+  providerUsageRequest(id, acct) {
+    const root = this.parent || this;
+    const pending = root.sharedUsageRequests ||= new Map();
+    const key = JSON.stringify([id, acct]);
+    if (!pending.has(key)) {
+      const promise = Promise.resolve().then(() => USAGE_FETCHERS[id](PROVIDERS[id].exe(config()), {
+        ...(acct ? this.acctStore().env(id, acct) : {}), ...this.modelPolicyEnv(),
+      })).finally(() => pending.delete(key));
+      pending.set(key, promise);
+    }
+    return pending.get(key);
+  }
+
   refreshUsage(force, maxAgeMs) {
     this.usageInitialized = true;
     this.refreshOtherAccountsUsage(force, maxAgeMs).catch((e) => this.output.appendLine(`[uso] contas: ${e.message}`));
@@ -2390,14 +2417,17 @@ class ApotheosysProvider {
       }
       const maxAge = Number.isFinite(maxAgeMs) ? maxAgeMs : force ? 5 * 60000 : 60000;
       if (last && Date.now() - last.at < maxAge) return;
-      this.usageFetch[id] = USAGE_FETCHERS[id](PROVIDERS[id].exe(config()), { ...(acct ? this.acctStore().env(id, acct) : {}), ...this.modelPolicyEnv() })
+      const priorError = acct && this.accountUsageError(id, acct);
+      if (maxAge > 0 && priorError && Date.now() - priorError.at < Math.min(maxAge, 60000)) return;
+      this.usageFetch[id] = this.providerUsageRequest(id, acct)
         .then((u) => {
           if (u.ok) {
             if (acct) {
-              u.account = acct;
               this.rememberAccountUsage(id, acct, u);
+              this.setAccountUsageError(id, acct, '');
+              if (this.usageAccountId(id) !== acct) return;
             }
-            this.subUsage = { ...this.subUsage, [id]: u };
+            this.subUsage = { ...this.subUsage, [id]: acct ? { ...u, account: acct } : u };
             this.context.globalState.update('subUsage', this.subUsage);
             if (acct) this.setAccountUsageError(id, acct, '');
           } else {
@@ -2406,8 +2436,7 @@ class ApotheosysProvider {
           }
         })
         .catch((e) => {
-          const a = ACCOUNT_PROVIDERS.includes(id) ? this.usageAccountId(id) : null;
-          if (a) this.setAccountUsageError(id, a, e.message || 'falha ao ler');
+          if (acct) this.setAccountUsageError(id, acct, e.message || 'falha ao ler');
           this.output.appendLine(`[uso] ${PROVIDERS[id].name}: ${e.message}`);
         })
         .finally(() => {
@@ -2505,9 +2534,12 @@ class ApotheosysProvider {
   }
 
   usageSummary(provider, u) {
+    const fraction = (window) => {
+      const value = window?.utilization;
+      return value != null && value !== '' && Number.isFinite(Number(value)) ? Number(value) : null;
+    };
     const pick = (wins, key) => {
-      const w = (wins || []).find((x) => x.key === key);
-      return w && Number.isFinite(Number(w.utilization)) ? Number(w.utilization) : null;
+      return fraction((wins || []).find((x) => x.key === key));
     };
     let five = null;
     let week = null;
@@ -2525,11 +2557,10 @@ class ApotheosysProvider {
       five = pick(u.windows, 'five_hour');
       week = pick(u.windows, 'seven_day');
       const byLabel = (re) => {
-        const w = (u.windows || []).find((x) => re.test(String(x.label || x.key || '')) && Number.isFinite(Number(x.utilization)));
-        return w ? Number(w.utilization) : null;
+        return fraction((u.windows || []).find((x) => re.test(String(x.label || x.key || '')) && fraction(x) != null));
       };
       if (five == null) five = byLabel(/sess|5\s*h|five/i);
-      if (week == null) week = byLabel(/semana \(todos|week.*all|seven|semana/i);
+      if (week == null) week = byLabel(/semana \(todos|week.*all|^seven_day$|^semana$/i);
     }
     return { five, week, extra, extraWeek };
   }
@@ -2575,11 +2606,10 @@ class ApotheosysProvider {
     if (!stale.length) return;
     stale.forEach((id) => busy.add(id));
     this.postProviders();
-    const exe = PROVIDERS[provider].exe(config());
     await Promise.all(
       stale.map(async (id) => {
         try {
-          const u = await USAGE_FETCHERS.claude(exe, { ...this.acctStore().env('claude', id), ...this.modelPolicyEnv() });
+          const u = await this.providerUsageRequest('claude', id);
           if (u && u.ok) {
             this.rememberAccountUsage('claude', id, u);
             this.setAccountUsageError('claude', id, '');
@@ -2619,7 +2649,7 @@ class ApotheosysProvider {
         label: a.label,
         loading,
         error: err && !loading ? err.error : '',
-        checkedAt: err ? timeAgo(new Date(err.at).toISOString()) : '',
+        checkedAt: err ? timeAgo(new Date(err.at).toISOString()) : u?.at ? timeAgo(new Date(u.at).toISOString()) : '',
         inUse: id === inUse,
         exhausted: this.acctStore().isExhausted(provider, id),
         until: a.exhaustedUntil ? untilText(a.exhaustedUntil) : '',
@@ -2748,8 +2778,16 @@ class ApotheosysProvider {
   postQueue() {
     this.post({
       type: 'queue',
-      items: this.queue.map((q) => ({ text: q.text, attachments: q.attachments || [], attach: !!q.attach, label: q.label || null })),
+      items: this.queue.map((q) => ({ id: q.id ||= crypto.randomUUID(), text: q.text, attachments: q.attachments || [], attach: !!q.attach, label: q.label || null })),
     });
+  }
+
+  queuedRequest(text, attach, label, attachments, editorBlocks) {
+    return {
+      id: crypto.randomUUID(), text, attach: !!attach, label: label || null,
+      attachments: Array.isArray(attachments) ? attachments : [],
+      editorBlocks: editorBlocks || (attach ? this.buildPrompt('', true, []).slice(1) : []),
+    };
   }
 
   worktreeManager() {
@@ -3448,10 +3486,10 @@ class ApotheosysProvider {
       if (r.ok) {
         this.post({
           type: 'note',
-          text: r.applied ? `Alterações do worktree ${r.branch || wid} aplicadas na branch atual.` : `Worktree ${r.branch || wid} não tinha alterações e foi removido.`,
+          text: r.applied ? `Alterações do worktree ${r.branch || wid} aplicadas na branch atual.${r.warning ? ' Limpeza pendente: ' + r.warning : ''}` : `Worktree ${r.branch || wid} não tinha alterações e foi removido.`,
         });
       } else {
-        this.post({ type: 'note', text: `Não consegui aplicar o worktree: ${r.error}` });
+        this.post({ type: 'note', text: `Não consegui aplicar o worktree ${r.branch || wid}: ${r.error}${r.conflict ? ' O diff continua disponível na lista de worktrees.' : ''}` });
       }
       await this.postWorktrees();
       return;
@@ -4043,55 +4081,54 @@ class ApotheosysProvider {
         // a tela achou que estava livre, mas a IA ainda está respondendo (aviso que se cruzou no
         // caminho): a mensagem vai para a fila visível em vez de entrar no meio da resposta, e o
         // balão que a tela já tinha desenhado sai (volta quando for a vez dela)
-        if (this.busy && !this.singlePerProjectEnabled()) {
-          const text = String(m.text || '').trim();
-          if (!text && !(m.images || []).length) break;
-          this.queue.push({ text: text || 'Veja a imagem.', attachments: m.images || [], attach: !!m.attach, label: m.label || null });
-          if (senderWebview) senderWebview.postMessage({ type: 'retractUser', text: text || 'Veja a imagem.' });
+        const images = Array.isArray(m.images) ? m.images : [];
+        const text = String(m.text || '').trim() || (images.length ? 'Veja a imagem.' : '');
+        if (!text) break;
+        if (this.busy) {
+          this.queue.push(this.queuedRequest(text, m.attach, m.label, images));
+          if (senderWebview) senderWebview.postMessage({ type: 'retractUser', text, ...(m.submission != null ? { submission: m.submission } : {}) });
           this.post({ type: 'busy', busy: true });
           this.postQueue();
           break;
         }
         const others = this.chatWebviews().filter((wv) => wv !== senderWebview);
-        if (others.length && !this.busy) {
-          const text = String(m.text || '').trim();
-          if (text) others.forEach((wv) => wv.postMessage({ type: 'userBubble', text, attachments: m.images || [], label: m.label || null }));
-        }
-        await this.prompt(m.text, m.attach, m.label, m.images);
+        others.forEach((wv) => wv.postMessage({ type: 'userBubble', text, attachments: images, label: m.label || null }));
+        await this.prompt(text, m.attach, m.label, images);
         break;
       }
       case 'enqueue': {
         const text = String(m.text || '').trim();
         const atts = Array.isArray(m.attachments) ? m.attachments : [];
         if (!text && !atts.length) break;
-        const item = {
-          text: text || 'Veja a imagem.',
-          attachments: atts,
-          attach: !!m.attach,
-          label: m.label || null,
-        };
+        const item = this.queuedRequest(text || 'Veja a imagem.', m.attach, m.label, atts);
         if (this.busy) {
           this.queue.push(item);
           this.postQueue();
         } else {
           this.postQueue();
           this.post({ type: 'userBubble', text: item.text, attachments: item.attachments, label: item.label });
-          await this.prompt(item.text, item.attach, item.label, item.attachments);
+          await this.prompt(item.text, item.attach, item.label, item.attachments, { editorBlocks: item.editorBlocks });
         }
         break;
       }
       case 'queueRemove': {
-        const idx = Number(m.index);
+        const idx = m.id ? this.queue.findIndex((item) => item.id === m.id) : Number(m.index);
         if (Number.isInteger(idx) && idx >= 0 && idx < this.queue.length) {
           this.queue.splice(idx, 1);
-          this.postQueue();
         }
+        this.postQueue();
         break;
       }
       case 'steer': {
         const idx = m.index;
         let matchIdx = -1;
-        if (Number.isInteger(idx) && idx >= 0 && idx < this.queue.length) {
+        if (m.id) {
+          matchIdx = this.queue.findIndex((item) => item.id === m.id);
+          if (matchIdx < 0) {
+            this.postQueue();
+            break;
+          }
+        } else if (Number.isInteger(idx) && idx >= 0 && idx < this.queue.length) {
           matchIdx = idx;
         } else {
           const fallbackText = String(m.text || '').trim();
@@ -4117,7 +4154,7 @@ class ApotheosysProvider {
           this.cancel();
         } else {
           this.post({ type: 'userBubble', text: item.text, attachments: item.attachments || [], label: item.label || null });
-          await this.prompt(item.text, !!item.attach, item.label || null, item.attachments || []);
+          await this.prompt(item.text, !!item.attach, item.label || null, item.attachments || [], { editorBlocks: item.editorBlocks });
         }
         break;
       }
@@ -4484,38 +4521,59 @@ class ApotheosysProvider {
     });
   }
 
-  async runDeterministicVerify(cwd) {
-    const repoMap = buildRepoMap(cwd);
-    this.lastRepoMap = repoMap;
-    const scripts = (repoMap && repoMap.scripts) || {};
-    const commands = [];
-    for (const key of ['typecheck', 'test', 'lint', 'build']) {
-      const cmd = scripts[key];
-      if (!cmd || /\b(dev|serve|watch|start)\b/i.test(cmd)) continue;
-      if (!commands.includes(cmd)) commands.push(cmd);
-      if (commands.length >= 2) break;
+  async runDeterministicVerify(cwd, changes, request) {
+    const { roots, checks } = planVerification(cwd, changes, request);
+    if (!checks.length) {
+      this.post({ type: 'verifyStatus', status: 'skipped', output: roots.length ? 'Nenhuma verificação do projeto foi detectada.' : 'A alteração envolve apenas documentação.' });
+      return { ran: false };
     }
-    if (!commands.length) return { ran: false };
-    this.post({ type: 'verifyStatus', status: 'running', commands, output: '' });
+    const label = ({ dir, cmd }) => dir === cwd ? cmd : `[${path.relative(cwd, dir)}] ${cmd}`;
+    const commands = checks.map(label);
     const ac = new AbortController();
     this.verifyAbort = ac;
     const logs = [];
     let failedCmd = null;
-    let cancelled = false;
+    let state = 'passed';
+    let ran = false;
+    this.post({ type: 'verifyStatus', status: 'running', commands, output: '' });
     try {
-      for (const cmd of commands) {
+      for (const check of checks) {
+        if (ac.signal.aborted) {
+          state = 'cancelled';
+          break;
+        }
+        const { cmd, dir } = check;
         const parts = splitCommand(cmd);
         if (!parts.length) continue;
+        const evidence = this.providerChecks?.get(cmd);
+        if (dir === cwd && evidence && changes?.length && changes.every(({ path: file }) => {
+          const absolute = path.resolve(cwd, file);
+          const stamp = verificationFileStamp(absolute);
+          return stamp !== null && evidence.get(absolute) === stamp;
+        })) {
+          logs.push(`$ ${label(check)}\nOK · executado pelo agente nesta versão dos arquivos`);
+          ran = true;
+          continue;
+        }
         const [exe, ...args] = parts;
-        const r = await proc.run(exe, args, { cwd, timeoutMs: 60000, signal: ac.signal });
+        let tail = '';
+        let lastPost = 0;
+        const r = await proc.run(exe, args, { cwd: dir, timeoutMs: 90000, signal: ac.signal, onOutput: (chunk) => {
+          tail = (tail + chunk).slice(-2000);
+          if (Date.now() - lastPost < 500) return;
+          lastPost = Date.now();
+          this.post({ type: 'verifyStatus', status: 'running', commands, output: [...logs, `$ ${label(check)}\n${tail}`].join('\n\n') });
+        } });
+        ran = true;
         const combined = [r.out, r.err].filter(Boolean).join('\n').trim();
-        logs.push(`$ ${cmd}\n${combined || (r.code === 0 ? 'OK' : `exit ${r.code}`)}`);
+        logs.push(`$ ${label(check)}\n${combined ? combined.length > 4500 ? combined.slice(0, 1600) + '\n…\n' + combined.slice(-2800) : combined : (r.code === 0 ? 'OK' : `exit ${r.code}`)}`);
         if (r.cancelled) {
-          cancelled = true;
+          state = 'cancelled';
           break;
         }
         if (r.code !== 0) {
-          failedCmd = cmd;
+          failedCmd = label(check);
+          state = r.timedOut ? 'timeout' : r.missing ? 'unavailable' : 'failed';
           break;
         }
       }
@@ -4523,16 +4581,8 @@ class ApotheosysProvider {
       if (this.verifyAbort === ac) this.verifyAbort = null;
     }
     const output = logs.join('\n\n').trim();
-    if (cancelled) {
-      this.post({ type: 'verifyStatus', status: 'failed', commands, output: output || 'Verificação cancelada.' });
-      return { ran: true, ok: false, cancelled: true, commands, output };
-    }
-    if (!failedCmd) {
-      this.post({ type: 'verifyStatus', status: 'passed', commands, output });
-      return { ran: true, ok: true, commands, output };
-    }
-    this.post({ type: 'verifyStatus', status: 'failed', commands, output });
-    return { ran: true, ok: false, failedCmd, commands, output };
+    this.post({ type: 'verifyStatus', status: state, commands, output });
+    return { ran, ok: state === 'passed', cancelled: state === 'cancelled', retryable: state === 'failed', failedCmd, commands, output };
   }
 
   async setAccess(patch) {
@@ -5068,7 +5118,28 @@ class ApotheosysProvider {
     // comandos do turno, para o Livro (uma vez por chamada)
     if (u.sessionUpdate === 'tool_call' && u.kind === 'execute' && this.turnCommands && this.turnCommands.length < 30) {
       const cmd = (u.rawInput && (u.rawInput.command || u.rawInput.CommandLine)) || u.title;
-      if (cmd) this.turnCommands.push(String(cmd).replace(/\s+/g, ' ').slice(0, 200));
+      const entry = String(cmd || '').replace(/\s+/g, ' ').slice(0, 200);
+      if (entry && !this.turnCommands.includes(entry)) this.turnCommands.push(entry);
+    }
+    if (u.kind === 'execute' && u.toolCallId && typeof u.rawInput?.command === 'string' && this.providerChecks && this.providerChecksInProgress) {
+      const command = u.rawInput.command.trim();
+      if (u.sessionUpdate === 'tool_call' && u.status === 'in_progress') {
+        const cwd = workspaceCwd();
+        if ((!u.rawInput.cwd || path.resolve(cwd, u.rawInput.cwd) === cwd) && this.turnFiles?.size) {
+          const snapshots = new Map();
+          for (const file of this.turnFiles) {
+            const absolute = path.resolve(cwd, file);
+            snapshots.set(absolute, verificationFileStamp(absolute));
+          }
+          this.providerChecksInProgress.set(u.toolCallId, snapshots);
+        }
+      } else if (u.status === 'completed' || u.status === 'failed') {
+        const snapshots = this.providerChecksInProgress.get(u.toolCallId);
+        this.providerChecksInProgress.delete(u.toolCallId);
+        if (snapshots && u.rawOutput?.exitCode === 0 && [...snapshots].every(([file, stamp]) => stamp && verificationFileStamp(file) === stamp)) {
+          this.providerChecks.set(command, snapshots);
+        }
+      }
     }
     if (u.sessionUpdate === 'usage_update' && u.size) {
       this.lastUsageCtx = { used: u.used || 0, size: u.size };
@@ -5167,6 +5238,7 @@ class ApotheosysProvider {
   }
 
   stop() {
+    this.gateAbort?.abort();
     this.flushCodexAgentEvents();
     clearInterval(this._codexAgentEventsTimer);
     this._codexAgentEventsTimer = null;
@@ -5309,10 +5381,24 @@ class ApotheosysProvider {
     if (!k.memoryOn || !k.perMessage) return [];
     const kbCwd = hasProjectWorkspace() ? workspaceCwd() : null;
     const sent = this.sentMemoryIds;
-    const wide = this.memory.search(kbCwd, { query: text, limit: k.perMessage + sent.size, minScore: k.minScore });
+    const file = this.activeRequest?.editorBlocks?.find((block) => block.type === 'resource_link' || block.type === 'resource');
+    const contextPath = file?.name || file?.resource?.uri || '';
+    const query = [text, contextPath && path.basename(contextPath)].filter(Boolean).join(' ');
+    const wide = this.memory.search(kbCwd, { query, limit: k.perMessage + sent.size, minScore: k.minScore });
     const fresh = wide.filter((m) => !sent.has(m.id)).slice(0, k.perMessage);
     if (fresh.length) this.memory.touch(fresh.map((m) => m.id));
     return fresh;
+  }
+
+  relevantSkills(skills, text) {
+    const query = normalize(text);
+    const tokens = new Set(query.split(/[^a-z0-9]+/).filter((word) => word.length > 3));
+    return skills.filter((skill) => {
+      const name = normalize(skill.name);
+      if (name && query.includes(name)) return true;
+      const description = new Set(normalize(skill.description || '').split(/[^a-z0-9]+/).filter((word) => tokens.has(word)));
+      return description.size >= 2;
+    }).slice(0, 4);
   }
 
   memoryNote(text, prefetched) {
@@ -6330,6 +6416,7 @@ class ApotheosysProvider {
     // a engine pode estar sendo trocada (failover) ou ainda subindo: o turno confere isto antes
     // de cada envio, então o Parar não se perde
     if (this.turnRunning) this.cancelPending = true;
+    this.gateAbort?.abort();
     if (this.verifyAbort) {
       this.verifyAbort.abort();
       this.verifyAbort = null;
@@ -6351,8 +6438,9 @@ class ApotheosysProvider {
     const lastUser = [...(this.session.events || [])].reverse().find((e) => e.type === 'user');
     const request = this.activeRequest || (lastUser && { text: lastUser.text });
     if (!request || !request.text) return;
-    this.session.paused = { text: request.text, attach: !!request.attach, label: request.label || null, at: Date.now(), queue: this.queue.slice() };
+    this.session.paused = { ...request, at: Date.now(), queue: this.queue.slice() };
     this.queue = [];
+    this.postQueue();
     this.clearIdleCompact();
     this.clearPostTurnCompact();
     this.saveSession();
@@ -6370,8 +6458,10 @@ class ApotheosysProvider {
     this.post({ type: 'pauseState', paused: false });
     const text = 'Retome a execução pausada do pedido abaixo, usando o histórico e o Livro deste chat. ' +
       'Confira o estado do que ficou em andamento antes de agir; preserve o que já foi concluído e não repita operações externas já realizadas.\n\nPedido original:\n' + paused.text;
-    this.post({ type: 'userBubble', text: 'Continuar execução pausada', label: 'Retomar' });
-    await this.prompt(text, !!paused.attach, paused.label, [], { resumePaused: true });
+    const attachments = paused.attachments || [];
+    this.post({ type: 'userBubble', text: 'Continuar execução pausada', label: 'Retomar', attachments });
+    this.postQueue();
+    await this.prompt(text, !!paused.attach, paused.label, attachments, { resumePaused: true, editorBlocks: paused.editorBlocks });
   }
 
   buildPrompt(text, attach, images) {
@@ -6418,26 +6508,19 @@ class ApotheosysProvider {
 
   drainNext(opts) {
     if (this.session && this.session.paused) return;
-    if (this.busy) return;
+    if (this.busy || this.drainingEnginePending) return;
     const wasCancelled = !!(opts && opts.wasCancelled);
     const hadError = !!(opts && opts.hadError);
     if (this.pendingKills.size) {
       this.flushKills(opts).catch((e) => this.postError(e));
       return;
     }
-    if (this.pendingProviderChange) {
-      const ch = this.pendingProviderChange;
-      this.pendingProviderChange = null;
-      this.applyProviderChange(ch.id, ch.on)
-        .catch((e) => this.postError(e))
-        .finally(() => this.drainNext(opts));
-      return;
-    }
-    if (this.pendingAccessRestart) {
-      this.pendingAccessRestart = false;
-      this.restartKeepingChat()
-        .catch((e) => this.postError(e))
-        .finally(() => this.drainNext(opts));
+    if (this.pendingProviderChanges?.size || this.pendingAccessRestart || this.pendingModelConfig?.size) {
+      this.drainingEnginePending = true;
+      this.applyEnginePending().finally(() => {
+        this.drainingEnginePending = false;
+        this.drainNext(opts);
+      });
       return;
     }
     if (this.pendingSteer) {
@@ -6446,7 +6529,7 @@ class ApotheosysProvider {
       this.pendingVerifyFix = null;
       this.steerNote = 'O usuário interrompeu o turno anterior para redirecionar o trabalho. Ajuste imediatamente conforme a nova instrução abaixo, mantendo o contexto anterior.';
       this.post({ type: 'userBubble', text: steer.text, attachments: steer.attachments || [], label: steer.label || null });
-      setImmediate(() => this.prompt(steer.text, !!steer.attach, steer.label || null, steer.attachments || []).catch((e) => this.postError(e)));
+      setImmediate(() => this.prompt(steer.text, !!steer.attach, steer.label || null, steer.attachments || [], { editorBlocks: steer.editorBlocks }).catch((e) => this.postError(e)));
       return;
     }
     if (wasCancelled || hadError) {
@@ -6464,7 +6547,7 @@ class ApotheosysProvider {
       const next = this.queue.shift();
       this.postQueue();
       this.post({ type: 'userBubble', text: next.text, attachments: next.attachments || [], label: next.label || null });
-      setImmediate(() => this.prompt(next.text, !!next.attach, next.label || null, next.attachments || []).catch((e) => this.postError(e)));
+      setImmediate(() => this.prompt(next.text, !!next.attach, next.label || null, next.attachments || [], { editorBlocks: next.editorBlocks }).catch((e) => this.postError(e)));
     }
   }
 
@@ -6510,17 +6593,27 @@ class ApotheosysProvider {
   async applyEnginePending() {
     if (this.busy || this.turnRunning) return;
     try {
-      if (this.pendingProviderChange) {
-        const ch = this.pendingProviderChange;
-        this.pendingProviderChange = null;
+      const changes = [...(this.pendingProviderChanges?.values() || [])];
+      this.pendingProviderChanges?.clear();
+      const accessChanged = this.pendingAccessRestart;
+      this.pendingAccessRestart = false;
+      if (changes.length) {
+        const active = this.orchestrator.split(':')[0];
+        const ch = changes.find((item) => item.id === active && !item.on) || changes.at(-1);
         await this.applyProviderChange(ch.id, ch.on);
-      }
-      if (this.pendingAccessRestart) {
-        this.pendingAccessRestart = false;
-        await this.restartKeepingChat();
-      }
+      } else if (accessChanged) await this.restartKeepingChat();
     } catch (e) {
       this.postError(e);
+    }
+    for (const configId of ['orchestrator', 'effort']) {
+      if (!this.pendingModelConfig?.has(configId)) continue;
+      const value = this.pendingModelConfig.get(configId);
+      this.pendingModelConfig.delete(configId);
+      try {
+        await this.setConfig(configId, value);
+      } catch (e) {
+        this.postError(e);
+      }
     }
   }
 
@@ -6605,7 +6698,7 @@ class ApotheosysProvider {
   }
 
   // fim de um pedido: entra no Livro e o Estado vivo é atualizado em segundo plano (IA barata)
-  recordLedger(userText, answer, engine) {
+  recordLedger(userText, answer, engine, { skipSummary = false } = {}) {
     const led = this.ledger();
     if (!led) return;
     let entry;
@@ -6617,7 +6710,7 @@ class ApotheosysProvider {
     }
     this.writeLedgerPointer();
     // pedido trivial (resposta curta, nada alterado) não muda o Estado vivo: não gasta uma chamada
-    if (String(answer || '').length < 200 && !entry.files.length) return;
+    if (skipSummary || (String(answer || '').length < 200 && !entry.files.length)) return;
     // Uma atualização leva ~1 min. Os pedidos que chegam enquanto ela roda esperam juntos e vão
     // todos na próxima chamada (lote), em vez de formar uma fila de chamadas.
     const root = this.parent || this;
@@ -6791,8 +6884,9 @@ class ApotheosysProvider {
 
   async prompt(text, attach, label, images, opts) {
     this.noteUsageActivity();
-    text = String(text || '').trim();
+    text = String(text || '').trim() || ((images || []).length ? 'Veja a imagem.' : '');
     if (!text) return;
+    const request = this.queuedRequest(text, attach, label, images, opts?.editorBlocks);
     this.writeBridgeContext(text);
     if (!(opts && opts._fromOrchestrator)) this.noteRedoComplaint(text);
     this.clearIdleCompact();
@@ -6807,6 +6901,7 @@ class ApotheosysProvider {
     if (!isVerifyFix && !fromOrchestrator && !(opts && opts.agentFollowUp)) {
       this.agentFollowUps = 0;
       this.autoTurnsInRow = 0;
+      this.verifyFailures = new Set();
     }
     if (this.session && this.session.paused && !this.busy && !this.turnRunning) {
       this.queue = [...(this.session.paused.queue || []), ...this.queue];
@@ -6816,7 +6911,7 @@ class ApotheosysProvider {
 
     if (!fromOrchestrator && this.singlePerProjectEnabled()) {
       if (this.busy) {
-        this.queue.push({ text, attach: !!attach, label: label || null, attachments: images || [] });
+        this.queue.push(request);
         this.postQueue();
         return;
       }
@@ -6825,6 +6920,7 @@ class ApotheosysProvider {
         this.pendingVerifyFix = null;
       }
       this.busy = true;
+      this.activeRequest = request;
       this.postLocal({ type: 'busy', busy: true });
       let wasCancelled = false;
       let hadError = false;
@@ -6848,7 +6944,7 @@ class ApotheosysProvider {
             attach: !!attach,
             labelTag: label || null,
             images: images || [],
-            opts: opts || {},
+            opts: { ...opts, editorBlocks: request.editorBlocks },
           },
           { post: (msg) => this.postLocal(msg) }
         );
@@ -6864,6 +6960,7 @@ class ApotheosysProvider {
         throw e;
       } finally {
         this.busy = false;
+        this.activeRequest = null;
         this.postLocal({ type: 'busy', busy: false });
         this.saveSession();
         this.drainNext({ wasCancelled, hadError });
@@ -6872,7 +6969,7 @@ class ApotheosysProvider {
     }
 
     if (!fromOrchestrator && this.busy) {
-      this.queue.push({ text, attach: !!attach, label: label || null, attachments: images || [] });
+      this.queue.push(request);
       this.postQueue();
       return;
     }
@@ -6889,8 +6986,14 @@ class ApotheosysProvider {
     let cpId = null;
     const cwd = workspaceCwd();
     this.turnRunning = true;
-    this.activeRequest = { text, attach: !!attach, label: label || null };
+    this.activeRequest = request;
     this.cancelPending = false;
+    this.gateHint = null;
+    this.gateEngine = null;
+    this.turnFiles = new Set();
+    this.turnCommands = [];
+    this.providerChecks = new Map();
+    this.providerChecksInProgress = new Map();
     this.clearPostTurnCompact();
     try {
       if (!fromOrchestrator) {
@@ -6900,7 +7003,19 @@ class ApotheosysProvider {
         if (this.inflight) this.inflight.start(this.session.id, { text, cwd, engine: this.orchestrator });
       }
       // porta de entrada: se ela mesma responde, o orquestrador (e o que ele custa) nem é chamado
-      if (!fromOrchestrator && !isVerifyFix && (await this.tryGate(text, images, opts))) return;
+      if (!isVerifyFix && !opts?.agentFollowUp && !opts?.resumePaused) {
+        if (!attach && !(images || []).length && await this.tryLocalLookup(text)) return;
+        if (!this.cancelPending && await this.tryGate(text, images, { ...opts, _fromOrchestrator: false, attach })) {
+          wasCancelled = this.cancelPending;
+          return;
+        }
+      }
+      if (this.cancelPending) {
+        wasCancelled = true;
+        this.lastTurnStop = 'cancelled';
+        this.post({ type: 'turnEnd', stopReason: 'cancelled' });
+        return;
+      }
       this.pickAutoEffort(text);
       await this.swapEngine(() => this.ensureStarted(true));
       await this.syncAutoEffort();
@@ -6949,7 +7064,12 @@ class ApotheosysProvider {
       const kbc = this.kbConfig();
       const kbCwd = hasProjectWorkspace() ? cwd : null;
       const activeRules = kbc.rulesOn ? this.rules.active(kbCwd) : [];
-      const activeSkills = kbc.skillsOn ? this.skills.list(kbCwd, kbc.disabledSkills).filter((s) => s.enabled) : [];
+      const activeSkills = kbc.skillsOn ? this.relevantSkills(this.skills.list(kbCwd, kbc.disabledSkills).filter((s) => s.enabled), text) : [];
+      const editorFile = request.editorBlocks.find((b) => b.type === 'resource_link' || b.type === 'resource');
+      const relative = editorFile?.name || editorFile?.resource?.uri?.split('#')[0];
+      const focusedDir = relative && relative !== '.' && !/^[a-z]+:/i.test(relative) ? verificationRoots(cwd, [{ path: relative }])[0] : null;
+      const focusedMap = focusedDir && focusedDir !== cwd ? buildRepoMap(focusedDir) : null;
+      this.lastRepoMap = kbCwd ? focusedMap || buildRepoMap(kbCwd) : null;
       const matchedMemories = this.memoryMatches(text);
       const repoMapSummary = this.lastRepoMap ? `${this.lastRepoMap.name} (${this.lastRepoMap.sizeTier}, ~${this.lastRepoMap.approxFiles} arquivos)` : '';
       this.turnAudit = {
@@ -6987,7 +7107,8 @@ class ApotheosysProvider {
           engine = this.engine;
         }
         if (!engine) throw new Error('Nenhuma IA disponível agora.');
-        const blocks = this.buildPrompt(text, attach, images);
+        const blocks = [...this.buildPrompt(text, false, images), ...request.editorBlocks.map((block) =>
+          block.type === 'resource' ? { ...block, resource: { ...block.resource } } : block)];
         const notes = [];
         if (this._activeChannelNote) {
           notes.push(this._activeChannelNote);
@@ -7003,6 +7124,8 @@ class ApotheosysProvider {
           notes.push(this.gateHint);
           this.gateHint = null;
         }
+        if (focusedMap) notes.push('[Apotheosys: o arquivo anexado pertence ao pacote abaixo:\n' + formatRepoMap(focusedMap) + ']');
+        if (activeSkills.length) notes.push('[Apotheosys: skills candidatas para este pedido: ' + activeSkills.map((s) => s.name).join(', ') + '. Use skill_load se a descrição se aplicar.]');
         if (this.handoff) {
           const ht = this.handoffText(text);
           if (ht) notes.push(ht);
@@ -7135,28 +7258,36 @@ class ApotheosysProvider {
         fin &&
         fin.ok &&
         fin.changedCount > 0 &&
-        automation.verifyEnabled &&
-        !(isTrivialChange(fin.changes) && (this.output.appendLine('[verify] mudança trivial (1 arquivo, poucas linhas): verificação pulada'), true))
+        automation.verifyEnabled
       ) {
-        const vRes = await this.runDeterministicVerify(cwd);
+        const vRes = await this.runDeterministicVerify(cwd, fin.changes, text);
         if (vRes.ran) {
           if (vRes.cancelled) {
             wasCancelled = true;
           } else if (vRes.ok) {
             this.verifyCycle = 0;
-          } else if ((this.amendLastRoute('a verificação falhou depois do turno'), this.verifyCycle < automation.verifyMaxCycles)) {
-            this.verifyCycle++;
-            const errSnippet =
-              vRes.output.length > 3000
-                ? `${vRes.output.slice(0, 1200)}\n...\n${vRes.output.slice(-1700)}`
-                : vRes.output;
-            this.pendingVerifyFix = {
-              text:
-                `A verificação automática após suas edições falhou (ciclo ${this.verifyCycle}/${automation.verifyMaxCycles}, comando: ${vRes.failedCmd}). ` +
-                `Corrija os erros abaixo e garanta que passe:\n\n${errSnippet}`,
-              cycle: this.verifyCycle,
-              maxCycles: automation.verifyMaxCycles,
-            };
+          } else if (vRes.retryable !== false) {
+            this.amendLastRoute('a verificação falhou depois do turno');
+            const failure = [vRes.failedCmd, String(vRes.output || '').replace(/\b\d+(?:[.,]\d+)?\s*(?:ms|s)\b/g, '[tempo]').slice(-2400)].join('\n');
+            this.verifyFailures ||= new Set();
+            const repeated = this.verifyFailures.has(failure);
+            this.verifyFailures.add(failure);
+            if (repeated) {
+              this.post({ type: 'note', text: 'A verificação repetiu a mesma falha. O comando e a saída estão nos detalhes do turno.' });
+            } else if (this.verifyCycle < automation.verifyMaxCycles) {
+              this.verifyCycle++;
+              const errSnippet =
+                vRes.output.length > 3000
+                  ? `${vRes.output.slice(0, 1200)}\n...\n${vRes.output.slice(-1700)}`
+                  : vRes.output;
+              this.pendingVerifyFix = {
+                text:
+                  `A verificação automática após suas edições falhou (ciclo ${this.verifyCycle}/${automation.verifyMaxCycles}, comando: ${vRes.failedCmd}). ` +
+                  `Corrija os erros abaixo e garanta que passe:\n\n${errSnippet}`,
+                cycle: this.verifyCycle,
+                maxCycles: automation.verifyMaxCycles,
+              };
+            }
           }
         }
       }
@@ -7248,12 +7379,74 @@ class ApotheosysProvider {
   }
 
   // Porta de entrada (ver gate.js). Devolve true quando ela mesma respondeu o pedido.
+  finishQuickAnswer(text, answer, model, engine, provider) {
+    this.turnText = answer;
+    this.lastTurnStop = 'end_turn';
+    this.post({ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: answer } } });
+    this.transcript.push({ role: 'user', text }, { role: 'assistant', text: answer });
+    if (this._activeRequester === this) this._selfTurnRecorded = true;
+    if (this.transcript.length > 60) this.transcript = this.transcript.slice(-60);
+    this.recordLedger(text, answer, provider || engine, { skipSummary: true });
+    this.gatePending = [...(this.gatePending || []), { user: text, answer }].slice(-6);
+    this.post({ type: 'turnEnd', stopReason: 'end_turn', model, engine });
+  }
+
+  async tryLocalLookup(text) {
+    const match = /^(?:(?:onde\s+(?:fica|est[aá])|localize|encontre)\s+(?:(?:a|o)\s+)?(?:(?:fun[cç][aã]o|classe|constante|s[ií]mbolo)\s+)?(\w[\w$]*)|onde\s+(\w[\w$]*)\s+[ée]\s+(?:usad[ao]|chamad[ao]))[?.!]?$/i.exec(text);
+    const file = /^(?:onde\s+(?:fica|est[aá])|localize|encontre)\s+(?:o\s+arquivo\s+)?(?:`)?((?:[\w.-]+\/)*[\w-][\w.-]*\.[\w-]+)(?:`)?[?.!]?$/i.exec(text);
+    if (!(match || file) || !hasProjectWorkspace()) return false;
+    const controller = new AbortController();
+    this.gateAbort = controller;
+    const token = new vscode.CancellationTokenSource();
+    controller.signal.addEventListener('abort', () => token.cancel(), { once: true });
+    try {
+      const lookup = async () => {
+        if (file) {
+          const segments = file[1].split('/');
+          if (segments.some((part) => part === '.' || part === '..')) return [];
+          const exact = await Promise.all((vscode.workspace.workspaceFolders || []).map(async ({ uri }) => {
+            const candidate = vscode.Uri.joinPath(uri, ...segments);
+            if (candidate.scheme !== 'file') return null;
+            const stat = await fs.promises.stat(candidate.fsPath).catch(() => null);
+            return stat?.isFile() ? candidate : null;
+          }));
+          if (exact.some(Boolean)) return exact.filter(Boolean).map((uri) => ({ uri, range: { start: { line: 0 } } }));
+          const found = await vscode.workspace.findFiles('**/' + file[1], '**/{node_modules,.git}/**', 25, token.token);
+          return found.map((uri) => ({ uri, range: { start: { line: 0 } } }));
+        }
+        const name = match[1] || match[2];
+        const symbols = await vscode.commands.executeCommand('vscode.executeWorkspaceSymbolProvider', name);
+        const locations = (Array.isArray(symbols) ? symbols : [])
+          .filter((symbol) => symbol.name === name)
+          .map((symbol) => symbol.location)
+          .filter((location) => location?.range && vscode.workspace.getWorkspaceFolder(location.uri));
+        if (!match[2] || locations.length !== 1) return match[2] ? [] : locations;
+        const { uri, range } = locations[0];
+        return (await vscode.commands.executeCommand('vscode.executeReferenceProvider', uri, range.start)) || [];
+      };
+      const locations = await gate.withTimeout(lookup(), 850, controller);
+      const lines = [...new Set(locations
+        .filter((location) => location?.range && vscode.workspace.getWorkspaceFolder(location.uri))
+        .map(({ uri, range }) => `${vscode.workspace.asRelativePath(uri)}:${range.start.line + 1}`))].slice(0, 25);
+      if (!lines.length || this.cancelPending) return false;
+      const answer = lines.map((line) => '- `' + line + '`').join('\n');
+      this.finishQuickAnswer(text, answer, 'Busca do editor', 'local');
+      return true;
+    } catch {
+      return false;
+    } finally {
+      token.dispose();
+      if (this.gateAbort === controller) this.gateAbort = null;
+    }
+  }
+
   async tryGate(text, images, opts) {
     const cfg = this.gateConfig();
-    if (!cfg.enabled) return false;
     const v = gate.shouldGate({ text, images: (images || []).length, opts, previousTier: this.gateTier });
     this.gateEngine = null;
     if (v.tier) this.gateTier = v.tier;
+    if (v.direct) this.gateHint = gate.HINT_SUBIR + ' Limite o trabalho à leitura solicitada e cite arquivo e linha nos resultados.';
+    if (!cfg.enabled) return false;
     // cada passo vai para o chat (e fica na sessão): o desenho mostra por onde o pedido passou
     const started = Date.now();
     const status = (state, extra) =>
@@ -7264,9 +7457,11 @@ class ApotheosysProvider {
       return false;
     }
     status('checking');
+    const controller = new AbortController();
+    this.gateAbort = controller;
     let r;
     try {
-      const base = await this.quickAiExes();
+      const base = await gate.withTimeout(this.quickAiExes(), gate.TIMEOUT_MS, controller);
       const choice = this.gateOptions().find((o) => o.value === cfg.model);
       const wanted = cfg.effort === 'auto' ? gate.autoEffort(text) : cfg.effort;
       const effort = modelPolicy.effortFor(choice, wanted);
@@ -7275,15 +7470,23 @@ class ApotheosysProvider {
       const exes = { ...base, order: [cfg.provider], preferred: { claude: cfg.model }, geminiModel: cfg.provider === 'gemini' ? cfg.model.slice(7) : undefined, gptModel, effort };
       // no modo "todas as IAs" a porta também escolhe quem conduz o pedido (entre as conectadas e com cota)
       const pickable = String(this.orchestrator || '').startsWith('unified') ? this.unifiedMembers().filter((id) => !this.quota(id).exhausted) : [];
-      r = await gate.runGate(this.gateAsk || quickAI, exes, text, this.transcript, pickable.length > 1 ? pickable : []);
+      r = await gate.runGate(this.gateAsk || quickAI, exes, text, this.transcript, pickable.length > 1 ? pickable : [], Math.max(1, gate.TIMEOUT_MS - (Date.now() - started)), controller);
       // pedido que não é curto, simples e sem imagem nunca é respondido pela porta: ela só roteia
       if (r.route === 'responder' && !v.canAnswer) r = { route: 'subir', answer: '', engine: r.engine };
     } catch (e) {
+      if (this.cancelPending) {
+        this.lastTurnStop = 'cancelled';
+        this.post({ type: 'turnEnd', stopReason: 'cancelled' });
+        return true;
+      }
       this.output.appendLine(`[porta] falhou (${e.message}); seguindo com o orquestrador`);
       status('failed');
       return false;
+    } finally {
+      if (this.gateAbort === controller) this.gateAbort = null;
     }
     if (this.cancelPending) {
+      this.lastTurnStop = 'cancelled';
       this.post({ type: 'turnEnd', stopReason: 'cancelled' });
       return true;
     }
@@ -7295,13 +7498,7 @@ class ApotheosysProvider {
     if (r.route === 'subir') this.gateHint = gate.HINT_SUBIR;
     status(r.route === 'responder' ? 'answered' : r.route);
     if (r.route !== 'responder') return false;
-    this.turnText = r.answer;
-    this.post({ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: r.answer } } });
-    this.transcript.push({ role: 'user', text }, { role: 'assistant', text: r.answer });
-    if (this.transcript.length > 60) this.transcript = this.transcript.slice(-60);
-    this.recordLedger(text, r.answer, cfg.provider);
-    this.gatePending = [...(this.gatePending || []), { user: text, answer: r.answer }].slice(-6);
-    this.post({ type: 'turnEnd', stopReason: 'end_turn', model: `Porta de entrada · ${cfg.name}`, engine: 'gate' });
+    this.finishQuickAnswer(text, r.answer, `Porta de entrada · ${cfg.name}`, 'gate', cfg.provider);
     return true;
   }
 
@@ -7407,6 +7604,13 @@ class ApotheosysProvider {
     }
     if (configId === 'orchestrator' || configId === 'effort') {
       if (configId === 'orchestrator' && !this.orchestratorChoices().some(c => c.value === value)) throw new Error('Modelo bloqueado ou fora do catálogo atual.');
+      if (this.busy || this.turnRunning) {
+        this.pendingModelConfig ||= new Map();
+        if (configId === 'orchestrator' && this.pendingModelConfig.get(configId) !== value) this.pendingModelConfig.delete('effort');
+        this.pendingModelConfig.set(configId, value);
+        this.post({ type: 'note', text: 'A mudança de modelo ou esforço será aplicada após o turno atual.' });
+        return;
+      }
       if (configId === 'effort' && value !== 'auto' && !((this.currentChoice() && this.currentChoice().efforts) || []).includes(value)) throw new Error('Esforço bloqueado ou fora do catálogo atual.');
       const prevKind = this.orchestrator.split(':')[0];
       const prevName = this.orchestratorName();
@@ -7446,7 +7650,6 @@ class ApotheosysProvider {
         this.syncChildSessions();
         return;
       }
-      if (this.busy) this.cancel();
       if (configId === 'orchestrator' && kind !== prevKind && this.transcript.length) {
         this.handoff = { intro: `você está assumindo esta conversa porque o usuário trocou o orquestrador de ${prevName} para ${this.orchestratorName()}` };
         const sid = this.session && this.session.engines && this.session.engines[kind];

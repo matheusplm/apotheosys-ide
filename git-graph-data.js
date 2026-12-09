@@ -43,6 +43,7 @@ async function git(cwd, args, opts) {
     cwd,
     timeoutMs: o.timeoutMs || 25000,
     maxBytes: o.maxBytes || 12 * 1024 * 1024,
+    signal: o.signal,
     env: { GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C', ...(o.env || {}) },
   });
   return res;
@@ -62,6 +63,12 @@ async function findGitRoot(dir) {
   if (r.code !== 0) return null;
   const top = r.out.trim();
   return top ? path.resolve(top) : null;
+}
+
+async function gitWatchPaths(cwd) {
+  const r = await git(cwd, ['rev-parse', '--path-format=absolute', '--absolute-git-dir', '--git-common-dir']);
+  if (r.code !== 0) return [path.join(cwd, '.git')];
+  return [...new Set(r.out.trim().split(/\r?\n/).filter(Boolean))];
 }
 
 const SCAN_SKIP = new Set(['node_modules', 'dist', 'build', 'out', 'coverage', 'vendor', 'target', 'bin', 'obj', '__pycache__', 'bower_components', 'Pods']);
@@ -91,7 +98,7 @@ function scanGitDirs(base, out, budget) {
       continue;
     }
     for (const e of entries) {
-      if (!e.isDirectory() || e.isSymbolicLink() || e.name.startsWith('.') || SCAN_SKIP.has(e.name)) continue;
+      if (!e.isDirectory() || e.isSymbolicLink() || e.name.startsWith('.') || SCAN_SKIP.has(e.name) || /^VSCode-(win32|linux|darwin)-/i.test(e.name)) continue;
       queue.push({ dir: path.join(dir, e.name), depth: depth + 1 });
     }
   }
@@ -171,19 +178,19 @@ function parseDecorations(raw) {
   const refs = [];
   const text = String(raw || '').trim();
   if (!text) return refs;
-  const parts = text.split(',').map((s) => s.trim()).filter(Boolean);
+  const parts = text.split(', ').map((s) => s.trim()).filter(Boolean);
   for (const part of parts) {
     if (part.startsWith('HEAD -> ')) {
-      refs.push({ type: 'head', name: part.slice(8).trim(), isHead: true });
+      refs.push({ type: 'head', name: part.slice(8).replace(/^refs\/heads\//, ''), isHead: true });
     } else if (part === 'HEAD') {
       refs.push({ type: 'head', name: 'HEAD', isHead: true, detached: true });
     } else if (part.startsWith('tag: ')) {
-      refs.push({ type: 'tag', name: part.slice(5).trim() });
-    } else if (part.includes('/')) {
+      refs.push({ type: 'tag', name: part.slice(5).replace(/^refs\/tags\//, '') });
+    } else if (part.startsWith('refs/remotes/')) {
       if (part.endsWith('/HEAD')) continue;
-      refs.push({ type: 'remote', name: part });
-    } else {
-      refs.push({ type: 'branch', name: part });
+      refs.push({ type: 'remote', name: part.slice('refs/remotes/'.length) });
+    } else if (part.startsWith('refs/heads/')) {
+      refs.push({ type: 'branch', name: part.slice('refs/heads/'.length) });
     }
   }
   return refs;
@@ -309,8 +316,9 @@ async function getStashes(cwd) {
   return list;
 }
 
-function computeGraphLayout(commits) {
+function computeGraphLayout(commits, { firstParent = false, visibleOnly = false } = {}) {
   const lanes = [];
+  const positions = new Map(commits.map((commit, index) => [commit.hash, index]));
   let nextColor = 0;
   let maxCols = 1;
 
@@ -324,7 +332,7 @@ function computeGraphLayout(commits) {
     return lanes.length - 1;
   };
 
-  const rows = commits.map((commit) => {
+  const rows = commits.map((commit, index) => {
     const matchingCols = [];
     for (let i = 0; i < lanes.length; i++) {
       if (lanes[i] && lanes[i].hash === commit.hash) matchingCols.push(i);
@@ -348,27 +356,32 @@ function computeGraphLayout(commits) {
       col = allocSlot(commit.hash, color);
     }
 
-    const occupiedBefore = new Set();
     for (let i = 0; i < lanes.length; i++) {
       if (lanes[i] && i !== col) {
         passThrough.push({ col: i, color: lanes[i].color, dashed: !!lanes[i].dashed });
-        occupiedBefore.add(i);
       }
     }
 
-    const parents = Array.isArray(commit.parents) ? commit.parents.filter(Boolean) : [];
+    const commitParents = Array.isArray(commit.parents) ? commit.parents : [];
+    const parents = (firstParent ? commitParents.slice(0, 1) : commitParents).filter((hash) => {
+      if (!hash) return false;
+      const position = positions.get(hash);
+      // Fora de um filtro, a próxima página pode conter o pai que ainda não apareceu.
+      return position === undefined ? !visibleOnly : position > index;
+    });
     const isDashedOut = !!commit.isUncommitted || !!commit.isStash;
 
     if (parents.length === 0) {
       lanes[col] = null;
     } else {
-      const firstParent = parents[0];
-      const existingFirst = lanes.findIndex((s, idx) => idx !== col && s && s.hash === firstParent);
-      if (existingFirst >= 0) {
+      const firstParentHash = parents[0];
+      const existingFirst = lanes.findIndex((s, idx) => idx !== col && s && s.hash === firstParentHash);
+      if (existingFirst >= 0 && existingFirst < col) {
         outgoing.push({ fromCol: col, toCol: existingFirst, color, dashed: isDashedOut });
         lanes[col] = null;
       } else {
-        lanes[col] = { hash: firstParent, color, dashed: false };
+        // A raia à esquerda mantém a cor até o ancestral comum, onde as duas se unem.
+        lanes[col] = { hash: firstParentHash, color, dashed: isDashedOut };
         outgoing.push({ fromCol: col, toCol: col, color, dashed: isDashedOut });
       }
 
@@ -419,18 +432,23 @@ async function getGraphData(cwd, options) {
   const firstParent = !!opts.firstParent;
   const fileFilter = String(opts.fileFilter || '').trim();
 
-  const [statusRes, meta, stashes] = await Promise.all([
-    git(cwd, ['status', '--porcelain=v2', '--branch']),
+  const [statusRes, meta, stashes] = opts.previous ? [null, opts.previous, opts.previous.stashes] : await Promise.all([
+    git(cwd, ['status', '--porcelain=v2', '--branch'], opts),
     getRefsAndRemotes(cwd),
     showStashes ? getStashes(cwd) : Promise.resolve([]),
   ]);
-  const status = parseStatusV2(statusRes.code === 0 ? statusRes.out : '');
+  opts.signal?.throwIfAborted();
+  if (statusRes && statusRes.code !== 0) throw new Error((statusRes.err || 'Não foi possível ler o estado do Git.').trim());
+  const status = statusRes ? parseStatusV2(statusRes.out) : opts.previous.status;
 
+  // A pesquisa compara os campos juntos. O deslocamento é medido no log bruto,
+  // assim os resultados esparsos ainda podem ser paginados sem pular commits.
+  const scanLimit = search ? Math.max(limit + 1, 1200) : limit + 1;
   const logArgs = [
     'log',
-    `--max-count=${limit + 1}`,
-    `--skip=${skip}`,
-    '--date-order',
+    `--max-count=${scanLimit}`,
+    '--topo-order',
+    '--decorate=full',
     `--format=${RECORD_SEP}%H${FIELD_SEP}%h${FIELD_SEP}%P${FIELD_SEP}%an${FIELD_SEP}%ae${FIELD_SEP}%at${FIELD_SEP}%ct${FIELD_SEP}%D${FIELD_SEP}%s`,
   ];
 
@@ -446,32 +464,29 @@ async function getGraphData(cwd, options) {
     if (status.head) logArgs.push('HEAD');
   }
 
-  if (search) {
-    if (isValidHash(search) && search.length >= 6) {
-      logArgs.push(`--grep=${search}`, '--regexp-ignore-case');
-    } else {
-      logArgs.push(`--grep=${search}`, '--regexp-ignore-case');
-    }
-  }
-
   if (fileFilter && isInsideRoot(cwd, fileFilter)) {
-    logArgs.push('--', fileFilter);
+    logArgs.push('--parents', '--', fileFilter);
   }
 
-  let logRes = await git(cwd, logArgs);
-  if (logRes.code !== 0 && search && isValidHash(search)) {
-    const fallbackArgs = logArgs.filter((a) => !a.startsWith('--grep=') && a !== '--regexp-ignore-case');
-    logRes = await git(cwd, fallbackArgs);
-  }
-
-  const commits = [];
-  if (logRes.code === 0 && logRes.out) {
-    const chunks = logRes.out.split(RECORD_SEP).filter(Boolean);
+  const query = search.toLowerCase();
+  const page = [];
+  let consumed = 0;
+  let hasMore = false;
+  const scanPages = search ? 5 : 1;
+  scan: for (let round = 0; round < scanPages; round++) {
+    opts.signal?.throwIfAborted();
+    const logRes = await git(cwd, [...logArgs.slice(0, 1), `--skip=${skip + consumed}`, ...logArgs.slice(1)], opts);
+    opts.signal?.throwIfAborted();
+    if (logRes.code !== 0 && status.head) throw new Error((logRes.err || 'Não foi possível ler os commits.').trim());
+    const chunks = logRes.code === 0 ? logRes.out.split(RECORD_SEP).filter((chunk) => chunk.trim()) : [];
+    hasMore = chunks.length === scanLimit;
     for (const chunk of chunks) {
       const cleaned = chunk.replace(/^\r?\n/, '').replace(/\r?\n$/, '');
-      if (!cleaned) continue;
       const parts = cleaned.split(FIELD_SEP);
-      if (parts.length < 9) continue;
+      if (parts.length < 9) {
+        consumed++;
+        continue;
+      }
       const hash = parts[0].trim();
       const shortHash = parts[1].trim();
       const parents = parts[2] ? parts[2].trim().split(' ').filter(Boolean) : [];
@@ -479,9 +494,17 @@ async function getGraphData(cwd, options) {
       const email = parts[4] || '';
       const timestamp = Number(parts[5]) || 0;
       const committerTimestamp = Number(parts[6]) || timestamp;
-      const refs = parseDecorations(parts[7]);
+      const refs = parseDecorations(parts[7]).filter((ref) => showRemotes || ref.type !== 'remote');
       const subject = parts.slice(8).join(FIELD_SEP).trim();
-      commits.push({
+      const matches = !query || [hash, author, email, subject, ...refs.map((ref) => ref.name)]
+        .some((field) => field.toLowerCase().includes(query));
+      if (matches && page.length === limit) {
+        hasMore = true;
+        break scan;
+      }
+      consumed++;
+      if (!matches) continue;
+      page.push({
         hash,
         shortHash,
         parents,
@@ -495,53 +518,8 @@ async function getGraphData(cwd, options) {
         isMerge: parents.length > 1,
       });
     }
+    if (!hasMore || page.length === limit) break;
   }
-
-  let filteredCommits = commits;
-  if (search && commits.length === 0) {
-    const allArgs = logArgs.filter((a) => !a.startsWith('--grep=') && a !== '--regexp-ignore-case');
-    const allRes = await git(cwd, allArgs);
-    if (allRes.code === 0 && allRes.out) {
-      const q = search.toLowerCase();
-      const chunks = allRes.out.split(RECORD_SEP).filter(Boolean);
-      const matched = [];
-      for (const chunk of chunks) {
-        const cleaned = chunk.replace(/^\r?\n/, '').replace(/\r?\n$/, '');
-        if (!cleaned) continue;
-        const parts = cleaned.split(FIELD_SEP);
-        if (parts.length < 9) continue;
-        const hash = parts[0].trim();
-        const shortHash = parts[1].trim();
-        const parents = parts[2] ? parts[2].trim().split(' ').filter(Boolean) : [];
-        const author = parts[3] || '';
-        const email = parts[4] || '';
-        const timestamp = Number(parts[5]) || 0;
-        const committerTimestamp = Number(parts[6]) || timestamp;
-        const refs = parseDecorations(parts[7]);
-        const subject = parts.slice(8).join(FIELD_SEP).trim();
-        const hay = `${hash} ${shortHash} ${author} ${email} ${subject} ${refs.map((r) => r.name).join(' ')}`.toLowerCase();
-        if (hay.includes(q)) {
-          matched.push({
-            hash,
-            shortHash,
-            parents,
-            author,
-            email,
-            timestamp,
-            committerTimestamp,
-            refs,
-            subject,
-            isHead: status.head ? hash === status.head : refs.some((r) => r.isHead),
-            isMerge: parents.length > 1,
-          });
-        }
-      }
-      filteredCommits = matched;
-    }
-  }
-
-  const hasMore = filteredCommits.length > limit;
-  const page = hasMore ? filteredCommits.slice(0, limit) : filteredCommits;
 
   const combined = [];
   if (skip === 0 && !search && !fileFilter && status.totalChanges > 0) {
@@ -562,7 +540,7 @@ async function getGraphData(cwd, options) {
   }
 
   const stashByParent = new Map();
-  if (showStashes && skip === 0 && !search && !fileFilter) {
+  if (showStashes && !search && !fileFilter) {
     for (const st of stashes) {
       if (!stashByParent.has(st.parentHash)) stashByParent.set(st.parentHash, []);
       stashByParent.get(st.parentHash).push(st);
@@ -594,7 +572,10 @@ async function getGraphData(cwd, options) {
     combined.push(c);
   }
 
-  const { rows, maxCols } = computeGraphLayout(combined);
+  const { rows, maxCols } = opts.layout === false ? { rows: combined, maxCols: 1 } : computeGraphLayout(combined, {
+    firstParent,
+    visibleOnly: Boolean(search || fileFilter),
+  });
 
   return {
     repo: { path: cwd, name: path.basename(cwd) },
@@ -608,6 +589,7 @@ async function getGraphData(cwd, options) {
     commits: rows,
     maxCols,
     hasMore,
+    nextSkip: skip + consumed,
     skip,
     limit,
   };
@@ -690,7 +672,7 @@ async function getCommitDetails(cwd, hash) {
 
   const fmt = `%H${FIELD_SEP}%h${FIELD_SEP}%P${FIELD_SEP}%an${FIELD_SEP}%ae${FIELD_SEP}%at${FIELD_SEP}%cn${FIELD_SEP}%ce${FIELD_SEP}%ct${FIELD_SEP}%D${FIELD_SEP}%s${FIELD_SEP}%b`;
   const [metaRes, nsRes, numRes] = await Promise.all([
-    git(cwd, ['show', '-s', `--format=${fmt}`, hash]),
+    git(cwd, ['show', '-s', '--decorate=full', `--format=${fmt}`, hash]),
     git(cwd, ['diff-tree', '--no-commit-id', '--name-status', '-r', '-m', '--first-parent', '--root', '-M', hash]),
     git(cwd, ['diff-tree', '--no-commit-id', '--numstat', '-r', '-m', '--first-parent', '--root', '-M', hash]),
   ]);
@@ -934,6 +916,7 @@ module.exports = {
   computeGraphLayout,
   discoverRepos,
   findGitRoot,
+  gitWatchPaths,
   getGraphData,
   getCommitDetails,
   compareCommits,

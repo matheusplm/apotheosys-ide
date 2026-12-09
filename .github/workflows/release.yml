@@ -73,12 +73,16 @@ jobs:
 
       - name: Criar ou atualizar o rascunho
         run: |
+          RELEASE_FLAGS=()
+          if [[ "$VERSION" == *-* ]]; then
+            RELEASE_FLAGS+=(--prerelease)
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "A release $TAG já existe: atualizo as notas e o .vsix."
-            gh release edit "$TAG" --notes-file notas.md --title "Apotheosys v$VERSION"
+            gh release edit "$TAG" --notes-file notas.md --title "Apotheosys v$VERSION" "${RELEASE_FLAGS[@]}"
             gh release upload "$TAG" "apotheosys-$VERSION.vsix" --clobber
           else
-            gh release create "$TAG" --draft --verify-tag --title "Apotheosys v$VERSION" --notes-file notas.md "apotheosys-$VERSION.vsix"
+            gh release create "$TAG" --draft --verify-tag "${RELEASE_FLAGS[@]}" --title "Apotheosys v$VERSION" --notes-file notas.md "apotheosys-$VERSION.vsix"
           fi
           {
             echo "### Rascunho da release $TAG pronto"

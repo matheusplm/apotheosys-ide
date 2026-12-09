@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveToolchain, runPnpm } from './toolchain.mjs';
+import { installerNames } from './artifact-names.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -70,9 +71,8 @@ if (setupMatch) {
 	const builtExe = path.join(vscodeDir, '.build', `win32-${setupArch}`, `${setupKind}-setup`, 'VSCodeSetup.exe');
 	const distDir = path.join(ideDir, 'dist');
 	fs.mkdirSync(distDir, { recursive: true });
-	const outName = setupKind === 'system'
-		? `ApotheosysIDE-SystemSetup-${setupArch}.exe`
-		: `ApotheosysIDE-Setup-${setupArch}.exe`;
+	const { version } = JSON.parse(fs.readFileSync(path.join(ideDir, `VSCode-win32-${setupArch}`, 'resources', 'app', 'extensions', 'apotheosys', 'package.json'), 'utf8'));
+	const outName = installerNames(version, setupArch)[setupKind];
 	const destExe = path.join(distDir, outName);
 	fs.copyFileSync(builtExe, destExe);
 	console.log(`Instalador gerado em: ${destExe}`);

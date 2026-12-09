@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.20.0-beta.3
+
+- O Git Graph destaca o commit selecionado, o HEAD e os merges e adapta as colunas a janelas estreitas.
+- Branches locais com barra no nome aparecem como locais. Os detalhes mantêm o painel aberto ao trocar de commit e mostram o erro quando a leitura falha.
+
+## 2.20.0-beta.2
+
+- O cartão do Claude lê as janelas de 5 horas e da semana no formato atual do comando de uso, incluindo seus horários de renovação.
+- Cancelar uma busca local impede que o pedido siga para a triagem remota. Mudanças de modelo e esforço pedidas durante o trabalho aguardam o fim do turno.
+- O Git Graph procura em mais páginas por vez, cancela buscas substituídas, atualiza a seleção sem recriar as linhas e agrupa alterações detectadas enquanto a aba está oculta.
+- A verificação ignora scripts em modo de observação, encontra comandos no pacote pai quando necessário e conserva seu resultado ao reabrir o chat. O mapa detecta novos commits e mudanças de lockfile em monorepos.
+- Painéis ocultos deixam de calcular estado repetidamente. O terminal e o navegador preservam o alvo da ação e a entrada quando uma operação falha.
+
+## 2.20.0-beta.1
+
+- Pedidos claros seguem direto para o modelo escolhido. Consultas de arquivos e símbolos aproveitam a busca local, e o encaminhamento preserva o progresso já feito.
+- A fila preserva anexos e seleções por mensagem. O chat informa quando a verificação está em andamento, quando falha e quando é cancelada.
+- As verificações usam os pacotes afetados em monorepos, reaproveitam verificações válidas e interrompem ciclos que repetem o mesmo erro. A edição inline preserva seleção, posição e finais de linha.
+- O Git Graph autoral mantém as linhas do histórico conectadas, carrega páginas além de 1.000 commits e conserva o ponto de leitura ao atualizar. Busca, detalhes e worktrees respeitam o repositório ativo.
+- A orquestração compartilha o progresso e reduz chamadas de status repetidas. O uso de cada conta é compartilhado entre painéis, os terminais mantêm a identidade das abas e o navegador recupera a entrada após falhas de navegação.
+
 ## 2.19.0
 
 - Porta de entrada obrigatória: com um modelo marcado, todo pedido passa por ela (só comando e pedido interno pulam). Ela só responde sozinha pedido curto, simples e sem imagem; o resto ela encaminha, e passou de 20 s o pedido segue sem ela.

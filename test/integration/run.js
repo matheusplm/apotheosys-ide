@@ -11,8 +11,11 @@ const path = require('path');
 const cp = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const DEFAULT_EXE = path.join(ROOT, 'ide', 'VSCode-win32-x64', 'Apotheosys.exe');
+const DEFAULT_EXE = process.platform === 'linux'
+  ? path.join(ROOT, 'ide', `VSCode-linux-${process.arch}`, 'apotheosys')
+  : path.join(ROOT, 'ide', 'VSCode-win32-x64', 'Apotheosys.exe');
 const exe = process.env.APO_IDE_EXE || DEFAULT_EXE;
+const extensionPath = process.env.APO_UI_EXTENSION || ROOT;
 
 if (!fs.existsSync(exe)) {
   console.error(`Não achei a IDE em ${exe}. Rode node ide/scripts/refresh.mjs ou aponte APO_IDE_EXE para um Code.exe.`);
@@ -23,10 +26,30 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'apo-ui-'));
 const workspace = path.join(tmp, 'projeto');
 fs.mkdirSync(workspace, { recursive: true });
 fs.writeFileSync(path.join(workspace, 'README.md'), '# projeto de teste\n');
+// A aba do grafo só é considerada pronta depois de entregar dados, inclusive além da primeira janela de commits.
+const gitEnv = { ...process.env, GIT_COMMITTER_NAME: 'Teste Apotheosys', GIT_COMMITTER_EMAIL: 'test@example.invalid' };
+const git = (args, input) => cp.execFileSync('git', args, { cwd: workspace, input, env: gitEnv, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+git(['init', '-b', 'main']);
+const history = Array.from({ length: 1418 }, (_, index) => [
+  'commit refs/heads/main',
+  ...(index >= 1416 ? [`mark :${index - 1415}`] : []),
+  'committer Teste Apotheosys <test@example.invalid> ' + (1700000000 + index) + ' +0000',
+  index === 0 ? 'data 13' : 'data 5', index === 0 ? 'marco-inicial' : 'teste', '',
+]).flat();
+history.push(
+  'commit refs/heads/feature/grafo', 'mark :3',
+  'committer Teste Apotheosys <test@example.invalid> 1700001418 +0000',
+  'data 13', 'linha-lateral', 'from :1', '',
+  'commit refs/heads/main',
+  'committer Teste Apotheosys <test@example.invalid> 1700001419 +0000',
+  'data 11', 'merge-grafo', 'from :2', 'merge :3', '',
+);
+git(['fast-import', '--quiet'], history.join('\n') + '\n');
+git(['reset', '--mixed', 'refs/heads/main']);
 const result = path.join(tmp, 'resultado.json');
 
 const args = [
-  `--extensionDevelopmentPath=${ROOT}`,
+  `--extensionDevelopmentPath=${extensionPath}`,
   `--extensionTestsPath=${path.join(__dirname, 'suite.js')}`,
   `--user-data-dir=${path.join(tmp, 'dados')}`,
   `--extensions-dir=${path.join(tmp, 'extensoes')}`,
@@ -37,6 +60,7 @@ const args = [
   '--new-window',
   workspace,
 ];
+if (process.argv.includes('--no-sandbox')) args.unshift('--no-sandbox');
 
 function extensionHostErrors(logsDir) {
   const out = [];
@@ -64,11 +88,13 @@ function extensionHostErrors(logsDir) {
   return out;
 }
 
-const withPrompt = process.argv.includes('--prompt');
+const promptProvider = process.argv.find((arg) => arg.startsWith('--prompt='))?.slice('--prompt='.length);
+const withPrompt = process.argv.includes('--prompt') || Boolean(promptProvider);
 // a ponte desta instância de teste vai para um arquivo próprio: o bridge.json padrão é o da IDE que
 // o usuário tem aberta, e sobrescrever (e apagar ao fechar) deixava os agentes dela sem navegador
 const env = { ...process.env, APO_UI_RESULT: result, APO_UI_WORKSPACE: workspace, APOTHEOSYS_BRIDGE_FILE: path.join(path.dirname(result), 'bridge.json') };
 if (withPrompt) env.APO_UI_PROMPT = '1';
+if (promptProvider) env.APO_UI_PROVIDER = promptProvider;
 delete env.ELECTRON_RUN_AS_NODE;
 delete env.VSCODE_IPC_HOOK_CLI;
 
@@ -96,6 +122,10 @@ child.on('exit', (code) => {
   if (!report) {
     console.error(`A IDE saiu (código ${code}) sem gravar o resultado do teste.`);
     process.exit(1);
+  }
+  if (!report.complete) {
+    console.error(`A IDE saiu (código ${code}) durante: ${report.current || 'inicialização'}.`);
+    report.results.push({ name: report.current || 'a suíte terminou', ok: false, error: hostErrors.slice(0, 5).join('\n       ') || 'a IDE fechou antes de concluir' });
   }
   report.results.push(
     hostErrors.length

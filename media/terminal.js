@@ -35,8 +35,8 @@
         const idx = Number(t.index) || 0;
         const nm = esc(t.name);
         const ic = (a, title, glyph, cls) =>
-          `<button type="button" class="linkbtn ${cls || 'tm-ic'}" data-a="${a}" data-index="${idx}" title="${title}" aria-label="${title} ${nm}"><span aria-hidden="true">${glyph}</span></button>`;
-        h += `<div class="br-item tm-row"><button type="button" class="linkbtn br-link${sel}" data-a="focus" data-index="${idx}" title="Focar"${t.active ? ' aria-current="true"' : ''}><span aria-hidden="true">${t.active ? '● ' : '○ '}</span>${nm}</button>`;
+          `<button type="button" class="linkbtn ${cls || 'tm-ic'}" data-a="${a}" data-index="${idx}" data-terminal-id="${esc(t.terminalId)}" title="${title}" aria-label="${title} ${nm}"><span aria-hidden="true">${glyph}</span></button>`;
+        h += `<div class="br-item tm-row"><button type="button" class="linkbtn br-link${sel}" data-a="focus" data-index="${idx}" data-terminal-id="${esc(t.terminalId)}" title="Focar"${t.active ? ' aria-current="true"' : ''}><span aria-hidden="true">${t.active ? '● ' : '○ '}</span>${nm}</button>`;
         h += `<span class="tm-acts">`;
         h += ic('split', 'Dividir', '⫿');
         h += ic('editor', 'Abrir no editor', '⇥');
@@ -108,12 +108,7 @@
     const index = b.dataset.index;
     if (a === 'launch') post({ type: 'launch', id: b.dataset.id });
     else if (a === 'new') post({ type: 'new' });
-    else if (a === 'focus') post({ type: 'focus', index });
-    else if (a === 'kill') post({ type: 'kill', index });
-    else if (a === 'split') post({ type: 'split', index });
-    else if (a === 'editor') post({ type: 'editor', index });
-    else if (a === 'rename') post({ type: 'rename', index });
-    else if (a === 'clear') post({ type: 'clear', index });
+    else if (['focus', 'kill', 'split', 'editor', 'rename', 'clear'].includes(a)) post({ type: a, index, terminalId: b.dataset.terminalId });
     else if (a === 'runSnippet') post({ type: 'runSnippet', index });
     else if (a === 'runSnippetNew') post({ type: 'runSnippet', index, newTerm: true });
     else if (a === 'addSnippet') post({ type: 'addSnippet' });

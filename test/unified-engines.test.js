@@ -10,10 +10,24 @@ const { GeminiEngine } = require('../engines/gemini');
 const { createEngine, normalizeMcp, toClaudeMcpConfig, toAcpMcpServers, instanceOptions, toEvent, EngineRunner } = require('../engines/index');
 const { UnifiedEngine, classify, forcedEngine, encodeResume, decodeResume, modelsFromChoices, routingText } = require('../engines/unified');
 const { quotaOf, pickFallback, quotaStatus } = require('../limits');
-const { unifiedChoice, parseGptRateLimits } = require('../providers');
+const { unifiedChoice, parseClaudeUsage, parseGptRateLimits } = require('../providers');
 const { orchestratorPrompt } = require('../orchestrator/prompt');
 
 const DASH_RE = /[\u2013\u2014]/;
+
+test('Claude usage lê 5h e semana com tempo decorrido, horário e percentual restante', () => {
+  const parsed = parseClaudeUsage([
+    'Current session: 5% used · 2h 4m of 5h · resets Dec 9, 5:50pm (America/Sao_Paulo)',
+    'Current week (all models): 95% used · day 6 of 7 · resets Dec 10, 3pm (America/Sao_Paulo)',
+    '- **Current week (Sonnet only):** 84,5% remaining · resets Dec 10, 3pm',
+    'Current week (Opus only): —',
+  ].join('\n'));
+  assert.deepEqual(parsed.map(({ key, utilization, resets }) => [key, utilization, resets]), [
+    ['five_hour', 0.05, 'Dec 9, 5:50pm (America/Sao_Paulo)'],
+    ['seven_day', 0.95, 'Dec 10, 3pm (America/Sao_Paulo)'],
+    ['seven_day_sonnet', 0.155, 'Dec 10, 3pm'],
+  ]);
+});
 const SERVERS = [
   { name: 'apotheosys', command: 'C:\\Program Files\\nodejs\\node.exe', args: ['C:\\ext\\mcp\\apotheosys-server.mjs'], env: { APO_CWD: 'C:\\proj', APO_ACCESS: 'auto' } },
   { name: 'apotheosys-ide', command: 'node', args: ['ide.mjs'], env: [{ name: 'APO_IDE_URL', value: 'http://127.0.0.1:9' }, { name: 'APO_IDE_TOKEN', value: 'tok-fake' }] },

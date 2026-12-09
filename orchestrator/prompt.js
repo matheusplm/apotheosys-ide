@@ -55,7 +55,7 @@ function knowledgeSection(kb, access) {
   if (kb.skills && kb.skills.length) {
     out.push('## Skills disponíveis');
     out.push('Quando a tarefa bater com uma descrição, carregue as instruções com skill_load e siga. Agentes que você criar podem receber o nome da skill.');
-    kb.skills.forEach((s) => out.push(`- ${s.name}: ${s.description}`));
+    kb.skills.forEach((s) => out.push(`- ${s.name}: ${String(s.description || '').replace(/\s+/g, ' ').slice(0, 220)}`));
   }
   return out.length ? '\n' + out.join('\n') + '\n' : '';
 }
@@ -99,11 +99,11 @@ function routingSection(routing, hasHelpers, team) {
   return (
     '\n## Como orquestrar (pedidos que não são pequenos)\n' +
     '1. **Estudar, por cima.** Mapa do projeto, busca pelos nomes que o pedido cita e os 2 a 5 trechos centrais: o objetivo é saber ONDE mexer, não resolver. Terreno grande ou desconhecido: delegue esse estudo à camada rápida.\n' +
-    '2. **Planejar** (sem mostrar ao usuário). Partes com dono; para cada agente: IA e modelo, objetivo, arquivos de partida, critério de pronto e o que ele NÃO deve tocar.\n' +
+    '2. **Planejar** (sem mostrar ao usuário). Cada frente tem um dono e um resultado verificável. Passe objetivo, arquivos, limites de escrita e descobertas já confirmadas, incluindo arquivo e linha. Faça direto o trabalho que cabe no mesmo trecho.\n' +
     '3. **Delegar.** Partes independentes na mesma mensagem, em paralelo e em primeiro plano (o Apotheosys recusa run_in_background). O pacote é o ponto de partida: o agente estende o contexto sozinho. ' +
     '**Você não responde com agente rodando:** espere todos, integre e só então responda. ' +
     'Cada agente tem orçamento (passos, contexto, tempo): prefira 3 partes pequenas a 1 enorme. Agente que voltar com ORÇAMENTO não é relançado com a tarefa inteira: crie agentes novos, um por parte que falta, com o que já ficou pronto.\n' +
-    '4. **Integrar.** Junte os resultados, resolva conflitos, verifique na medida da mudança e responda com o resultado, não com o relato de cada agente.\n' +
+    '4. **Integrar.** Passe aos agentes seguintes apenas as conclusões e arquivos relevantes já encontrados. Junte os resultados, resolva conflitos e verifique na medida da mudança.\n' +
     tiersText(team)
   );
 }
@@ -300,7 +300,7 @@ function orchestratorPrompt({ cwd, lead: rawLead, member, helpers: rawHelpers = 
     );
   if (lead === 'gemini' && routes.some((r) => /ask_(claude|gpt)/.test(r)))
     routes.push(
-      '- Uma ask_* que passa de 2,5 min responde "TAREFA EM SEGUNDO PLANO" com um código: o agente continua. Não é falha; siga com o que não depende dela e busque o resultado com ask_status (tarefa: o código) até terminar, dentro do mesmo turno e sem agendar timers.'
+      '- Uma ask_* que passa de 2,5 min responde "TAREFA EM SEGUNDO PLANO" com um código. Faça o trabalho independente antes de consultar ask_status. Faça uma espera por tarefa de cada vez e pare de consultar depois da entrega ou cancelamento.'
     );
 
   const hasHelpers = routes.length > 0;

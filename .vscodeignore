@@ -6,3 +6,10 @@ ESTUDO_E_MELHORIAS.md
 .git/**
 .github/**
 .vscode/**
+.vscode-test/**
+.apotheosys/**
+.claude/**
+.agents/**
+.codex/**
+.aws/**
+.env*

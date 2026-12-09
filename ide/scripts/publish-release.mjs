@@ -11,6 +11,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { releaseNotes } from './release-notes.mjs';
+import { installerNames } from './artifact-names.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const args = process.argv.slice(2);
@@ -47,6 +48,7 @@ function token() {
 
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 const version = pkg.version;
+const prerelease = version.includes('-');
 const tag = `v${version}`;
 const repo = repoArg || repoFromRemote();
 if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) {
@@ -62,10 +64,13 @@ const builtVersion = (dir) => {
 		return null;
 	}
 };
+const names = installerNames(version);
+const vsixName = `apotheosys-${version}.vsix`;
+const localVsix = path.join(dist, vsixName);
 const files = [
-	{ name: 'ApotheosysIDE-Setup-x64.exe', file: path.join(dist, 'ApotheosysIDE-Setup-x64.exe'), built: builtVersion('VSCode-win32-x64'), build: 'node ide/scripts/refresh.mjs --installer' },
-	{ name: 'ApotheosysIDE-linux-x64.tar.gz', file: path.join(dist, 'ApotheosysIDE-linux-x64.tar.gz'), built: builtVersion('VSCode-linux-x64'), build: 'node ide/scripts/installer-linux.mjs --skip-build' },
-	{ name: `apotheosys-${version}.vsix`, file: path.join(root, `apotheosys-${version}.vsix`), built: version, optional: true },
+	{ name: names.user, file: path.join(dist, names.user), built: builtVersion('VSCode-win32-x64'), build: 'node ide/scripts/refresh.mjs --installer' },
+	{ name: names.linux, file: path.join(dist, names.linux), built: builtVersion('VSCode-linux-x64'), build: 'node ide/scripts/installer-linux.mjs --skip-build' },
+	{ name: vsixName, file: fs.existsSync(localVsix) ? localVsix : path.join(root, vsixName), built: version, optional: true },
 ];
 const problems = [];
 for (const f of files) {
@@ -127,7 +132,7 @@ if (!release) {
 		fail(`O CHANGELOG.md não tem a seção "## ${version}".`);
 	}
 	console.log('\nO rascunho não existia (o workflow Release não rodou?): criando agora.');
-	release = await api('POST', '/releases', { tag_name: tag, name: `Apotheosys v${version}`, body: notes, draft: true });
+	release = await api('POST', '/releases', { tag_name: tag, name: `Apotheosys v${version}`, body: notes, draft: true, prerelease });
 }
 
 for (const f of uploads) {
@@ -152,8 +157,9 @@ for (const f of uploads) {
 }
 
 if (publish) {
-	release = await api('PATCH', `/releases/${release.id}`, { draft: false, make_latest: 'true' });
-	console.log(`\n\nPublicada: ${release.html_url}\nQuem usa o Apotheosys recebe o aviso na próxima checagem (uma vez por dia, ou em "Apotheosys: Procurar versão nova").`);
+	release = await api('PATCH', `/releases/${release.id}`, { draft: false, prerelease, make_latest: prerelease ? 'false' : 'true' });
+	const availability = prerelease ? 'Pré-release disponível para download manual.' : 'Quem usa o Apotheosys recebe o aviso na próxima checagem.';
+	console.log(`\n\nPublicada: ${release.html_url}\n${availability}`);
 } else {
 	console.log(`\n\nArquivos no rascunho: ${release.html_url}\nConfira e publique com: node ide/scripts/publish-release.mjs --publish (ou pelo botão "Publish release" no GitHub).`);
 }

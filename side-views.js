@@ -91,6 +91,9 @@ class SideView {
       panel.iconPath = vscode.Uri.joinPath(media, 'logo.png');
       panel.webview.html = sideHtml(panel.webview, media, this.def.kind, { inTab: true });
       panel.webview.onDidReceiveMessage((m) => this.onMessage(m).catch((e) => this.p.output.appendLine(`[${this.def.kind}] ${e.message}`)));
+      panel.onDidChangeViewState(({ webviewPanel }) => {
+        if (webviewPanel.visible) this.schedule();
+      });
       panel.onDidDispose(() => {
         if (this.tabPanel === panel) this.tabPanel = null;
       });
@@ -120,22 +123,24 @@ class SideView {
   }
 
   schedule() {
-    if ((!this.view && !this.tabPanel && !this.embedded()) || this.timer) return;
+    if ((!this.view?.visible && !this.tabPanel?.visible && !this.embedded()) || this.timer) return;
     this.timer = setTimeout(() => {
       this.timer = null;
-      this.refresh();
+      this.refresh().catch((e) => this.p.output.appendLine(`[${this.def.kind}] ${e.message}`));
     }, 250);
   }
 
   async refresh() {
-    const targets = [];
-    if (this.view && this.view.visible) targets.push(this.view.webview);
-    if (this.tabPanel) targets.push(this.tabPanel.webview);
+    const targets = [this.view, this.tabPanel].filter((view) => view?.visible);
     const embedded = this.embedded();
     if (!targets.length && !embedded) return;
+    const request = this.stateRequest = (this.stateRequest || 0) + 1;
     const state = await this.state();
-    targets.forEach((wv) => wv.postMessage({ type: 'state', state }));
-    if (embedded) this.p.hub.postSection(this.def.kind, state);
+    if (request !== this.stateRequest) return;
+    for (const view of targets) {
+      if (view.visible && (view === this.view || view === this.tabPanel)) view.webview.postMessage({ type: 'state', state });
+    }
+    if (embedded && this.embedded()) this.p.hub.postSection(this.def.kind, state);
   }
 
   async state() {
@@ -187,12 +192,7 @@ class SideView {
   }
 
   async pushNow() {
-    const state = await this.state();
-    if (this.view) this.view.webview.postMessage({ type: 'state', state });
-    if (this.tabPanel) this.tabPanel.webview.postMessage({ type: 'state', state });
-    if (this.p.hub && typeof this.p.hub.postSection === 'function' && this.p.hub.openSections && this.p.hub.openSections.has(this.def.kind)) {
-      this.p.hub.postSection(this.def.kind, state);
-    }
+    await this.refresh();
   }
 
   async onVault(m) {

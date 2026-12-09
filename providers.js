@@ -7,8 +7,8 @@ const { findAgy } = require('./engines/gemini');
 const { findOnPath, onPath } = require('./engines/locate');
 
 // env: a conta da vez (CLAUDE_CONFIG_DIR / CODEX_HOME de uma conta extra)
-function run(exe, args, timeoutMs, input, env) {
-  return proc.run(exe, args, { timeoutMs, input, env });
+function run(exe, args, timeoutMs, input, env, options) {
+  return proc.run(exe, args, { ...options, timeoutMs, input, env });
 }
 
 const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -201,26 +201,7 @@ async function fetchClaudeUsage(exe, env) {
   } catch {
     text = out;
   }
-  const windows = [];
-  const LABEL = [
-    [/^current session$/i, 'Sessão (janela de 5h)', 'five_hour'],
-    [/^current week \(all models\)$/i, 'Semana (todos os modelos)', 'seven_day'],
-    [/^current week \((.+)\)$/i, 'Semana ($1)', null],
-  ];
-  text.split(/\r?\n/).forEach((line) => {
-    const m = line.match(/^[\s*\-•>]*\**\s*(Current [^:]+?)\s*\**:\s*\**\s*(\d+(?:\.\d+)?)\s*%\s*used(?:\s*[·•\-|,]\s*resets?\s*(.+?))?\s*(?:\([^)]*\))?\s*$/i);
-    if (!m) return;
-    let label = m[1];
-    let key = null;
-    for (const [re, pt, k] of LABEL) {
-      if (re.test(m[1])) {
-        label = m[1].replace(re, pt);
-        key = k;
-        break;
-      }
-    }
-    windows.push({ key, label, utilization: Number(m[2]) / 100, resets: (m[3] || '').trim() });
-  });
+  const windows = parseClaudeUsage(text);
   const i = text.search(/What's contributing/i);
   const insights = i >= 0 ? text.slice(i).split(/\r?\n/).slice(2).join('\n').trim() : '';
   const ok = windows.length > 0;
@@ -232,6 +213,30 @@ async function fetchClaudeUsage(exe, env) {
     else error = String(r.err || '').trim().split(/\r?\n/)[0].slice(0, 120) || 'resposta do /usage sem as janelas de uso';
   }
   return { windows, insights, at: Date.now(), ok, error };
+}
+
+function parseClaudeUsage(text) {
+  const windows = [];
+  const labels = [
+    [/^current session$/i, 'Sessão (janela de 5h)', 'five_hour'],
+    [/^current week(?: \(all models\))?$/i, 'Semana (todos os modelos)', 'seven_day'],
+    [/^current week \((opus|sonnet)(?: only)?\)$/i, 'Semana ($1)', 'model'],
+    [/^current week \((.+)\)$/i, 'Semana ($1)', null],
+  ];
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const clean = line.replace(/\*\*/g, '');
+    const match = clean.match(/^[\s*\-•>]*(Current [^:]+?)\s*:\s*(\d+(?:[.,]\d+)?)\s*%\s*(used|remaining)\b(.*)$/i);
+    if (!match) continue;
+    const percent = Number(match[2].replace(',', '.'));
+    if (!Number.isFinite(percent) || percent > 100) continue;
+    const reset = match[4].match(/\bresets?\s+(.+)/i);
+    const choice = labels.find(([pattern]) => pattern.test(match[1]));
+    const label = choice ? match[1].replace(choice[0], choice[1]) : match[1];
+    const key = choice?.[2] === 'model' ? 'seven_day_' + match[1].match(choice[0])[1].toLowerCase() : choice?.[2] || null;
+    const utilization = (match[3].toLowerCase() === 'remaining' ? 100 - percent : percent) / 100;
+    windows.push({ key, label, utilization, resets: reset?.[1].trim() || '' });
+  }
+  return windows;
 }
 
 async function fetchGeminiUsage(exe, env) {
@@ -390,4 +395,4 @@ async function fetchGptModels(exe, env) {
   return groupGptModels(rows);
 }
 
-module.exports = { PROVIDERS, run, groupAgyModels, groupGptModels, fetchGptModels, fetchClaudeUsage, fetchGeminiUsage, fetchGptUsage, parseGptRateLimits, codexAppServer, installSteps, NO_PERMISSION, UNIFIED_CHOICE, unifiedChoice };
+module.exports = { PROVIDERS, run, groupAgyModels, groupGptModels, fetchGptModels, fetchClaudeUsage, fetchGeminiUsage, fetchGptUsage, parseClaudeUsage, parseGptRateLimits, codexAppServer, installSteps, NO_PERMISSION, UNIFIED_CHOICE, unifiedChoice };

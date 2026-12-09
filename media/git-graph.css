@@ -6,6 +6,9 @@
 }
 
 body.gg-page {
+  --gg-row-height: 34px;
+  --gg-lane-teal: #2dd4bf;
+  --gg-lane-rose: #e789b2;
   display: flex;
   flex-direction: column;
   height: 100vh;
@@ -18,13 +21,18 @@ body.gg-page {
   font-size: var(--vscode-font-size, 13px);
 }
 
+body.gg-page:is(.vscode-light, .vscode-high-contrast-light) {
+  --gg-lane-teal: #007e75;
+  --gg-lane-rose: #a23f76;
+}
+
 .gg-toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 8px 12px;
+  gap: 8px 14px;
+  padding: 10px 12px;
   border-bottom: 1px solid var(--border);
   background: var(--vscode-sideBar-background, var(--vscode-editor-background));
   flex-shrink: 0;
@@ -63,10 +71,11 @@ body.gg-page {
   position: relative;
   display: flex;
   align-items: center;
+  min-width: 0;
 }
 
 .gg-input {
-  width: 220px;
+  width: clamp(160px, 23vw, 300px);
   padding-right: 24px;
 }
 
@@ -119,6 +128,18 @@ body.gg-page {
   color: var(--fg);
 }
 
+.gg-toggles {
+  gap: 3px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+
+.gg-toggles .gg-toggle {
+  height: 23px;
+  border-color: transparent;
+}
+
 .gg-badge {
   display: inline-flex;
   align-items: center;
@@ -151,7 +172,7 @@ body.gg-page {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 5px 12px;
+  padding: 6px 12px;
   border-bottom: 1px solid var(--border);
   background: color-mix(in srgb, var(--soft) 45%, var(--vscode-editor-background));
   font-size: 11.5px;
@@ -165,6 +186,11 @@ body.gg-page {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.gg-stats-info {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 
 .gg-pill-mini {
@@ -206,12 +232,30 @@ body.gg-page {
   overflow: hidden;
 }
 
-.gg-table-head {
+.gg-history {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scroll-padding-top: 28px;
+  --gg-graph-w: 62px;
+  --gg-columns: var(--gg-graph-w) minmax(175px, 1fr) 143px 82px 80px;
+  --gg-min-width: calc(var(--gg-graph-w) + 498px);
+}
+
+.gg-table-head,
+.gg-row {
   display: grid;
-  grid-template-columns: var(--gg-graph-w, 120px) minmax(240px, 1fr) 150px 110px 84px;
+  grid-template-columns: var(--gg-columns);
+  min-width: var(--gg-min-width);
   align-items: center;
-  height: 26px;
   padding: 0 12px 0 6px;
+}
+
+.gg-table-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: 28px;
   border-bottom: 1px solid var(--border);
   background: var(--vscode-sideBar-background, var(--vscode-editor-background));
   color: var(--muted);
@@ -220,48 +264,56 @@ body.gg-page {
   text-transform: uppercase;
   letter-spacing: 0.04em;
   user-select: none;
-  flex-shrink: 0;
 }
 
 .gg-rows {
-  flex: 1;
-  overflow-y: auto;
-  overflow-x: hidden;
   outline: none;
 }
 
 .gg-row {
-  display: grid;
-  grid-template-columns: var(--gg-graph-w, 120px) minmax(240px, 1fr) 150px 110px 84px;
-  align-items: center;
-  height: 30px;
-  padding: 0 12px 0 6px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 38%, transparent);
+  --gg-row-bg: var(--vscode-editor-background);
+  box-sizing: border-box;
+  height: var(--gg-row-height);
+  content-visibility: auto;
+  contain-intrinsic-block-size: var(--gg-row-height);
+  background: var(--gg-row-bg);
+  box-shadow: inset 0 -1px color-mix(in srgb, var(--border) 27%, transparent);
   cursor: pointer;
   user-select: none;
 }
 
 .gg-row:hover {
-  background: var(--vscode-list-hoverBackground, var(--soft));
+  --gg-row-bg: var(--vscode-list-hoverBackground, color-mix(in srgb, var(--fg) 6%, var(--vscode-editor-background)));
 }
 
 .gg-row.selected {
-  background: var(--vscode-list-activeSelectionBackground, color-mix(in srgb, var(--accent) 26%, transparent));
+  --gg-row-bg: var(--vscode-list-activeSelectionBackground, color-mix(in srgb, var(--accent) 25%, var(--vscode-editor-background)));
+  box-shadow: inset 2px 0 var(--vscode-focusBorder, var(--apo-cyan));
   color: var(--vscode-list-activeSelectionForeground, var(--fg));
 }
 
-.gg-row.compare-a,
+.gg-rows:focus-visible .gg-row.selected {
+  outline: 1px solid var(--focus);
+  outline-offset: -1px;
+}
+
+.gg-row.compare-a {
+  --gg-row-bg: color-mix(in srgb, var(--apo-cyan) 17%, var(--vscode-editor-background));
+  box-shadow: inset 3px 0 var(--apo-cyan);
+}
+
 .gg-row.compare-b {
-  box-shadow: inset 3px 0 0 var(--apo-purple);
-  background: color-mix(in srgb, var(--apo-purple) 14%, transparent);
+  --gg-row-bg: color-mix(in srgb, var(--apo-purple) 21%, var(--vscode-editor-background));
+  box-shadow: inset 3px 0 var(--apo-purple);
 }
 
 .gg-row.uncommitted {
-  background: color-mix(in srgb, var(--warn) 7%, transparent);
+  --gg-row-bg: color-mix(in srgb, var(--warn) 7%, var(--vscode-editor-background));
 }
 
 .gg-row.uncommitted.selected {
-  background: color-mix(in srgb, var(--warn) 22%, var(--vscode-editor-background));
+  --gg-row-bg: color-mix(in srgb, var(--warn) 22%, var(--vscode-editor-background));
+  color: var(--fg);
 }
 
 .gg-row.is-head .gg-subject {
@@ -269,26 +321,56 @@ body.gg-page {
 }
 
 .gg-col-graph {
-  height: 30px;
+  height: var(--gg-row-height);
   display: flex;
   align-items: center;
   overflow: visible;
 }
 
-/* no cabeçalho a coluna do grafo não pode ter a altura da linha (30px), senão desalinha os títulos */
+/* O cabeçalho tem sua própria altura. */
 .gg-table-head .gg-col-graph {
   height: auto;
 }
 
 .gg-svg {
   display: block;
+  flex: none;
   overflow: visible;
 }
 
+.gg-edge {
+  fill: none;
+  stroke-width: 2;
+}
+
+.gg-node {
+  fill: var(--gg-row-bg);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.gg-node-dot {
+  stroke: var(--gg-row-bg);
+  stroke-width: 1.2;
+}
+
+.gg-node-ring {
+  fill: none;
+  stroke-width: 1.5;
+  opacity: 0;
+}
+
+.gg-node-ring.gg-head-ring {
+  opacity: .62;
+}
+
+.gg-row:is(.selected, .compare-a, .compare-b) .gg-node-ring {
+  opacity: 1;
+}
 .gg-col-desc {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
   padding-right: 10px;
 }
@@ -298,7 +380,7 @@ body.gg-page {
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
-  max-width: 48%;
+  max-width: 44%;
   overflow: hidden;
 }
 
@@ -360,6 +442,7 @@ body.gg-page {
   overflow: hidden;
   text-overflow: ellipsis;
   font-size: 12.5px;
+  min-width: 0;
 }
 
 .gg-col-author {
@@ -494,6 +577,14 @@ body.gg-page {
   flex: 1;
   min-height: 0;
   overflow: hidden;
+}
+
+.gg-detail-status {
+  grid-column: 1 / -1;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  color: var(--muted);
 }
 
 .gg-detail-info {
@@ -814,18 +905,43 @@ body.gg-page {
 }
 
 @media (max-width: 820px) {
-  .gg-table-head,
-  .gg-row {
-    grid-template-columns: var(--gg-graph-w, 96px) minmax(180px, 1fr) 90px 72px;
+  .gg-history {
+    --gg-columns: var(--gg-graph-w) minmax(145px, 1fr) 64px 69px;
+    --gg-min-width: calc(var(--gg-graph-w) + 296px);
   }
   .gg-col-author {
     display: none;
   }
   .gg-detail-body {
     grid-template-columns: 1fr;
+    overflow-y: auto;
   }
   .gg-detail-info {
     border-right: none;
     border-bottom: 1px solid var(--border);
+  }
+  .gg-detail-info,
+  .gg-detail-files {
+    overflow: visible;
+  }
+}
+
+@media (max-width: 520px) {
+  .gg-history {
+    --gg-columns: var(--gg-graph-w) minmax(115px, 1fr) 66px;
+    --gg-min-width: calc(var(--gg-graph-w) + 199px);
+  }
+  .gg-col-date {
+    display: none;
+  }
+  .gg-toolbar,
+  .gg-meta-bar {
+    padding-inline: 8px;
+  }
+  .gg-input {
+    width: clamp(155px, 53vw, 240px);
+  }
+  .gg-refs {
+    max-width: 39%;
   }
 }

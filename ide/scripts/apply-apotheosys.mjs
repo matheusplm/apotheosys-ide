@@ -203,7 +203,10 @@ function copyExtensionBuiltin() {
 		'node_modules',
 		'.vscode-test',
 		'.apotheosys',
-		'.claude'
+		'.claude',
+		'.agents',
+		'.codex',
+		'.aws'
 	]);
 
 	fs.rmSync(destDir, { recursive: true, force: true });
@@ -223,6 +226,7 @@ function copyExtensionBuiltin() {
 			if (entry.isFile() && entry.name.toLowerCase().endsWith('.vsix')) {
 				continue;
 			}
+			if (entry.isFile() && (entry.name === '.env' || entry.name.startsWith('.env.'))) continue;
 
 			const srcPath = path.join(srcCurrent, entry.name);
 			const destPath = path.join(destCurrent, entry.name);
@@ -483,6 +487,12 @@ function main() {
 	const icoAsset = applyIcons();
 	const themeDir = copyThemeBuiltin();
 	const lowMemoryPatch = patchLowMemoryBuild();
+	const installerPatch = replaceOnce(
+		path.join(vscodeDir, 'build', 'win32', 'code.iss'),
+		'Excludes: "\\CodeSignSummary*.md,',
+		'Excludes: "\\debug.log,\\resources\\app\\.apotheosys-backup-*,\\resources\\app\\.apotheosys-backup-*\\*,\\CodeSignSummary*.md,',
+		'\\resources\\app\\.apotheosys-backup-*'
+	);
 
 	console.log('Patches da Apotheosys IDE aplicados com sucesso:');
 	console.log(`- product.json mesclado (base preservada em ${path.basename(product.basePath)})`);
@@ -498,6 +508,7 @@ function main() {
 	console.log(`- extensao built-in copiada: ${extResult.copiedFiles} arquivos em extensions/apotheosys`);
 	console.log(`- tema built-in: ${path.relative(vscodeDir, themeDir)}`);
 	console.log(`- build com pouca memoria: ${lowMemoryPatch}`);
+	console.log(`- exclusoes do instalador: ${installerPatch}`);
 	if (icoAsset) {
 		console.log(`- icone aplicado: ${path.relative(ideDir, icoAsset)} -> resources/win32/code.ico`);
 	}

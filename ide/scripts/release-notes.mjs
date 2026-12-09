@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { installerNames } from './artifact-names.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const require = createRequire(import.meta.url);
@@ -15,7 +16,7 @@ const { changelogSection, compareVersions, parseVersion } = require(path.join(ro
 // since: a última versão PUBLICADA. As notas juntam todas as seções depois dela até esta, para quem
 // pula versões (ou quando uma tag saiu sem release) ver tudo o que mudou.
 function sectionsSince(changelog, version, since) {
-	const versions = [...String(changelog || '').matchAll(/^##\s+v?(\d+\.\d+\.\d+)\b/gm)].map((m) => m[1]);
+	const versions = [...String(changelog || '').matchAll(/^##\s+v?(\S+)/gm)].map((m) => m[1]).filter(parseVersion);
 	// sem a última publicada (ou inválida): só a seção desta versão
 	const from = since && parseVersion(since) ? since : null;
 	const wanted = versions.filter((v) => (from ? compareVersions(v, version) <= 0 && compareVersions(v, from) > 0 : v === version));
@@ -33,6 +34,8 @@ export function releaseNotes(version, changelog, since) {
 	if (!section) {
 		return null;
 	}
+	const beta = version.includes('-');
+	const names = installerNames(version);
 	return [
 		`## Apotheosys v${version}`,
 		'',
@@ -46,11 +49,13 @@ export function releaseNotes(version, changelog, since) {
 		'',
 		'| Você usa | Baixe | Como instalar |',
 		'|---|---|---|',
-		'| Windows | `ApotheosysIDE-Setup-x64.exe` | Rode o instalador (não precisa de administrador). |',
-		'| Linux x64 | nada: é um comando só | `curl -fsSL https://raw.githubusercontent.com/matheusplm/apotheosys-ide/main/install.sh \\| bash` (sem sudo; rodar de novo atualiza). |',
+		`| Windows | \`${names.user}\` | Rode o instalador (não precisa de administrador). |`,
+		beta
+			? `| Linux x64 | \`${names.linux}\` | Extraia o pacote e execute \`./bin/apotheosys\`. |`
+			: '| Linux x64 | nada: é um comando só | `curl -fsSL https://raw.githubusercontent.com/matheusplm/apotheosys-ide/main/install.sh \\| bash` (sem sudo; rodar de novo atualiza). |',
 		`| Só a extensão, no seu VS Code | \`apotheosys-${version}.vsix\` | Comando "Extensions: Install from VSIX..." e recarregue a janela. |`,
 		'',
-		'Quem já usa recebe o aviso dentro do Apotheosys, com o botão Baixar.',
+		beta ? 'Prévia para teste com instalação manual.' : 'Quem já usa recebe o aviso dentro do Apotheosys, com o botão Baixar.',
 		'',
 	].join('\n');
 }

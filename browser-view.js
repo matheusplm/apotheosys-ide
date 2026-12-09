@@ -41,12 +41,15 @@ class BrowserSideView {
     this.view = null;
     this.autoOpened = false;
     this.integrated = null;
+    this.stateRequest = 0;
   }
 
   async hasIntegrated() {
     if (this.integrated === null) {
-      const cmds = await vscode.commands.getCommands(true);
-      this.integrated = cmds.includes(OPEN_CMD);
+      this.integrated = vscode.commands.getCommands(true).then((cmds) => cmds.includes(OPEN_CMD)).catch((error) => {
+        this.integrated = null;
+        throw error;
+      });
     }
     return this.integrated;
   }
@@ -71,22 +74,29 @@ class BrowserSideView {
     }
     if (integrated) {
       await vscode.commands.executeCommand(OPEN_CMD, url ? { url } : undefined);
+      this.autoOpened = true;
     } else if (url) {
-      await vscode.env.openExternal(vscode.Uri.parse(url));
+      const opened = await vscode.env.openExternal(vscode.Uri.parse(url));
+      if (!opened) throw new Error('O sistema não abriu o endereço');
     } else {
       vscode.window.showInformationMessage('O navegador integrado só existe na Apotheosys IDE. Digite um endereço para abrir.');
       return;
     }
     await this.remember(url);
-    this.post();
+    await this.post();
+    return true;
   }
 
   async post() {
-    if (!this.view) return;
-    this.view.webview.postMessage({
+    const view = this.view;
+    if (!view || view.visible === false) return;
+    const id = ++this.stateRequest;
+    const integrated = await this.hasIntegrated();
+    if (id !== this.stateRequest || view !== this.view || view.visible === false) return;
+    view.webview.postMessage({
       type: 'state',
       recent: this.recent(),
-      integrated: await this.hasIntegrated(),
+      integrated,
       profiles: safe(() => profiles.listProfiles(), []),
       extensions: safe(() => profiles.listExtensions(), []),
     });
@@ -99,11 +109,13 @@ class BrowserSideView {
 
   async switchProfile(name) {
     profiles.setProfile(name || '');
+    const selected = profiles.activeProfile();
+    await this.post();
     const pick = await vscode.window.showInformationMessage(
       `Perfil do navegador: ${name || profiles.DEFAULT_PROFILE}. Abra uma nova aba para entrar nele; as abas já abertas seguem no perfil anterior.`,
       'Abrir nova aba'
     );
-    if (pick === 'Abrir nova aba') await this.reopenBrowser();
+    if (pick === 'Abrir nova aba' && profiles.activeProfile() === selected) await this.reopenBrowser();
     return this.post();
   }
 
@@ -171,7 +183,11 @@ class BrowserSideView {
       try {
         if (!m || typeof m !== 'object') return;
         if (m.type === 'ready') return this.post();
-        if (m.type === 'open') return this.open(m.url);
+        if (m.type === 'open') {
+          const opened = await this.open(m.url);
+          if (opened && m.input && this.view === view) view.webview.postMessage({ type: 'opened', input: m.input });
+          return;
+        }
         if (m.type === 'tabs') {
           if (await this.hasIntegrated()) await vscode.commands.executeCommand(LIST_CMD);
           return;
@@ -187,16 +203,19 @@ class BrowserSideView {
         if (m.type === 'importChrome') return this.importFromChrome();
         if (m.type === 'removeExtension') return this.removeExtension(m.path);
       } catch (e) {
-        vscode.window.showErrorMessage(`Navegador: ${e.message}`);
+        vscode.window.showErrorMessage(`Navegador: ${e.message}. Confira o endereço e tente novamente.`);
       }
     });
     view.onDidChangeVisibility(() => {
-      if (view.visible) this.autoOpen();
+      if (view.visible) {
+        this.autoOpen().catch(() => {});
+        this.post().catch(() => {});
+      }
     });
     view.onDidDispose(() => {
       if (this.view === view) this.view = null;
     });
-    this.autoOpen();
+    this.autoOpen().catch(() => {});
   }
 
   html(webview, media) {

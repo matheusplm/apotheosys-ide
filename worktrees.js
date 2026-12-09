@@ -217,11 +217,17 @@ class WorktreeManager {
       timeoutMs: 15000,
     });
     if (applyRes.code !== 0) {
-      return { ok: false, error: (applyRes.err || 'falha ao aplicar alterações do worktree').trim() };
+      return { ok: false, conflict: true, error: (applyRes.err || 'falha ao aplicar alterações do worktree').trim(), branch: wt.branch };
     }
 
-    await this.discard(wt.id);
-    return { ok: true, applied: true, id: wt.id, branch: wt.branch };
+    let warning;
+    try {
+      const removed = await this.discard(wt.id);
+      if (!removed.ok) warning = removed.error;
+    } catch (error) {
+      warning = error.message;
+    }
+    return { ok: true, applied: true, id: wt.id, branch: wt.branch, ...(warning ? { warning } : {}) };
   }
 
   async discard(id) {

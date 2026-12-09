@@ -33,6 +33,8 @@ const QUESTION_START =
   /^\s*(como|o que|qual|quais|onde|por ?qu[eê]|quando|quem|quanto|ser[aá] que|existe|tem como|d[aá] (pra|para)|me (explica|explique|mostra|diz|fala|conta)|explica|explique|entend)/i;
 const EXPLAIN = /(expli[cq]|entend|o que (é|e|faz|significa)|como (funciona|é|e|t[aá]|est[aá])|por ?qu[eê]|resum|\bme (mostra|diz|fala|conta)\b)/i;
 const FAST = /(\bbusc|procur|\bach(e|ar)\b|\bonde\b|\blist|resum|expli[cq]|o que (é|e|faz)|\bleia\b|\bler\b|\bmape|\bmostr|\bqual\b|\bquais\b|quantos|tradu)/i;
+const READ_ONLY = /\b(?:(?:s[oó]|apenas|somente)\s+leitura|(?:n[aã]o|sem)\s+(?:alter\w*|edit\w*|modific\w*|mud\w*|grav\w*|escrev\w*|execut\w*|rod\w*))/gi;
+const PROJECT_LOOKUP = /\b(?:arquivo|pasta|s[ií]mbolo|constante|projeto|reposit[oó]rio|localize|encontre|leia|abra|onde\s+(?:fica|est[aá])\s+(?:a|o)\s+(?:fun[cç][aã]o|login|componente)|onde\s+\w+\s+[ée]\s+(?:usad[oa]|chamad[oa]))\b|[a-z0-9_-]\.(?:[cm]?[jt]sx?|py|rs|go|json|md)\b/i;
 const FORCE = /(?:^|\s)@(claude|codex|gpt|gemini|agyc|agy|antigravity)\b/i;
 const MAX_CONTEXT = 12000;
 const MAX_ENTRY = 3000;
@@ -64,7 +66,8 @@ function classify(text, previous) {
   const shortFollow = !!previous && previous !== 'rapido' && t.trim().length <= SHORT_FOLLOWUP;
   const question = QUESTION_START.test(t) || (/\?\s*$/.test(t.trim()) && !shortFollow);
   const explain = EXPLAIN.test(t);
-  const action = ACTION.test(t);
+  const readIntent = t.replace(READ_ONLY, ' ');
+  const action = ACTION.test(readIntent);
   if (REVIEW.test(t)) return { tier: 'critico', reason: 'revisão ou decisão difícil' };
   if (CRIT_TOPIC.test(t)) {
     if (action) return { tier: 'critico', reason: 'mudança em arquitetura ou segurança' };
@@ -73,8 +76,8 @@ function classify(text, previous) {
     return { tier: 'critico', reason: 'tema de arquitetura ou segurança' };
   }
   if (action) return { tier: 'construcao', reason: 'implementação ou mudança no código' };
-  if (question || explain) return { tier: 'rapido', reason: 'pergunta, leitura ou explicação' };
-  if (BUILD.test(t)) return { tier: 'construcao', reason: 'trabalho no código' };
+  if (question || explain || (readIntent !== t && PROJECT_LOOKUP.test(t))) return { tier: 'rapido', reason: 'pergunta, leitura ou explicação' };
+  if (BUILD.test(readIntent)) return { tier: 'construcao', reason: 'trabalho no código' };
   if (FAST.test(t)) return { tier: 'rapido', reason: 'busca, leitura ou resumo' };
   if (previous && previous !== 'rapido' && t.trim().length <= SHORT_FOLLOWUP) return { tier: previous, reason: 'continuação do pedido anterior' };
   if (t.length > 600) return { tier: 'construcao', reason: 'pedido longo' };
@@ -298,7 +301,8 @@ class UnifiedEngine {
     const ranked = this.balanced(tier, avail);
     const gap = this.lastTier ? Math.abs(TIERS.indexOf(tier) - TIERS.indexOf(this.lastTier)) : 0;
     const prev = stickTo || this.lastEngine;
-    const sticky = prev && avail.includes(prev) && !this.exhausted(prev, now) && (stickTo ? true : gap < 2 && this.hasHeadroom(prev));
+    const continuing = reason === 'continuação do pedido anterior';
+    const sticky = prev && avail.includes(prev) && !this.exhausted(prev, now) && (stickTo || continuing || (gap < 2 && this.hasHeadroom(prev)));
     if (sticky && !forced && !this.pinned) push(prev, 'segue com a mesma IA da conversa');
     ranked.forEach((id) => push(id, reason));
     avail.forEach((id) => push(id, 'reserva'));
@@ -369,9 +373,10 @@ class UnifiedEngine {
       parts.push(
         `[Apotheosys: você faz parte de um time de IAs que atende o usuário como uma só. Contexto compartilhado do que aconteceu ${fresh ? 'nesta conversa' : 'desde a sua última participação'}, sem repetir para o usuário:]\n${lines.join('\n')}`
       );
-    if (partial && (partial.text || (partial.files && partial.files.length))) {
+    if (partial && (partial.text || partial.files?.length || partial.commands?.length)) {
       const done = partial.files && partial.files.length ? `\nArquivos que ela já alterou: ${partial.files.join(', ')}` : '';
-      parts.push(`[Apotheosys: ${ENGINE_NAME[partial.engine] || 'a IA anterior'} parou no meio deste pedido (${partial.reason}). Continue de onde parou sem repetir o que já foi dito:]\n${clip(partial.text, MAX_ENTRY)}${done}`);
+      const commands = partial.commands?.length ? `\nComandos com conclusão confirmada: ${partial.commands.join('; ')}` : '';
+      parts.push(`[Apotheosys: ${ENGINE_NAME[partial.engine] || 'a IA anterior'} parou no meio deste pedido (${partial.reason}). Continue de onde parou sem repetir o que já foi dito. Confira o estado atual dos arquivos e evite repetir operações já concluídas:]\n${clip(partial.text, MAX_ENTRY)}${done}${commands}`);
     }
     return parts.length ? parts.join('\n\n') : null;
   }
@@ -384,6 +389,9 @@ class UnifiedEngine {
     const u = ev.update;
     if (u && u.kind === 'edit' && Array.isArray(u.locations) && this.turn && this.turn.files) {
       u.locations.forEach((l) => l && l.path && this.turn.files.add(String(l.path)));
+    }
+    if (u?.kind === 'execute' && u.rawOutput?.exitCode === 0 && typeof u.rawInput?.command === 'string' && this.turn?.commands?.size < 12) {
+      this.turn.commands.add(clip(u.rawInput.command, 180));
     }
     if (ev.update) this.emitUpdate(ev.update);
     if (req && req.onEvent) req.onEvent(ev);
@@ -426,7 +434,7 @@ class UnifiedEngine {
       throw err;
     }
     const ctrl = new AbortController();
-    const turn = { ctrl, tried: [], files: new Set() };
+    const turn = { ctrl, tried: [], files: new Set(), commands: new Set() };
     this.turn = turn;
     const onOuterAbort = () => ctrl.abort();
     if (r.signal) {
@@ -496,7 +504,7 @@ class UnifiedEngine {
           if (limit && this.opts.onLimit) this.opts.onLimit(id, QUOTA_OF[id], e.message);
           this.log(`[unificado] ${ENGINE_NAME[id]} ${reason}: ${e.message}\n`);
           const touched = [...turn.files];
-          if (e.partial || touched.length) partial = { engine: id, text: [partial && partial.text, e.partial].filter(Boolean).join('\n'), reason, files: touched };
+          if (e.partial || touched.length || turn.commands.size) partial = { engine: id, text: [partial && partial.text, e.partial].filter(Boolean).join('\n'), reason, files: touched, commands: [...turn.commands] };
           else if (partial) partial = { ...partial, reason };
         }
       }
@@ -561,4 +569,4 @@ class UnifiedEngine {
   }
 }
 
-module.exports = { UnifiedEngine, TIERS, TIER_NAME, PREFERENCE, DEFAULT_MODELS, classify, forcedEngine, modelsFromChoices, routingText, encodeResume, decodeResume };
+module.exports = { UnifiedEngine, TIERS, TIER_NAME, PREFERENCE, DEFAULT_MODELS, classify, forcedEngine, modelsFromChoices, routingText, encodeResume, decodeResume, PROJECT_LOOKUP };

@@ -62,7 +62,37 @@ test('computeGraphLayout gera raias, curvas de merge e mantem continuidade', () 
   const c2Row = rows.find((r) => r.hash === 'c2');
   assert.notEqual(f1Row.graph.col, c2Row.graph.col);
   const c1Row = rows.find((r) => r.hash === 'c1');
-  assert.equal(c1Row.graph.incoming.length, 1);
+  assert.equal(c1Row.graph.col, c2Row.graph.col);
+  assert.equal(c1Row.graph.color, c2Row.graph.color);
+  assert.deepEqual(c1Row.graph.incoming.map((edge) => edge.fromCol), [c2Row.graph.col, f1Row.graph.col]);
+  assert.equal(rows[1].graph.incoming[0].dashed, true);
+
+  for (let i = 1; i < rows.length; i++) {
+    const previous = rows[i - 1].graph;
+    const current = rows[i].graph;
+    const outgoingColumns = new Set([...previous.outgoing.map((edge) => edge.toCol), ...previous.passThrough.map((lane) => lane.col)]);
+    const incomingColumns = new Set([...current.incoming.map((edge) => edge.fromCol), ...current.passThrough.map((lane) => lane.col)]);
+    assert.deepEqual(outgoingColumns, incomingColumns);
+  }
+});
+
+test('computeGraphLayout reserva raias só para ancestrais à frente em um histórico filtrado', () => {
+  const commits = [
+    { hash: 'merge', parents: ['main', 'branch'] },
+    { hash: 'main', parents: ['oculto'] },
+    { hash: 'branch', parents: ['main', 'outro-oculto'] },
+  ];
+
+  const visible = gitData.computeGraphLayout(commits, { visibleOnly: true });
+  assert.deepEqual(visible.rows[0].graph.outgoing.map((edge) => edge.toCol), [0, 1]);
+  assert.deepEqual(visible.rows[1].graph.outgoing, []);
+  assert.deepEqual(visible.rows[2].graph.outgoing, []);
+  assert.deepEqual(visible.rows[2].graph.passThrough, []);
+
+  const firstParent = gitData.computeGraphLayout(commits.slice(0, 2), { firstParent: true });
+  assert.equal(firstParent.maxCols, 1);
+  assert.deepEqual(firstParent.rows[0].parents, ['main', 'branch']);
+  assert.equal(firstParent.rows[0].graph.outgoing.length, 1);
 });
 
 test('getGraphData, detalhes, comparacao e acoes git funcionam em repositorio real', async () => {
@@ -95,6 +125,7 @@ test('getGraphData, detalhes, comparacao e acoes git funcionam em repositorio re
     assert.ok(graph.branches.some((b) => b.name === 'feat/demo'));
     assert.ok(graph.tags.some((t) => t.name === 'v0.1.0'));
     assert.ok(graph.maxCols >= 2);
+    assert.ok(graph.commits.some((c) => c.refs.some((r) => r.name === 'feat/demo' && r.type === 'branch')));
 
     const uncDetails = await gitData.getCommitDetails(dir, gitData.UNCOMMITTED_HASH);
     assert.equal(uncDetails.isUncommitted, true);
@@ -103,6 +134,11 @@ test('getGraphData, detalhes, comparacao e acoes git funcionam em repositorio re
 
     const mergeCommit = graph.commits.find((c) => c.isMerge);
     assert.ok(mergeCommit, 'commit de merge deve aparecer no grafo');
+    const firstParentGraph = await gitData.getGraphData(dir, { branch: '__CURRENT__', firstParent: true });
+    const firstParentMerge = firstParentGraph.commits.find((c) => c.hash === mergeCommit.hash);
+    assert.equal(firstParentMerge.parents.length, 2);
+    assert.equal(firstParentMerge.graph.outgoing.length, 1);
+    assert.equal(firstParentGraph.maxCols, 1);
     const mergeDet = await gitData.getCommitDetails(dir, mergeCommit.hash);
     assert.ok(mergeDet.files.some((f) => f.path === 'app.js'));
 

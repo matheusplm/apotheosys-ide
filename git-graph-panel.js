@@ -80,8 +80,14 @@ class GitGraphPanel {
       limit: 150,
     };
     this.watchers = [];
+    this.watchEpoch = 0;
     this.refreshTimer = null;
-    this.loading = false;
+    this.refreshWhenVisible = false;
+    this.graphRequest = 0;
+    this.graphAbort = null;
+    this.detailsRequest = 0;
+    this.graphPage = null;
+    this.commitCache = new Map();
   }
 
   workspacePaths() {
@@ -113,10 +119,18 @@ class GitGraphPanel {
     this.panel.webview.onDidReceiveMessage((m) =>
       this.onMessage(m).catch((e) => this.post({ type: 'toast', ok: false, message: e && e.message ? e.message : String(e) }))
     );
+    this.panel.onDidChangeViewState(({ webviewPanel }) => {
+      if (webviewPanel.visible && this.refreshWhenVisible) this.refresh(true);
+    });
     this.panel.onDidDispose(() => {
+      this.graphRequest++;
+      this.graphAbort?.abort();
+      this.detailsRequest++;
+      this.graphPage = null;
       this.clearWatchers();
       if (this.refreshTimer) clearTimeout(this.refreshTimer);
       this.refreshTimer = null;
+      this.refreshWhenVisible = false;
       this.panel = null;
     });
   }
@@ -126,6 +140,7 @@ class GitGraphPanel {
   }
 
   clearWatchers() {
+    this.watchEpoch++;
     for (const w of this.watchers) {
       try {
         w.dispose();
@@ -134,23 +149,30 @@ class GitGraphPanel {
     this.watchers = [];
   }
 
-  watchRepo(repoPath) {
+  async watchRepo(repoPath) {
     this.clearWatchers();
+    const epoch = this.watchEpoch;
     if (!repoPath || !fs.existsSync(repoPath)) return;
     const trigger = () => {
       if (this.refreshTimer) clearTimeout(this.refreshTimer);
       this.refreshTimer = setTimeout(() => {
         this.refreshTimer = null;
-        this.refresh(true);
+        if (this.panel?.visible) this.refresh(true);
+        else if (this.panel) this.refreshWhenVisible = true;
       }, 450);
     };
     try {
-      const gitPattern = new vscode.RelativePattern(repoPath, '.git/{HEAD,index,FETCH_HEAD,MERGE_HEAD,ORIG_HEAD,packed-refs,refs/**,logs/HEAD}');
-      const gitWatcher = vscode.workspace.createFileSystemWatcher(gitPattern);
-      gitWatcher.onDidChange(trigger);
-      gitWatcher.onDidCreate(trigger);
-      gitWatcher.onDidDelete(trigger);
-      this.watchers.push(gitWatcher);
+      const panel = this.panel;
+      const locations = await gitData.gitWatchPaths(repoPath);
+      if (!panel || this.panel !== panel || this.currentRepo !== repoPath || this.watchEpoch !== epoch) return;
+      for (const location of locations) {
+        const gitPattern = new vscode.RelativePattern(location, '{HEAD,index,FETCH_HEAD,MERGE_HEAD,ORIG_HEAD,packed-refs,refs/**,logs/HEAD}');
+        const gitWatcher = vscode.workspace.createFileSystemWatcher(gitPattern);
+        gitWatcher.onDidChange(trigger);
+        gitWatcher.onDidCreate(trigger);
+        gitWatcher.onDidDelete(trigger);
+        this.watchers.push(gitWatcher);
+      }
     } catch {}
   }
 
@@ -178,26 +200,61 @@ class GitGraphPanel {
     return this.repos;
   }
 
-  async refresh(silent, force) {
+  async refresh(silent, force, more = false) {
     if (!this.panel) return;
+    this.refreshWhenVisible = false;
+    this.graphAbort?.abort();
+    const controller = new AbortController();
+    this.graphAbort = controller;
+    const request = ++this.graphRequest;
     if (!silent) this.post({ type: 'loading', loading: true });
     try {
       await this.ensureRepos(force);
+      if (request !== this.graphRequest) return;
       if (!this.currentRepo) {
         this.post({ type: 'empty', message: 'Nenhum repositório Git encontrado na pasta aberta.' });
         return;
       }
-      const data = await gitData.getGraphData(this.currentRepo, this.filters);
+      const repo = this.currentRepo;
+      const filters = { ...this.filters };
+      const key = JSON.stringify([repo, filters]);
+      const previous = this.graphPage?.key === key ? this.graphPage : null;
+      const count = Math.max(filters.limit, previous?.count || 0) + (more && previous ? 150 : 0);
+      const page = async (limit, skip, metadata) => gitData.getGraphData(repo, {
+        ...filters, limit, skip, previous: metadata, layout: false, signal: controller.signal,
+      });
+      let data = more && previous ? previous.data : await page(Math.min(count, 1000), 0);
+      if (request !== this.graphRequest) return;
+      // Revalidate the displayed history on refresh and request only the next page on scroll.
+      let commits = [...data.commits];
+      let loaded = more && previous ? previous.count : Math.min(count, 1000);
+      while (data.hasMore && loaded < count) {
+        const size = Math.min(1000, count - loaded);
+        const next = await page(size, data.nextSkip, data);
+        if (request !== this.graphRequest) return;
+        if (next.nextSkip <= data.nextSkip) {
+          data = { ...data, hasMore: false };
+          break;
+        }
+        commits.push(...next.commits);
+        data = next;
+        loaded += size;
+      }
+      const unique = [...new Map(commits.map((commit) => [commit.hash, commit])).values()];
+      const graph = gitData.computeGraphLayout(unique, { firstParent: filters.firstParent, visibleOnly: Boolean(filters.search || filters.fileFilter) });
+      data = { ...data, commits: graph.rows, maxCols: graph.maxCols };
+      this.graphPage = { key, count: loaded, data };
       this.post({
         type: 'graphData',
         repos: this.repos,
-        filters: this.filters,
+        filters,
         data,
       });
     } catch (e) {
-      this.post({ type: 'toast', ok: false, message: e && e.message ? e.message : String(e) });
+      if (request === this.graphRequest) this.post({ type: 'graphError', message: e && e.message ? e.message : String(e) });
     } finally {
-      if (!silent) this.post({ type: 'loading', loading: false });
+      if (this.graphAbort === controller) this.graphAbort = null;
+      if (request === this.graphRequest) this.post({ type: 'loading', loading: false });
     }
   }
 
@@ -241,6 +298,7 @@ class GitGraphPanel {
 
       case 'selectRepo':
         if (m.repo && this.repos.some((r) => r.path === m.repo)) {
+          this.detailsRequest++;
           this.currentRepo = m.repo;
           this.filters.branch = '__ALL__';
           this.filters.limit = 150;
@@ -259,21 +317,41 @@ class GitGraphPanel {
         return;
 
       case 'loadMore':
-        this.filters.limit = Math.min(1000, (this.filters.limit || 150) + 150);
-        await this.refresh();
+        await this.refresh(false, false, true);
         return;
 
       case 'commitDetails': {
         if (!repo) return;
-        const details = await gitData.getCommitDetails(repo, String(m.hash || ''));
-        this.post({ type: 'commitDetails', details });
+        const hash = String(m.hash || '');
+        const id = ++this.detailsRequest;
+        const key = JSON.stringify([repo, hash]);
+        const cached = hash !== gitData.UNCOMMITTED_HASH && this.commitCache.get(key);
+        const reply = { type: 'commitDetails', hash };
+        try {
+          reply.details = cached || await gitData.getCommitDetails(repo, hash);
+          if (!cached && reply.details && hash !== gitData.UNCOMMITTED_HASH) {
+            if (this.commitCache.size >= 100) this.commitCache.delete(this.commitCache.keys().next().value);
+            this.commitCache.set(key, reply.details);
+          }
+        } catch (error) {
+          reply.error = error.message || 'Não foi possível carregar o commit.';
+        }
+        if (id === this.detailsRequest && repo === this.currentRepo) this.post(reply);
         return;
       }
 
       case 'compareCommits': {
         if (!repo) return;
-        const diff = await gitData.compareCommits(repo, String(m.fromHash || ''), String(m.toHash || ''));
-        this.post({ type: 'compareDetails', details: diff });
+        const id = ++this.detailsRequest;
+        const fromHash = String(m.fromHash || '');
+        const toHash = String(m.toHash || '');
+        const reply = { type: 'compareDetails', fromHash, toHash };
+        try {
+          reply.details = await gitData.compareCommits(repo, fromHash, toHash);
+        } catch (error) {
+          reply.error = error.message || 'Não foi possível comparar os commits.';
+        }
+        if (id === this.detailsRequest && repo === this.currentRepo) this.post(reply);
         return;
       }
 
@@ -626,9 +704,9 @@ class GitGraphPanel {
       </div>
     </div>
     <div class="gg-group gg-toggles">
-      <button id="gg-t-remotes" class="gg-toggle on" title="Mostrar branches remotas">Remotes</button>
-      <button id="gg-t-stashes" class="gg-toggle on" title="Mostrar stashes no grafo">Stashes</button>
-      <button id="gg-t-first" class="gg-toggle" title="Mostrar somente primeira linha (--first-parent)">1ª linha</button>
+      <button id="gg-t-remotes" class="gg-toggle on" aria-pressed="true" title="Incluir branches remotas">Remotas</button>
+      <button id="gg-t-stashes" class="gg-toggle on" aria-pressed="true" title="Mostrar stashes no grafo">Stashes</button>
+      <button id="gg-t-first" class="gg-toggle" aria-pressed="false" title="Seguir somente o primeiro pai de cada merge">Primeiro pai</button>
     </div>
     <div class="gg-group gg-actions">
       <button id="gg-btn-fetch" class="btn small" title="Buscar atualizações do remoto (git fetch)">Fetch</button>
@@ -652,18 +730,20 @@ class GitGraphPanel {
 
   <main class="gg-workspace">
     <section class="gg-list-pane" id="gg-list-pane">
-      <div class="gg-table-head">
-        <div class="gg-col-graph" id="gg-col-graph-head">Grafo</div>
-        <div class="gg-col-desc">Descrição</div>
-        <div class="gg-col-author">Autor</div>
-        <div class="gg-col-date">Data</div>
-        <div class="gg-col-hash">Hash</div>
+      <div id="gg-history" class="gg-history">
+        <div class="gg-table-head">
+          <div class="gg-col-graph" id="gg-col-graph-head">Grafo</div>
+          <div class="gg-col-desc">Commit</div>
+          <div class="gg-col-author">Autor</div>
+          <div class="gg-col-date">Data</div>
+          <div class="gg-col-hash">Hash</div>
+        </div>
+        <div id="gg-rows" class="gg-rows" role="listbox" tabindex="0" aria-label="Lista de commits"></div>
+        <div id="gg-empty" class="gg-empty" hidden></div>
       </div>
-      <div id="gg-rows" class="gg-rows" role="listbox" tabindex="0" aria-label="Lista de commits"></div>
       <div id="gg-load-more-wrap" class="gg-load-more" hidden>
         <button id="gg-load-more" class="btn small">Carregar mais commits</button>
       </div>
-      <div id="gg-empty" class="gg-empty" hidden></div>
     </section>
 
     <div id="gg-resizer" class="gg-resizer" hidden role="separator" aria-orientation="horizontal" tabindex="0"></div>

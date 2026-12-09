@@ -6,8 +6,10 @@
 // tags via git: HTTPS anônimo e, por último, SSH (repositório privado com chave).
 
 function parseVersion(v) {
-  const m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(String(v || '').trim());
-  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+  const m = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/.exec(String(v || '').trim());
+  if (!m) return null;
+  const core = [Number(m[1]), Number(m[2]), Number(m[3])];
+  return m[4] ? [...core, m[4].split('.')] : core;
 }
 
 function compareVersions(a, b) {
@@ -15,7 +17,16 @@ function compareVersions(a, b) {
   const y = parseVersion(b);
   if (!x || !y) return 0;
   for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
-  return 0;
+  if (!x[3] || !y[3]) return Number(!x[3]) - Number(!y[3]);
+  for (let i = 0; i < Math.min(x[3].length, y[3].length); i++) {
+    const left = x[3][i], right = y[3][i];
+    if (left === right) continue;
+    const leftNumeric = /^\d+$/.test(left), rightNumeric = /^\d+$/.test(right);
+    if (leftNumeric && rightNumeric) return Math.sign(Number(left) - Number(right));
+    if (leftNumeric !== rightNumeric) return leftNumeric ? -1 : 1;
+    return left < right ? -1 : 1;
+  }
+  return Math.sign(x[3].length - y[3].length);
 }
 
 // saída do `git ls-remote --tags`: "<sha>\trefs/tags/v2.4.0" (e "^{}" das tags anotadas)
@@ -77,7 +88,7 @@ function shouldCheck(state, now, everyMs = 24 * 3600 * 1000) {
 // Trecho do CHANGELOG.md de uma versão (de "## X.Y.Z" até o próximo "## ").
 function changelogSection(text, version) {
   const lines = String(text || '').split(/\r?\n/);
-  const start = lines.findIndex((l) => new RegExp(`^##\\s+v?${String(version).replace(/\./g, '\\.')}\\b`).test(l));
+  const start = lines.findIndex((l) => /^##\s+v?(\S+)/.exec(l)?.[1] === String(version));
   if (start < 0) return null;
   let end = lines.length;
   for (let i = start + 1; i < lines.length; i++) {

@@ -71,6 +71,8 @@ test('roteador: intenção antes da palavra-chave', () => {
   const cases = [
     ['explique a arquitetura desse projeto', null, 'rapido'],
     ['o teste falhou?', null, 'rapido'],
+    ['Somente leitura. Abra src/labels.js e diga o valor de RELEASE_MARKER. Não altere arquivos.', null, 'rapido'],
+    ['Não altere o README, mas corrija o teste.', null, 'construcao'],
     ['rode os testes e corrija o que quebrar', null, 'construcao'],
     ['qual a melhor estratégia de cache pra esse caso?', null, 'critico'],
     ['refatore a arquitetura para separar o backend', null, 'critico'],

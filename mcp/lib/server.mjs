@@ -593,7 +593,22 @@ export function serve({ name, version, tools, call, maxConcurrent, core, deadlin
     }
   }
 
-  const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms).unref?.());
+  async function waitForJob(job) {
+    if (job.done) return;
+    if (job.waiting) return job.waiting;
+    let timer;
+    job.waiting = Promise.race([
+      job.promise,
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, deadlineMs);
+        timer.unref?.();
+      }),
+    ]).finally(() => {
+      clearTimeout(timer);
+      job.waiting = null;
+    });
+    return job.waiting;
+  }
 
   function startJob(toolName, args, progressToken) {
     const { ctx, cancel, silence } = makeCtx(progressToken);
@@ -634,10 +649,12 @@ export function serve({ name, version, tools, call, maxConcurrent, core, deadlin
     if (!job) return text(`Tarefa "${id}" não encontrada: o resultado já foi entregue ou ela expirou.`, true);
     if (args.cancelar === true) {
       jobs.delete(id);
+      job.cancelled = true;
       job.cancel();
       return text(`Tarefa ${id} cancelada depois de ${secs(Date.now() - job.started)}.`);
     }
-    if (!job.done) await Promise.race([job.promise, sleep(deadlineMs)]);
+    await waitForJob(job);
+    if (job.cancelled) return text('A tarefa foi cancelada.');
     if (job.done) return deliver(job);
     return text(`[TAREFA AINDA RODANDO: ${id}] há ${secs(Date.now() - job.started)}. Chame ${STATUS_TOOL} de novo com tarefa: "${id}".`);
   }
@@ -682,7 +699,7 @@ export function serve({ name, version, tools, call, maxConcurrent, core, deadlin
             if (!job.detached) job.cancel();
           },
         });
-        await Promise.race([job.promise, sleep(deadlineMs)]);
+        await waitForJob(job);
         if (answered) return;
         if (job.done) return reply(job.result);
         job.detached = true;

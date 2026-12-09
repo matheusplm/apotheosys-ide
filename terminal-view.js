@@ -18,6 +18,9 @@ class TerminalSideView {
     this.context = context;
     this.view = null;
     this.disposables = [];
+    this.terminalIds = new WeakMap();
+    this.terminalSequence = 0;
+    this.shells = null;
   }
 
   snippets() {
@@ -38,22 +41,24 @@ class TerminalSideView {
 
   terminals() {
     const active = vscode.window.activeTerminal;
-    return vscode.window.terminals.map((t, i) => ({ index: i, name: t.name, active: t === active }));
+    return vscode.window.terminals.map((t, i) => {
+      if (!this.terminalIds.has(t)) this.terminalIds.set(t, String(++this.terminalSequence));
+      return { index: i, terminalId: this.terminalIds.get(t), name: t.name, active: t === active };
+    });
   }
 
-  termByIndex(index) {
-    return vscode.window.terminals[Number(index)] || null;
+  termByIndex(index, id) {
+    return (id ? vscode.window.terminals.find((terminal) => this.terminalIds.get(terminal) === id) : vscode.window.terminals[Number(index)]) || null;
   }
 
   post() {
-    if (!this.view) return;
-    let shells = [];
+    if (!this.view || this.view.visible === false) return;
     try {
-      shells = detectShells();
+      this.shells ||= detectShells();
     } catch {}
     this.view.webview.postMessage({
       type: 'state',
-      shells: shells.map((s) => ({ id: s.id, name: s.name, icon: s.icon })),
+      shells: (this.shells || []).map((s) => ({ id: s.id, name: s.name, icon: s.icon })),
       terminals: this.terminals(),
       snippets: this.snippets(),
       folders: workspaceFolders(),
@@ -61,12 +66,13 @@ class TerminalSideView {
     });
   }
 
-  launchShell(id, cwd) {
-    const shell = detectShells().find((s) => s.id === id);
+  async launchShell(id, cwd) {
+    this.shells = detectShells();
+    const shell = this.shells.find((s) => s.id === id);
     if (!shell) return;
     const term = vscode.window.createTerminal({ name: shell.name, shellPath: shell.shellPath, shellArgs: shell.shellArgs, cwd: cwd || undefined, iconPath: new vscode.ThemeIcon(shell.icon || 'terminal') });
     term.show();
-    if (cwd) this.rememberCwd(cwd);
+    if (cwd) await this.rememberCwd(cwd);
     this.post();
   }
 
@@ -77,43 +83,45 @@ class TerminalSideView {
     this.post();
   }
 
-  focusTerminal(index) {
-    const term = this.termByIndex(index);
+  focusTerminal(index, id) {
+    const term = this.termByIndex(index, id);
     if (term) term.show();
   }
 
-  killTerminal(index) {
-    const term = this.termByIndex(index);
+  killTerminal(index, id) {
+    const term = this.termByIndex(index, id);
     if (term) term.dispose();
     setTimeout(() => this.post(), 120);
   }
 
-  async renameTerminal(index) {
-    const term = this.termByIndex(index);
+  async renameTerminal(index, id) {
+    const term = this.termByIndex(index, id);
     if (!term) return;
     const name = await vscode.window.showInputBox({ prompt: 'Novo nome do terminal', value: term.name });
-    if (!name) return;
+    if (!name || !vscode.window.terminals.includes(term)) return;
     term.show();
     await vscode.commands.executeCommand('workbench.action.terminal.renameWithArg', { name });
     setTimeout(() => this.post(), 120);
   }
 
-  async splitTerminal(index) {
-    const term = this.termByIndex(index);
+  async splitTerminal(index, id) {
+    const term = this.termByIndex(index, id);
+    if (id && !term) return;
     if (term) term.show();
     await vscode.commands.executeCommand('workbench.action.terminal.split');
     setTimeout(() => this.post(), 120);
   }
 
-  async moveToEditor(index) {
-    const term = this.termByIndex(index);
+  async moveToEditor(index, id) {
+    const term = this.termByIndex(index, id);
+    if (id && !term) return;
     if (term) term.show();
     await vscode.commands.executeCommand('workbench.action.terminal.moveToEditor');
     setTimeout(() => this.post(), 120);
   }
 
-  clearTerminal(index) {
-    const term = this.termByIndex(index);
+  clearTerminal(index, id) {
+    const term = this.termByIndex(index, id);
     if (!term) return;
     term.show();
     vscode.commands.executeCommand('workbench.action.terminal.clear');
@@ -123,7 +131,13 @@ class TerminalSideView {
     const snip = this.snippets()[Number(index)];
     if (!snip) return;
     let term = newTerm ? null : vscode.window.activeTerminal;
-    if (!term) term = vscode.window.createTerminal({ name: snip.label || 'Comando' });
+    if (!term) {
+      const active = vscode.window.activeTerminal;
+      const uri = vscode.window.activeTextEditor?.document.uri;
+      const folder = uri ? vscode.workspace.getWorkspaceFolder(uri) : vscode.workspace.workspaceFolders?.[0];
+      const cwd = active?.shellIntegration?.cwd || active?.creationOptions?.cwd || folder?.uri;
+      term = vscode.window.createTerminal({ name: snip.label || 'Comando', ...(cwd ? { cwd } : {}) });
+    }
     term.show();
     term.sendText(snip.command, true);
   }
@@ -165,12 +179,12 @@ class TerminalSideView {
           case 'ready': return this.post();
           case 'launch': return this.launchShell(m.id, m.cwd);
           case 'new': return this.newTerminal(m.cwd);
-          case 'focus': return this.focusTerminal(m.index);
-          case 'kill': return this.killTerminal(m.index);
-          case 'rename': return this.renameTerminal(m.index);
-          case 'split': return this.splitTerminal(m.index);
-          case 'editor': return this.moveToEditor(m.index);
-          case 'clear': return this.clearTerminal(m.index);
+          case 'focus': return this.focusTerminal(m.index, m.terminalId);
+          case 'kill': return this.killTerminal(m.index, m.terminalId);
+          case 'rename': return this.renameTerminal(m.index, m.terminalId);
+          case 'split': return this.splitTerminal(m.index, m.terminalId);
+          case 'editor': return this.moveToEditor(m.index, m.terminalId);
+          case 'clear': return this.clearTerminal(m.index, m.terminalId);
           case 'runSnippet': return this.runSnippet(m.index, m.newTerm);
           case 'addSnippet': return this.addSnippet();
           case 'removeSnippet': return this.removeSnippet(m.index);
@@ -182,6 +196,12 @@ class TerminalSideView {
     });
     const refresh = () => this.post();
     this.disposables.push(
+      view.onDidChangeVisibility(() => {
+        if (view.visible) {
+          this.shells = null;
+          this.post();
+        }
+      }),
       vscode.window.onDidOpenTerminal(refresh),
       vscode.window.onDidCloseTerminal(refresh),
       vscode.window.onDidChangeActiveTerminal(refresh)

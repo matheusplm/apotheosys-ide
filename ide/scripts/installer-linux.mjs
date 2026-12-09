@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveToolchain, runPnpm } from './toolchain.mjs';
+import { installerNames } from './artifact-names.mjs';
 import { writeTarGz } from './tar-writer.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -62,6 +63,33 @@ function syncBuiltInExtensions() {
 	fs.rmSync(path.join(appDir, 'extensions', 'copilot'), { recursive: true, force: true });
 }
 
+function checkNativeFiles() {
+	const unpacked = path.join(appDir, 'node_modules.asar.unpacked');
+	const machine = arch === 'arm64' ? 183 : 62;
+	const hasNative = (base, files) => files.some((file) => {
+		const target = path.join(base, file);
+		if (!fs.existsSync(target)) return false;
+		const fd = fs.openSync(target, 'r');
+		try {
+			const header = Buffer.alloc(20);
+			const size = fs.readSync(fd, header);
+			return size === header.length && header.readUInt32BE(0) === 0x7f454c46 && header[5] === 1 && header.readUInt16LE(18) === machine;
+		} finally {
+			fs.closeSync(fd);
+		}
+	});
+	const expected = [
+		[pkgDir, ['apotheosys']],
+		[unpacked, ['@vscode/spdlog/build/Release/spdlog.node']],
+		[unpacked, ['@vscode/sqlite3/build/Release/vscode-sqlite3.node']],
+		[unpacked, ['node-pty/build/Release/pty.node', `node-pty/prebuilds/linux-${arch}/pty.node`]],
+	];
+	const invalid = expected.filter(([base, files]) => !hasNative(base, files)).map(([, files]) => files[0]);
+	if (invalid.length) {
+		throw new Error(`Pacote Linux ${arch} com binários nativos ausentes ou incompatíveis: ${invalid.join(', ')}. Compile o Code-OSS com dependências nativas de Linux ${arch} antes de empacotar.`);
+	}
+}
+
 if (!skipBuild) {
 	if (!fs.existsSync(vscodeDir)) {
 		console.error('Diretorio ide/vscode nao encontrado. Execute node ide/scripts/clone-vscode.mjs primeiro.');
@@ -83,12 +111,14 @@ if (!fs.existsSync(appDir)) {
 	process.exit(1);
 }
 
+checkNativeFiles();
 syncBuiltInExtensions();
 syncProductAndChecksums();
 
 const distDir = path.join(ideDir, 'dist');
 fs.mkdirSync(distDir, { recursive: true });
-const tarName = `ApotheosysIDE-linux-${arch}.tar.gz`;
+const { version } = JSON.parse(fs.readFileSync(path.join(appDir, 'extensions', 'apotheosys', 'package.json'), 'utf8'));
+const tarName = installerNames(version, arch).linux;
 const destTar = path.join(distDir, tarName);
 fs.rmSync(destTar, { force: true });
 

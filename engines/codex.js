@@ -144,7 +144,7 @@ function itemUpdate(item, phase) {
   const base = { sessionUpdate: phase === 'started' ? 'tool_call' : 'tool_call_update', toolCallId: id, status };
   switch (it.type) {
     case 'command_execution':
-      return [{ ...base, name: 'Bash', kind: 'execute', title: it.command || 'comando', rawInput: { command: it.command }, rawOutput: done ? { output: it.aggregated_output || '' } : undefined }];
+      return [{ ...base, name: 'Bash', kind: 'execute', title: it.command || 'comando', rawInput: { command: it.command, ...(it.cwd ? { cwd: it.cwd } : {}) }, rawOutput: done ? { output: it.aggregated_output || '', exitCode: it.exit_code } : undefined }];
     case 'file_change': {
       const changes = it.changes || [];
       return [{ ...base, name: 'Edit', kind: 'edit', title: changes.map((c) => c.path).join(', ') || 'arquivos', locations: changes.map((c) => ({ path: c.path })) }];

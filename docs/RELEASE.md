@@ -44,14 +44,17 @@ node ide/scripts/release-notes.mjs X.Y.Z "" 2.5.1   # tudo depois da 2.5.1 (a ú
 ```bash
 node test/run.js                       # tem que passar tudo
 node test/integration/run.js --prompt  # interface + um prompt real
+node test/integration/run.js --prompt=claude # inclui o cartão de uso do Claude
 ```
 
 ### 3. Instaladores
 
 ```bash
 node ide/scripts/refresh.mjs --installer          # pacote do Windows + ide/dist/ApotheosysIDE-Setup-x64.exe
-node ide/scripts/installer-linux.mjs --skip-build # ide/dist/ApotheosysIDE-linux-x64.tar.gz
+node ide/scripts/installer-linux.mjs # no Linux, com o checkout do Code-OSS e suas dependências de Linux
 ```
+
+No Linux, use `--skip-build` para reaproveitar um pacote já compilado com módulos nativos para o mesmo sistema e arquitetura. O empacotador valida os módulos do SQLite, do log e do terminal antes de gerar o tarball. Os arquivos de pré-lançamento levam a versão beta no nome.
 
 Os dois embutem a extensão do jeito que ela está no disco. Se você mudar código depois daqui, rode os dois de novo. O passo 5 confere a versão embutida e recusa arquivos compilados com outra.
 
@@ -79,8 +82,8 @@ Sem `--publish`, os arquivos ficam no rascunho para você conferir no GitHub e p
 
 ### 6. Conferir
 
-- A release aparece como **Latest** em Releases, com os três arquivos.
-- Numa instalação da versão anterior, **Apotheosys: Procurar versão nova** mostra o aviso com **Baixar**.
+- Uma versão estável aparece como **Latest** com os três arquivos. Quem usa a versão anterior recebe o aviso de atualização.
+- Uma beta aparece como **Pre-release** com os três arquivos disponíveis para instalação manual.
 
 ## Quando algo dá errado
 

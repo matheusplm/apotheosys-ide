@@ -5,14 +5,12 @@
 //   orquestrar -> fluxo normal (o orquestrador decide se cria agentes)
 // Casos óbvios nem chegam à porta: a classificação por regras (grátis) manda construção, arquitetura,
 // revisão e continuação de tarefa direto ao orquestrador.
-const { classify } = require('./engines/unified');
+const { classify, forcedEngine, PROJECT_LOOKUP } = require('./engines/unified');
 
 const ROUTES = ['responder', 'subir', 'orquestrar'];
 const MAX_CHARS = 400;
 
-// A porta é obrigatória quando há modelo marcado: só pulam pedido vazio, comando (/...) e pedido
-// interno (volta de agentes, correção de verificação). O que muda é o que ela PODE fazer:
-// responder sozinha só vale para pedido curto, simples e sem imagem; o resto ela só roteia.
+// A triagem remota fica para pedidos em que pode evitar trabalho ou decidir uma rota ambígua.
 function shouldGate({ text, images, opts, previousTier } = {}) {
   const t = String(text || '').trim();
   const o = opts || {};
@@ -20,7 +18,15 @@ function shouldGate({ text, images, opts, previousTier } = {}) {
   if (o.agentFollowUp || o.isVerifyFix || o._fromOrchestrator) return { gate: false, reason: 'pedido interno' };
   if (t.startsWith('/')) return { gate: false, reason: 'comando' };
   const c = classify(t, previousTier);
-  const canAnswer = !images && t.length <= MAX_CHARS && c.tier === 'rapido';
+  if (forcedEngine(t)) return { gate: false, ...c, reason: 'IA escolhida no pedido' };
+  if (images || o.attach || c.reason === 'continuação do pedido anterior') {
+    return { gate: false, ...c, reason: images || o.attach ? 'pedido com contexto do editor' : c.reason };
+  }
+  const projectRead = c.tier === 'rapido' && PROJECT_LOOKUP.test(t);
+  if (projectRead || (c.tier !== 'rapido' && c.reason !== 'pedido longo')) {
+    return { gate: false, ...c, direct: projectRead };
+  }
+  const canAnswer = t.length <= MAX_CHARS && c.tier === 'rapido';
   return { gate: true, tier: c.tier, reason: c.reason, canAnswer };
 }
 
@@ -85,19 +91,34 @@ function parseGate(j, engines) {
   return { route: rota, answer: '', engine };
 }
 
-// Como a porta roda em todo pedido, ela não pode virar a demora: passou do limite, segue sem ela.
 const TIMEOUT_MS = 20000;
 
-function withTimeout(promise, ms) {
+function withTimeout(promise, ms, controller) {
   let timer;
+  let onAbort;
   const limit = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`a porta demorou mais de ${Math.round(ms / 1000)}s`)), ms);
+    timer = setTimeout(() => {
+      reject(new Error(`a porta demorou mais de ${Math.round(ms / 1000)}s`));
+      controller?.abort();
+    }, ms);
+    if (controller) {
+      onAbort = () => reject(new Error('triagem cancelada'));
+      if (controller.signal.aborted) onAbort();
+      else controller.signal.addEventListener('abort', onAbort, { once: true });
+    }
   });
-  return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
+  return Promise.race([promise, limit]).finally(() => {
+    clearTimeout(timer);
+    if (onAbort) controller.signal.removeEventListener('abort', onAbort);
+  });
 }
 
-async function runGate(ask, exes, text, recent, engines, timeoutMs) {
-  const j = await withTimeout(Promise.resolve(ask(gatePrompt(text, recent, engines), exes)), timeoutMs || TIMEOUT_MS);
+async function runGate(ask, exes, text, recent, engines, timeoutMs, controller = new AbortController()) {
+  const request = Promise.resolve().then(() => {
+    if (controller.signal.aborted) throw new Error('triagem cancelada');
+    return ask(gatePrompt(text, recent, engines), { ...exes, signal: controller.signal });
+  });
+  const j = await withTimeout(request, timeoutMs || TIMEOUT_MS, controller);
   return parseGate(j, engines);
 }
 

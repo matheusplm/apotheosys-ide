@@ -101,6 +101,8 @@
   let state = vscode.getState() || {};
   let attach = state.attach !== false;
   let busy = false;
+  let verificationActive = false;
+  let submissionSequence = 0;
   let loading = false;
   let turn = null;
   let lastTurnEl = null;
@@ -1195,7 +1197,17 @@
   function renderVerifyStatus(m) {
     if (!m || !m.status) return;
     const target = turn || lastTurnEl || ensureTurn();
-    const safeSt = ['running', 'passed', 'failed'].includes(m.status) ? m.status : 'running';
+    const labels = {
+      running: 'Executando verificações…',
+      passed: '✓ Verificação passou',
+      failed: '✕ O comando de verificação falhou',
+      timeout: 'Tempo da verificação esgotado',
+      unavailable: 'Comando de verificação indisponível',
+      cancelled: 'Verificação interrompida',
+      skipped: 'Verificação pulada',
+    };
+    const safeSt = Object.hasOwn(labels, m.status) ? m.status : 'running';
+    verificationActive = safeSt === 'running';
     let pill = target.querySelector(':scope > .verify-pill');
     let wasOpen = false;
     if (pill) {
@@ -1208,16 +1220,17 @@
       else target.appendChild(pill);
     }
     pill.className = 'verify-pill st-' + safeSt;
-    const label = safeSt === 'passed' ? '✓ Verificação passou' : safeSt === 'failed' ? '✕ Verificação falhou' : 'Verificando antes de entregar…';
+    const label = labels[safeSt];
     const cmds = Array.isArray(m.commands) ? m.commands.filter(Boolean).join(' && ') : String(m.commands || '').trim();
     const out = String(m.output || '').trim();
     let h = `<div class="verify-head"><span class="dot"></span><span class="verify-badge">${esc(label)}</span></div>`;
     if (cmds) h += `<div class="verify-cmds" title="${esc(cmds)}">${esc(cmds)}</div>`;
     if (out) {
-      const openAttr = wasOpen || safeSt === 'failed' ? ' open' : '';
+      const openAttr = wasOpen || ['failed', 'timeout', 'unavailable'].includes(safeSt) ? ' open' : '';
       h += `<details class="verify-details"${openAttr}><summary>Detalhes da verificação</summary><pre class="verify-out">${esc(truncate(out, 4000))}</pre></details>`;
     }
     pill.innerHTML = h;
+    renderWorking();
     scroll();
   }
 
@@ -1651,14 +1664,14 @@
       return;
     }
     queueBar.hidden = false;
-    let h = `<div class="q-head"><b>Fila (${queue.length})</b><span>Aguardando o turno atual terminar</span></div>`;
+    let h = `<div class="q-head"><b>Fila (${queue.length})</b><span>Os pedidos entram depois do turno atual</span></div>`;
     queue.forEach((item, i) => {
       const txt = typeof item === 'string' ? item : (item && item.text) || '';
       const attCount = item && Array.isArray(item.attachments) ? item.attachments.length : 0;
       const suffix = attCount ? ` (+${attCount} ${attCount === 1 ? 'img' : 'imgs'})` : '';
       h +=
         `<div class="q-item"><span class="q-text" title="${esc(txt)}">${esc(txt)}${esc(suffix)}</span>` +
-        `<div class="q-acts"><button type="button" class="btn small" data-qact="steer" data-qi="${i}">Redirecionar agora</button>` +
+        `<div class="q-acts"><button type="button" class="btn small" title="Interromper o turno atual e seguir este pedido" data-qact="steer" data-qi="${i}">Redirecionar agora</button>` +
         `<button type="button" class="x" data-qact="remove" data-qi="${i}" title="Remover" aria-label="Remover item da fila">×</button></div></div>`;
     });
     queueBar.innerHTML = h;
@@ -1673,11 +1686,9 @@
       const item = queue[idx];
       const txt = typeof item === 'string' ? item : (item && item.text) || '';
       if (b.dataset.qact === 'steer') {
-        post({ type: 'steer', index: idx, text: txt });
+        post({ type: 'steer', id: item?.id, index: idx, text: txt });
       } else if (b.dataset.qact === 'remove') {
-        queue.splice(idx, 1);
-        renderQueue();
-        post({ type: 'queueRemove', index: idx });
+        post({ type: 'queueRemove', id: item?.id, index: idx });
       }
     });
   }
@@ -2093,7 +2104,7 @@
     }
     timeEl.textContent = busy && busySince ? fmtDur(Date.now() - busySince) : '';
     const waitingPerm = busy && !!msgs.querySelector('.perm:not(.done)');
-    const stalled = !waitingPerm && stalledFor();
+    const stalled = !waitingPerm && !verificationActive && stalledFor();
     const state = busy ? (waitingPerm ? 'waiting' : stalled ? 'stalled' : 'working') : bgRunning ? 'bg' : doneInfo ? doneInfo.state : '';
     working.dataset.state = state;
     working.classList.remove('done', 'stopped', 'error');
@@ -2114,6 +2125,8 @@
       working.classList.toggle('waiting', waitingPerm);
       const base = waitingPerm
         ? 'Esperando você: aprovar permissão'
+        : verificationActive
+        ? 'Executando verificações'
         : stalled
         ? `Sem sinal da IA há ${Math.floor(stalled / 60000)} min`
         : 'Trabalhando';
@@ -2338,9 +2351,11 @@
       syncSendBtn();
       return;
     }
-    addUser(body, label, imgs);
+    const submission = ++submissionSequence;
+    const bubble = addUser(body, label, imgs);
+    bubble._submission = submission;
     if (orchestrator) flowMgr.createFlow(body);
-    post({ type: 'send', text: body, attach: !!useFile, label, images: imgs.map((a) => ({ mimeType: a.mimeType, data: a.data })) });
+    post({ type: 'send', submission, text: body, attach: !!useFile, label, images: imgs.map((a) => ({ mimeType: a.mimeType, data: a.data })) });
     attachments = [];
     renderAtts();
     input.value = '';
@@ -3454,6 +3469,7 @@
           if (orchestrator) flowMgr.createFlow(ev.text);
         } else if (ev.type === 'update') onUpdate(ev.update || {});
         else if (ev.type === 'turnEnd') endTurn(ev);
+        else if (ev.type === 'verifyStatus') renderVerifyStatus(ev);
         else if (ev.type === 'note') add(el('div', 'note', esc(ev.text)));
       });
       // agentes em segundo plano que a IA de agora não está rodando já morreram
@@ -4132,9 +4148,12 @@
         break;
       // a mensagem foi para a fila (a IA ainda respondia): o balão sai daqui e volta quando for a vez
       case 'retractUser': {
-        if (lastUser && lastUser._text === String(m.text || '')) {
-          lastUser.remove();
-          lastUser = null;
+        const bubble = m.submission != null
+          ? [...msgs.querySelectorAll('.user')].find((node) => node._submission === m.submission)
+          : lastUser && lastUser._text === String(m.text || '') ? lastUser : null;
+        if (bubble) {
+          bubble.remove();
+          if (lastUser === bubble) lastUser = null;
         }
         if (turn && turn._flow && !flowMgr.agentCount(turn._flow)) {
           flowMgr.removeFlow(turn._flow);
