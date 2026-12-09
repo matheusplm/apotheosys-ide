@@ -138,6 +138,7 @@ class HubView {
         return p.manageAccounts(m.id);
       case 'reorderAccounts':
       case 'useAccount':
+      case 'retryAccountUsage':
       case 'addAccount':
       case 'removeAccount':
         return p.accountAction(m);

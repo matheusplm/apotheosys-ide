@@ -316,11 +316,13 @@ test('roteador: escolhe o engine da camada entre os conectados e com limite', as
   const u = new UnifiedEngine({ members, available: ['claude', 'gpt', 'gemini'], statusOf: (id) => ({ exhausted: exhausted.has(id) }), onUpdate: silent });
   await u.start();
   assert.equal((await u.run({ prompt: 'resuma o README' })).engine, 'agy');
-  assert.equal((await u.run({ prompt: 'refatore o módulo de pagamentos' })).engine, 'claude');
-  assert.equal(members.claude.calls[0].model, 'sonnet');
+  // salto de 2 níveis (rápida -> crítica) troca de IA
   const crit = await u.run({ prompt: 'decisão de arquitetura: monolito ou serviços?' });
   assert.equal(crit.engine, 'claude');
-  assert.equal(members.claude.calls[1].model, 'opus');
+  assert.equal(members.claude.calls[0].model, 'opus');
+  // mudança de 1 nível com cota sobrando: segue com a mesma IA da conversa
+  assert.equal((await u.run({ prompt: 'refatore o módulo de pagamentos' })).engine, 'claude');
+  assert.equal(members.claude.calls[1].model, 'sonnet');
   exhausted = new Set(['claude']);
   assert.equal((await u.run({ prompt: 'implemente a busca' })).engine, 'codex');
   assert.equal((await u.run({ prompt: '@gemini implemente a busca' })).engine, 'agy');
@@ -376,11 +378,11 @@ test('contexto compartilhado: cada engine recebe só o que os outros fizeram des
   await u.run({ prompt: 'implemente o cache' });
   assert.equal(members.claude.calls[0].context, null);
   assert.equal(members.claude.calls[0].systemPrompt, 'sp-claude');
-  await u.run({ prompt: 'resuma o que mudou' });
+  await u.run({ prompt: '@gemini resuma o que mudou' });
   const ctx = members.agy.calls[0].context;
   assert.match(ctx, /Usuário: implemente o cache/);
   assert.match(ctx, /Claude: resposta do claude/);
-  await u.run({ prompt: 'implemente a invalidação' });
+  await u.run({ prompt: '@claude implemente a invalidação' });
   const back = members.claude.calls[1].context;
   assert.match(back, /Antigravity: resumo do agy/);
   assert.equal(/resposta do claude/.test(back), false);
@@ -495,4 +497,17 @@ test('roteador explica quando a IA preferida ficou para trás por cota', () => {
   assert.match(plan.order[0].why, /Claude com 80% da cota usada/);
   const calm = new UnifiedEngine({ cwd: 'x', available: ['claude', 'agy'], statusOf: () => ({ worst: 0 }) });
   assert.doesNotMatch(calm.plan('implemente a função de exportar no arquivo api.js').order[0].why, /cota/);
+});
+
+test('roteador: sem salto de nível segue na mesma IA; chamada de volta dos agentes fica na IA que os lançou (stickTo)', async () => {
+  const members = { claude: fakeMember('claude', answer('claude', 'c')), agy: fakeMember('agy', answer('agy', 'g')) };
+  const u = new UnifiedEngine({ members, available: ['claude', 'agy'], onUpdate: silent });
+  await u.start();
+  assert.equal((await u.run({ prompt: 'resuma o README' })).engine, 'agy');
+  // mesma tier de novo: não troca
+  assert.equal((await u.run({ prompt: 'explique o arquivo utils' })).engine, 'agy');
+  // pedido que iria para outra IA, mas a chamada de volta pede a IA que lançou os agentes
+  assert.equal((await u.run({ prompt: 'decisão de arquitetura: monolito ou serviços?', stickTo: 'agy' })).engine, 'agy');
+  // sem stickTo, o salto de 2 níveis troca
+  assert.equal((await u.run({ prompt: 'resuma de novo' })).engine, 'agy');
 });

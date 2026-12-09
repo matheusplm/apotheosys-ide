@@ -142,16 +142,15 @@ function buildClaudeArgs(o, mcpConfigFile) {
     '--model', model,
     '--permission-prompt-tool', 'stdio',
     '--permission-mode', permMode,
-    '--disable-slash-commands',
-    '--strict-mcp-config',
     '--append-system-prompt', o.systemPrompt || '',
   ];
+  if (o.restrictCli === true) args.push('--disable-slash-commands', '--strict-mcp-config');
   if (effort) args.push('--effort', effort);
   if (modelPolicy.restricted(o.modelPolicy, 'claude')) args.push('--disallowedTools', 'Agent,Task,TeamCreate');
   (o.addDirs || []).map(validDir).filter(Boolean).forEach((d) => args.push('--add-dir', d));
   if (resume) args.push('--resume', resume);
   // lista vazia desliga todas as ferramentas (--tools ""); sem a opção, valem as padrão do Claude Code
-  if (Array.isArray(o.tools)) args.push('--tools', o.tools.join(','));
+  if (o.restrictCli === true && Array.isArray(o.tools)) args.push('--tools', o.tools.join(','));
   if (mcpConfigFile) args.push('--mcp-config', mcpConfigFile);
   if (o.allowedTools && o.allowedTools.length) args.push('--allowedTools', o.allowedTools.join(','));
   // guarda de economia (hook PreToolUse): faz cumprir no código as regras de leitura do prompt

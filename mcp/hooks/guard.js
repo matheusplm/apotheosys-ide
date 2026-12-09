@@ -131,7 +131,7 @@ function checkLock(j, now) {
 // Cada nó da árvore tem orçamento de passos, de contexto e de tempo; estourou, ele ganha alguns
 // passos para deixar o trabalho consistente e depois só pode responder: entrega o feito e o que
 // falta dividido em partes, e o orquestrador cria agentes novos (contexto limpo) para cada parte.
-const BUDGET_DEFAULT = { steps: 60, ctx: 120000, minutes: 25, grace: 4 };
+const BUDGET_DEFAULT = { steps: 0, ctx: 0, minutes: 0, grace: 4 };
 
 function budgetFromArgs(argv) {
   const b = { ...BUDGET_DEFAULT };
@@ -170,6 +170,7 @@ function agentContext(j) {
 function checkBudget(j, budget, now, ctxOverride) {
   if (!j.agent_id) return null;
   const b = budget || BUDGET_DEFAULT;
+  if (!(b.steps > 0) && !(b.ctx > 0) && !(b.minutes > 0)) return null;
   const file = stateFile(j.session_id).replace(/\.json$/, `.agent-${String(j.agent_id).replace(/[^\w-]/g, '')}.json`);
   let st = {};
   try {
@@ -185,9 +186,9 @@ function checkBudget(j, budget, now, ctxOverride) {
       return `${FROM_APO} O orçamento deste agente acabou e as ferramentas estão bloqueadas para ele. Responda agora, sem mais chamadas, com o relatório final: (1) o que ficou pronto, com arquivos; (2) o que falta, dividido em partes independentes, cada uma com objetivo, arquivos e critério de pronto. O orquestrador cria agentes novos para cada parte.`;
     return null;
   }
-  const ctx = ctxOverride != null ? ctxOverride : st.n % 5 === 0 || st.n > b.steps * 0.6 ? agentContext(j) : 0;
+  const ctx = b.ctx > 0 ? (ctxOverride != null ? ctxOverride : st.n % 5 === 0 || st.n > b.steps * 0.6 ? agentContext(j) : 0) : 0;
   const mins = (t - st.firstAt) / 60000;
-  const why = st.n > b.steps ? `${st.n} passos (limite ${b.steps})` : ctx > b.ctx ? `${Math.round(ctx / 1000)}k tokens de contexto (limite ${Math.round(b.ctx / 1000)}k)` : mins > b.minutes ? `${Math.round(mins)} min rodando (limite ${b.minutes})` : '';
+  const why = b.steps > 0 && st.n > b.steps ? `${st.n} passos (limite ${b.steps})` : b.ctx > 0 && ctx > b.ctx ? `${Math.round(ctx / 1000)}k tokens de contexto (limite ${Math.round(b.ctx / 1000)}k)` : b.minutes > 0 && mins > b.minutes ? `${Math.round(mins)} min rodando (limite ${b.minutes})` : '';
   if (!why) {
     save();
     return null;
@@ -251,6 +252,7 @@ function checkDecisions(j, ptrFile) {
 }
 
 function main(input, argv) {
+  if (process.env.APO_CLI_RESTRICT !== '1' && !process.env.APO_GUARD_FORCE) return;
   const j = JSON.parse(input || '{}');
   if (j.hook_event_name && j.hook_event_name !== 'PreToolUse') return;
   const tool = String(j.tool_name || '');

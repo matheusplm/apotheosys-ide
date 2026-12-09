@@ -9,12 +9,12 @@ import routing from '../engines/unified.js';
 const { policy: modelLimits, catalog: modelCatalog } = modelPolicy.fromEnv();
 const geminiCatalog = modelCatalog.filter(c => /^gemini:gemini/i.test(c.value));
 const allowedTiers = routing.modelsFromChoices(modelPolicy.filterChoices(geminiCatalog, modelLimits, 'gemini')).agy;
-import { serve, runChild, resolveCwd, safeOption, clampTimeout, accessLevel, validAddDirs, proc, text, conversationContext, CONTEXT_PARAM, ESCALATE_TAIL, ESCALATE_PARAM, escalationRequest, escalatedPrompt, prefixed, commitContext, capReply, recordUsage, contextWanted } from "./lib/server.mjs";
+import { serve, runChild, resolveCwd, safeOption, clampTimeout, accessLevel, validAddDirs, proc, text, conversationContext, CONTEXT_PARAM, ESCALATE_TAIL, ESCALATE_PARAM, escalationRequest, escalatedPrompt, prefixed, commitContext, capReply, recordUsage, contextWanted, CLI_RESTRICT } from "./lib/server.mjs";
 
 const AGY =
   process.env.AGY_PATH ||
   (process.env.LOCALAPPDATA && existsSync(join(process.env.LOCALAPPDATA, "agy", "bin", "agy.exe")) ? join(process.env.LOCALAPPDATA, "agy", "bin", "agy.exe") : "agy");
-const DEFAULT_TIMEOUT_S = clampTimeout(process.env.AGY_TIMEOUT_S, 600);
+const DEFAULT_TIMEOUT_S = clampTimeout(process.env.AGY_TIMEOUT_S, CLI_RESTRICT ? 600 : 3600);
 const MAX_ARG = 4000;
 const LIMIT = /usage limit|rate.?limit|limit (reached|exceeded)|reached your|hit your (usage |rate )?limit|quota (exceeded|exhausted|reached)|exceeded (your |the )?(current )?quota|(usage|credits?) exhausted|resource_exhausted|(status|http|error|code)\W{0,3}429|429 too many|too many requests|out of (credits|usage)/i;
 // "auto" pula todas as permissões do agy (inclusive terminal), então só com acesso total:
@@ -222,9 +222,11 @@ async function askGemini(a, ctx) {
   const downgraded = mode === "plan" && wanted !== "plan";
   const restrictedModels = modelPolicy.restricted(modelLimits, 'gemini');
   const skipping = mode === "auto";
-  const guard = skipping
+  const sandboxed = SANDBOX_COMMANDS && (CLI_RESTRICT || mode === "plan");
+  const freeShell = !CLI_RESTRICT && mode === "accept-edits";
+  const guard = skipping || freeShell
     ? ""
-    : SANDBOX_COMMANDS
+    : sandboxed
       ? "IMPORTANTE: o terminal roda num sandbox SO DE LEITURA: comandos podem ler, rodar git status/diff/log, checar sintaxe e linter, " +
         "mas NAO conseguem gravar nem apagar arquivos (nem no projeto) e nao tem rede. Para alterar arquivos use as ferramentas de editar arquivo.\n\n"
       : "IMPORTANTE: NAO rode comandos de terminal/shell (sao bloqueados no modo headless e a sessao termina sem resposta). " +
@@ -233,7 +235,7 @@ async function askGemini(a, ctx) {
   let settingsFile = null;
   const viaCmd = proc.resolveCommand(AGY).viaCmd;
   try {
-    if (!skipping) settingsFile = writeSettingsFile([...(mode === "accept-edits" ? DENY_EDITS : DENY_READONLY), ...(restrictedModels ? ['invoke_subagent(*)'] : [])], ALLOW_SANDBOXED);
+    if (!skipping) settingsFile = writeSettingsFile([...(freeShell ? [] : mode === "accept-edits" ? DENY_EDITS : DENY_READONLY), ...(restrictedModels ? ['invoke_subagent(*)'] : [])], freeShell ? ["command(*)"] : ALLOW_SANDBOXED);
     else if (restrictedModels) settingsFile = writeSettingsFile(['invoke_subagent(*)'], []);
     const convKey = conversationKey(cwd, mode, model);
     const prev = reusable(convKey, a.nova_conversa === true);
@@ -259,7 +261,7 @@ async function askGemini(a, ctx) {
       return body;
     };
     const run = (conversation) =>
-      runChild(AGY, agyArgs({ mode, access, sandboxCommands: SANDBOX_COMMANDS, body: bodyFor(conversation), timeout, model, effort, addDirs: validAddDirs(), settingsFile, cwd, conversation }), {
+      runChild(AGY, agyArgs({ mode, access, sandboxCommands: sandboxed, body: bodyFor(conversation), timeout, model, effort, addDirs: validAddDirs(), settingsFile, cwd, conversation }), {
         cwd,
         timeoutMs: (timeout + 30) * 1000,
         ctx,

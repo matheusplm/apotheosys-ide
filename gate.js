@@ -10,18 +10,18 @@ const { classify } = require('./engines/unified');
 const ROUTES = ['responder', 'subir', 'orquestrar'];
 const MAX_CHARS = 400;
 
-function shouldGate({ text, images, opts, previousTier, hasNote } = {}) {
+// A porta é obrigatória quando há modelo marcado: só pulam pedido vazio, comando (/...) e pedido
+// interno (volta de agentes, correção de verificação). O que muda é o que ela PODE fazer:
+// responder sozinha só vale para pedido curto, simples e sem imagem; o resto ela só roteia.
+function shouldGate({ text, images, opts, previousTier } = {}) {
   const t = String(text || '').trim();
   const o = opts || {};
   if (!t) return { gate: false, reason: 'vazio' };
-  if (images) return { gate: false, reason: 'com imagem' };
   if (o.agentFollowUp || o.isVerifyFix || o._fromOrchestrator) return { gate: false, reason: 'pedido interno' };
-  if (hasNote) return { gate: false, reason: 'há aviso pendente para o orquestrador' };
   if (t.startsWith('/')) return { gate: false, reason: 'comando' };
   const c = classify(t, previousTier);
-  if (t.length > MAX_CHARS) return { gate: false, tier: c.tier, reason: 'pedido longo' };
-  if (c.tier !== 'rapido') return { gate: false, tier: c.tier, reason: c.reason };
-  return { gate: true, tier: c.tier, reason: c.reason };
+  const canAnswer = !images && t.length <= MAX_CHARS && c.tier === 'rapido';
+  return { gate: true, tier: c.tier, reason: c.reason, canAnswer };
 }
 
 function clip(s, n) {
@@ -44,7 +44,15 @@ function parseModel(value) {
   return m ? { provider: m[1], model: m[2] } : { provider: 'claude', model: v };
 }
 
-function gatePrompt(text, recent) {
+const ENGINE_HINT = {
+  claude: 'melhor em raciocínio difícil, arquitetura, revisão, depuração e mudanças que tocam vários arquivos',
+  gpt: 'bom em escrever e alterar código com agilidade, implementação direta e testes',
+  gemini: 'rápido e barato para ler, buscar, resumir e explicar; bom com muito contexto',
+};
+
+// engines: IAs conectadas e com cota (ids "claude" | "gpt" | "gemini"). Só no modo "todas as IAs".
+function gatePrompt(text, recent, engines) {
+  const eng = (engines || []).filter((e) => ENGINE_HINT[e]);
   const last = (recent || [])
     .slice(-2)
     .map((m) => `${m.role === 'user' ? 'Usuário' : 'IA'}: ${clip(m.text, 300)}`)
@@ -57,24 +65,40 @@ function gatePrompt(text, recent) {
     'Exemplos: "oi" -> responder. "o que é um closure?" -> responder. "onde fica a função de login?" -> subir. "troca a cor do botão para vermelho" -> subir. ' +
     '"vale a pena trocar o banco de dados?" -> orquestrar. "adiciona login com google" -> orquestrar. "por que esse teste falha?" -> orquestrar.\n' +
     'Na dúvida, escolha "orquestrar". Nunca invente fatos sobre o projeto: se a resposta depende do código, não escolha "responder".\n' +
-    'Responda só com JSON: {"rota":"responder|subir|orquestrar","resposta":""}\n\n' +
+    (eng.length
+      ? 'Você também escolhe QUAL IA vai conduzir o pedido (campo "orquestrador"), entre: ' + eng.map((e) => `"${e}" (${ENGINE_HINT[e]})`).join('; ') + '. Fica na IA que já vinha conduzindo a conversa, a menos que o pedido peça claramente outra.\n' +
+        'Responda só com JSON: {"rota":"responder|subir|orquestrar","orquestrador":"' + eng.join('|') + '","resposta":""}\n\n'
+      : 'Responda só com JSON: {"rota":"responder|subir|orquestrar","resposta":""}\n\n') +
     (last ? `Última troca da conversa (para entender continuações):\n${last}\n\n` : '') +
     `Pedido do usuário:\n${String(text || '').trim()}`
   );
 }
 
 // Resposta do modelo -> caminho seguro. Qualquer coisa estranha vira "orquestrar".
-function parseGate(j) {
+function parseGate(j, engines) {
   const rota = j && typeof j === 'object' ? String(j.rota || j.route || '').toLowerCase().trim() : '';
-  if (!ROUTES.includes(rota)) return { route: 'orquestrar', answer: '' };
+  if (!ROUTES.includes(rota)) return { route: 'orquestrar', answer: '', engine: null };
+  const want = String(j.orquestrador || j.orchestrator || '').toLowerCase().trim();
+  const engine = (engines || []).includes(want) ? want : null;
   const answer = typeof j.resposta === 'string' ? j.resposta.trim() : '';
-  if (rota === 'responder') return answer ? { route: 'responder', answer } : { route: 'subir', answer: '' };
-  return { route: rota, answer: '' };
+  if (rota === 'responder') return answer ? { route: 'responder', answer, engine: null } : { route: 'subir', answer: '', engine };
+  return { route: rota, answer: '', engine };
 }
 
-async function runGate(ask, exes, text, recent) {
-  const j = await ask(gatePrompt(text, recent), exes);
-  return parseGate(j);
+// Como a porta roda em todo pedido, ela não pode virar a demora: passou do limite, segue sem ela.
+const TIMEOUT_MS = 20000;
+
+function withTimeout(promise, ms) {
+  let timer;
+  const limit = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`a porta demorou mais de ${Math.round(ms / 1000)}s`)), ms);
+  });
+  return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
+}
+
+async function runGate(ask, exes, text, recent, engines, timeoutMs) {
+  const j = await withTimeout(Promise.resolve(ask(gatePrompt(text, recent, engines), exes)), timeoutMs || TIMEOUT_MS);
+  return parseGate(j, engines);
 }
 
 // O que o orquestrador precisa saber da troca que a porta respondeu sem ele.
@@ -86,4 +110,4 @@ function pendingNote(list) {
 
 const HINT_SUBIR = '[Apotheosys: a porta de entrada achou este pedido pequeno e claro. Faça direto, sem plano e sem criar agentes. Se na verdade for maior do que parece, trate como de costume.]';
 
-module.exports = { autoEffort, parseModel, shouldGate, gatePrompt, parseGate, runGate, pendingNote, HINT_SUBIR, ROUTES, MAX_CHARS };
+module.exports = { TIMEOUT_MS, withTimeout, autoEffort, parseModel, shouldGate, gatePrompt, parseGate, runGate, pendingNote, HINT_SUBIR, ROUTES, MAX_CHARS };

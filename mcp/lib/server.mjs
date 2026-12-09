@@ -9,7 +9,8 @@ const { credentialGuidance } = require("../../lib/credential-policy.js");
 const modelPolicy = require('../../lib/model-policy.js');
 
 const MAX_LINE = 4 * 1024 * 1024;
-const MAX_TIMEOUT_S = 3600;
+export const CLI_RESTRICT = process.env.APO_CLI_RESTRICT === "1";
+const MAX_TIMEOUT_S = CLI_RESTRICT ? 3600 : 14400;
 
 export { proc };
 
@@ -56,7 +57,7 @@ export function commitContext(convKey) {
 // ---------- teto da resposta das pontes ----------
 // A resposta de um ask_* volta para o orquestrador e é relida em todo turno seguinte: uma volta de
 // 40 mil caracteres custa ~11 mil tokens por turno. Acima do teto fica o começo e o fim.
-export const REPLY_MAX = Math.max(2000, Number(process.env.APO_REPLY_MAX) || 8000);
+export const REPLY_MAX = Math.max(2000, Number(process.env.APO_REPLY_MAX) || (CLI_RESTRICT ? 8000 : 60000));
 
 export function capReply(text, max = REPLY_MAX) {
   const s = String(text || "");

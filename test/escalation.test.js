@@ -70,7 +70,7 @@ test('ask_claude: haiku pede ESCALAR, a ponte sobe para sonnet com os achados; o
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'apo-esc-'));
   const log = path.join(dir, 'log.jsonl');
   try {
-    const env = { CLAUDE_PATH: fakeClaude(dir), APO_CWD: dir, APO_ACCESS: 'full', FAKE_LOG: log, APO_CONTEXT_FILE: '' };
+    const env = { CLAUDE_PATH: fakeClaude(dir), APO_CWD: dir, APO_ACCESS: 'full', APO_CLI_RESTRICT: '1', FAKE_LOG: log, APO_CONTEXT_FILE: '' };
     const r = await callBridge(env, { prompt: 'corrija o travamento da fila', cwd: dir, model: 'haiku', mode: 'edit' });
     assert.equal(r.isError, false, r.content[0].text);
     assert.match(r.content[0].text, /^\[escalei de haiku para sonnet: a causa envolve concorrencia/);

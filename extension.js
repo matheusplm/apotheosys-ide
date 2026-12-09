@@ -217,9 +217,17 @@ function nodeRuntime() {
 // (ele mesmo trata as exceções). Desligável em apotheosys.guard.enabled.
 // ledgerPtr: ponteiro do Livro da conversa deste chat, para o guarda lembrar as decisões presas a
 // um arquivo antes de editá-lo (cada chat tem o seu arquivo de settings)
+function cliRestricted(c) {
+  return (c || vscode.workspace.getConfiguration('apotheosys')).get('cli.restrict', false) === true;
+}
+
+function cliRestrictEnv(c) {
+  return cliRestricted(c) ? { APO_CLI_RESTRICT: '1' } : {};
+}
+
 function guardSettingsFile(storageDir, ledgerPtr) {
   const c = vscode.workspace.getConfiguration('apotheosys');
-  if (c.get('guard.enabled', true) === false) return null;
+  if (c.get('guard.enabled', false) !== true) return null;
   try {
     const rt = nodeRuntime();
     const script = path.join(__dirname, 'mcp', 'hooks', 'guard.js');
@@ -229,7 +237,7 @@ function guardSettingsFile(storageDir, ledgerPtr) {
       const v = Number(c.get(k, d));
       return String(v > 0 ? v : big);
     };
-    const args = [script, '--agent-steps', b('agents.budget.steps', 60), '--agent-ctx', b('agents.budget.contextTokens', 120000), '--agent-min', b('agents.budget.minutes', 25)];
+    const args = [script, '--agent-steps', b('agents.budget.steps', 0), '--agent-ctx', b('agents.budget.contextTokens', 0), '--agent-min', b('agents.budget.minutes', 0)];
     if (ledgerPtr) args.push('--ledger', ledgerPtr);
     const settings = {
       hooks: {
@@ -619,6 +627,7 @@ class ApotheosysProvider {
     this.providers = {};
     this.detecting = null;
     this.loginPolls = {};
+    this.installing = {};
     this.forcedLimits = {};
     this.liveLimits = {};
     this.storageDir = context.globalStorageUri.fsPath;
@@ -1403,6 +1412,7 @@ class ApotheosysProvider {
         return this.manageAccounts(m.id);
       case 'reorderAccounts':
       case 'useAccount':
+      case 'retryAccountUsage':
       case 'addAccount':
       case 'removeAccount':
         return this.accountAction(m);
@@ -2029,6 +2039,7 @@ class ApotheosysProvider {
         enabled: !this.disabledProviders().has(p.id),
         models: undefined,
         loggingIn: !!this.loginPolls[p.id],
+        installing: !!this.installing[p.id],
         // conta em uso nesta janela (Claude e GPT podem ter várias)
         account: ACCOUNT_PROVIDERS.includes(p.id)
           ? (() => {
@@ -2042,7 +2053,9 @@ class ApotheosysProvider {
     });
   }
 
-  refreshProviders() {
+  // fresh: depois de instalar, a leitura em andamento pode ser de antes da instalação; espera e lê de novo
+  async refreshProviders(fresh) {
+    if (this.detecting && fresh) await this.detecting.catch(() => {});
     if (this.detecting) return this.detecting;
     this.detecting = (async () => {
       this.postProviders();
@@ -2253,10 +2266,26 @@ class ApotheosysProvider {
   // instala em segundo plano, com progresso na interface (sem terminal); depois oferece conectar
   async install(id) {
     const p = PROVIDERS[id];
-    if (!p) return;
+    if (!p || this.installing[id]) return;
+    this.installing[id] = true;
+    this.postProviders();
+    try {
+      await this.runInstall(id, p);
+    } finally {
+      delete this.installing[id];
+      this.postProviders();
+    }
+  }
+
+  async runInstall(id, p) {
     // sem administrador: instalador do usuário (Claude) ou npm com pasta do usuário (Codex)
     const steps = installSteps(id, process.platform, os.homedir());
-    if (!steps.length) return vscode.env.openExternal(vscode.Uri.parse(p.installUrl));
+    if (!steps.length) {
+      // sem instalador automático conhecido (Gemini/Antigravity): abre a página e vigia o programa aparecer,
+      // para o cartão virar "Conectar" sozinho assim que a instalação terminar
+      vscode.env.openExternal(vscode.Uri.parse(p.installUrl));
+      return this.watchForInstall(id, p);
+    }
     let r = null;
     let step = null;
     await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Instalando ${p.name}`, cancellable: false }, async (progress) => {
@@ -2284,13 +2313,42 @@ class ApotheosysProvider {
       if (pick === 'Abrir a página de instalação') vscode.env.openExternal(vscode.Uri.parse(p.installUrl));
       return;
     }
-    await this.refreshProviders();
+    await this.afterInstall(id, p);
+  }
+
+  // Instalou: o cartão vira "Conectar" e o login já abre (era preciso clicar de novo e ainda dizer "sim").
+  async afterInstall(id, p) {
+    await this.refreshProviders(true);
     this.onProvidersChanged();
     const st = (this.providers[id] || {}).status;
     if (st === 'disconnected') {
-      const pick = await vscode.window.showInformationMessage(`${p.name} instalado. Conectar agora?`, 'Conectar');
-      if (pick === 'Conectar') this.login(id);
+      this.output.appendLine(`[instalar] ${p.name} instalado; abrindo o login`);
+      vscode.window.showInformationMessage(`${p.name} instalado. Entre na sua conta no navegador para conectar.`);
+      this.login(id);
+    } else if (st === 'missing') {
+      this.output.appendLine(`[instalar] ${p.name}: o instalador terminou, mas o programa ainda não foi achado`);
+      vscode.window.showWarningMessage(`${p.name}: a instalação terminou, mas não achei o programa. Feche e abra a IDE ou use "Procurar de novo".`);
     } else vscode.window.showInformationMessage(`${p.name} instalado.`);
+  }
+
+  // Vigia (a cada 5 s, até 15 min) o programa aparecer no disco e então segue como uma instalação concluída.
+  watchForInstall(id, p) {
+    return new Promise((resolve) => {
+      const started = Date.now();
+      const timer = setInterval(async () => {
+        const exe = p.exe(config());
+        const found = path.isAbsolute(exe) ? require('fs').existsSync(exe) : false;
+        if (found) {
+          clearInterval(timer);
+          await this.afterInstall(id, p);
+          resolve();
+        } else if (Date.now() - started > 15 * 60 * 1000) {
+          clearInterval(timer);
+          resolve();
+        }
+      }, 5000);
+      (this.installWatch = this.installWatch || []).push(timer);
+    });
   }
 
   postSubUsage() {
@@ -2319,7 +2377,7 @@ class ApotheosysProvider {
   // maxAgeMs: idade máxima da leitura guardada (o ritmo da leitura decide; 0 = ler agora)
   refreshUsage(force, maxAgeMs) {
     this.usageInitialized = true;
-    this.refreshOtherAccountsUsage(force).catch((e) => this.output.appendLine(`[uso] contas: ${e.message}`));
+    this.refreshOtherAccountsUsage(force, maxAgeMs).catch((e) => this.output.appendLine(`[uso] contas: ${e.message}`));
     Object.keys(USAGE_FETCHERS).forEach((id) => {
       if (!this.connected(id) || this.usageFetch[id]) return;
       // o uso guardado é de uma conta: se esta janela está em outra, lê de novo. No Gemini vale a
@@ -2341,9 +2399,17 @@ class ApotheosysProvider {
             }
             this.subUsage = { ...this.subUsage, [id]: u };
             this.context.globalState.update('subUsage', this.subUsage);
-          } else this.output.appendLine(`[uso] não consegui ler o /usage do ${PROVIDERS[id].name}${u.error ? `: ${u.error}` : ''}`);
+            if (acct) this.setAccountUsageError(id, acct, '');
+          } else {
+            if (acct) this.setAccountUsageError(id, acct, u.error || 'sem resposta');
+            this.output.appendLine(`[uso] não consegui ler o /usage do ${PROVIDERS[id].name}${u.error ? `: ${u.error}` : ''}`);
+          }
         })
-        .catch((e) => this.output.appendLine(`[uso] ${PROVIDERS[id].name}: ${e.message}`))
+        .catch((e) => {
+          const a = ACCOUNT_PROVIDERS.includes(id) ? this.usageAccountId(id) : null;
+          if (a) this.setAccountUsageError(id, a, e.message || 'falha ao ler');
+          this.output.appendLine(`[uso] ${PROVIDERS[id].name}: ${e.message}`);
+        })
         .finally(() => {
           delete this.usageFetch[id];
           this.postSubUsage();
@@ -2458,6 +2524,12 @@ class ApotheosysProvider {
     } else {
       five = pick(u.windows, 'five_hour');
       week = pick(u.windows, 'seven_day');
+      const byLabel = (re) => {
+        const w = (u.windows || []).find((x) => re.test(String(x.label || x.key || '')) && Number.isFinite(Number(x.utilization)));
+        return w ? Number(w.utilization) : null;
+      };
+      if (five == null) five = byLabel(/sess|5\s*h|five/i);
+      if (week == null) week = byLabel(/semana \(todos|week.*all|seven|semana/i);
     }
     return { five, week, extra, extraWeek };
   }
@@ -2471,37 +2543,62 @@ class ApotheosysProvider {
   // nada). Gemini: NÃO lê fora de uso. Trocar o login do agy só para ler misturava contas (um agy
   // aberto em outra janela regravava o login dele no meio da leitura). Cada conta Google mostra o
   // último uso lido enquanto ela mesma estava em uso, com o horário da leitura.
-  async refreshOtherAccountsUsage(force) {
-    if (this._otherUsageBusy) return;
-    this._otherUsageBusy = true;
-    let changed = false;
-    try {
-      const provider = 'claude';
-      if (this.connected(provider) && USAGE_FETCHERS[provider]) {
-        const inUse = this.usageAccountId(provider);
-        const maxAge = force ? 5 * 60000 : 60000;
-        const stale = this.accountQueue(provider).filter((id) => {
-          if (id === inUse) return false;
-          const u = this.accountUsageOf(provider, id);
-          return !u || Date.now() - u.at > maxAge;
-        });
-        const exe = PROVIDERS[provider].exe(config());
-        for (const id of stale) {
-          const u = await USAGE_FETCHERS.claude(exe, { ...this.acctStore().env('claude', id), ...this.modelPolicyEnv() }).catch(() => null);
+  accountUsageError(provider, id) {
+    const root = this.parent || this;
+    return ((root._usageErrors || {})[`${provider}:${id}`]) || null;
+  }
+
+  setAccountUsageError(provider, id, error) {
+    const root = this.parent || this;
+    const next = { ...(root._usageErrors || {}) };
+    if (error) next[`${provider}:${id}`] = { error, at: Date.now() };
+    else delete next[`${provider}:${id}`];
+    root._usageErrors = next;
+  }
+
+  async refreshOtherAccountsUsage(force, maxAgeMs, onlyId) {
+    const root = this.parent || this;
+    const provider = 'claude';
+    if (!this.connected(provider) || !USAGE_FETCHERS[provider]) return;
+    const inUse = this.usageAccountId(provider);
+    const maxAge = Number.isFinite(maxAgeMs) ? maxAgeMs : force ? 5 * 60000 : 60000;
+    const retryAfter = maxAge === 0 ? 0 : 3 * 60000;
+    const busy = root._otherUsageIds || (root._otherUsageIds = new Set());
+    const stale = this.accountQueue(provider).filter((id) => {
+      if (id === inUse || busy.has(id)) return false;
+      if (onlyId && id !== onlyId) return false;
+      const u = this.accountUsageOf(provider, id);
+      const err = this.accountUsageError(provider, id);
+      if (err && Date.now() - err.at < retryAfter) return false;
+      return !u || Date.now() - u.at > maxAge;
+    });
+    if (!stale.length) return;
+    stale.forEach((id) => busy.add(id));
+    this.postProviders();
+    const exe = PROVIDERS[provider].exe(config());
+    await Promise.all(
+      stale.map(async (id) => {
+        try {
+          const u = await USAGE_FETCHERS.claude(exe, { ...this.acctStore().env('claude', id), ...this.modelPolicyEnv() });
           if (u && u.ok) {
             this.rememberAccountUsage('claude', id, u);
-            changed = true;
+            this.setAccountUsageError('claude', id, '');
+          } else {
+            const why = (u && u.error) || 'sem resposta';
+            this.setAccountUsageError('claude', id, why);
+            this.output.appendLine(`[uso] Claude, conta "${this.accountLabel('claude', id)}": ${why}`);
           }
+        } catch (e) {
+          this.setAccountUsageError('claude', id, e.message || 'falha ao ler');
+          this.output.appendLine(`[uso] Claude, conta "${this.accountLabel('claude', id)}": ${e.message}`);
+        } finally {
+          busy.delete(id);
         }
-      }
-    } finally {
-      this._otherUsageBusy = false;
-      if (changed) {
-        this.postProviders();
-        this.scheduleSideViews();
-        if (this.hub && this.hub.refresh) this.hub.refresh();
-      }
-    }
+      })
+    );
+    this.postProviders();
+    this.scheduleSideViews();
+    if (this.hub && this.hub.refresh) this.hub.refresh();
   }
 
   // lista para a Central: todas as contas da fila, com a % de cada uma
@@ -2514,10 +2611,15 @@ class ApotheosysProvider {
       let u = this.accountUsageOf(provider, id);
       const live = id === inUse && this.subUsage && this.subUsage[provider];
       if (live && live.ok !== false && (live.account || MACHINE_ACCOUNT) === id && (!u || (live.at || 0) > u.at)) u = { ...this.usageSummary(provider, live), at: live.at || Date.now() };
+      const err = this.accountUsageError(provider, id);
+      const loading = !!((this.parent || this)._otherUsageIds && (this.parent || this)._otherUsageIds.has(id));
       return {
         id,
         pos: i + 1,
         label: a.label,
+        loading,
+        error: err && !loading ? err.error : '',
+        checkedAt: err ? timeAgo(new Date(err.at).toISOString()) : '',
         inUse: id === inUse,
         exhausted: this.acctStore().isExhausted(provider, id),
         until: a.exhaustedUntil ? untilText(a.exhaustedUntil) : '',
@@ -2725,9 +2827,15 @@ class ApotheosysProvider {
   releaseAgentHold() {
     if (!this.agentHold) return;
     this.clearAgentHold();
-    // a IA já está juntando os resultados sozinha
     if (this.autoTurn || this.turnRunning) return;
     this.busy = false;
+    this.agentFollowUps = (this.agentFollowUps || 0) + 1;
+    if (this.agentFollowUps > 2) {
+      this.post({ type: 'busy', busy: false });
+      this.post({ type: 'note', text: 'Os agentes terminaram. Parei de chamar a IA de volta para não entrar em ciclo.' });
+      this.drainNext({});
+      return;
+    }
     this.post({ type: 'note', text: 'Os agentes terminaram. Juntando os resultados…' });
     this.prompt(
       '[Apotheosys: todos os agentes que você lançou terminaram. Junte o que eles entregaram (os relatórios chegaram para você), rode a verificação e responda ao usuário com o resultado final, curto.]',
@@ -2761,6 +2869,15 @@ class ApotheosysProvider {
     if (u.phase === 'start') {
       // pedido nosso em andamento: não é resposta autônoma para a IDE
       if (this.turnRunning || this.autoTurn) return;
+      this.autoTurnsInRow = (this.autoTurnsInRow || 0) + 1;
+      if (this.autoTurnsInRow > 3) {
+        this.output.appendLine('[agentes] continuação automática ignorada: limite de 3 seguidas sem mensagem do usuário');
+        if (this.autoTurnsInRow === 4) this.post({ type: 'note', text: 'A IA tentou continuar sozinha de novo; parei para não entrar em ciclo.' });
+        try {
+          if (this.engine && this.engine.cancel) this.engine.cancel();
+        } catch {}
+        return;
+      }
       this.clearAgentHold();
       this.autoTurn = { start: Date.now() };
       this.turnText = '';
@@ -3410,7 +3527,7 @@ class ApotheosysProvider {
         return `- Sessão rotativa: renova depois de ${r.idleMinutes} min sem uso ou acima de ~${fmtK(r.maxTokens)} tokens${tot}`;
       })(),
       `- Ferramentas: ${tools}`,
-      `- Guarda de leitura do Claude: ${c.get('guard.enabled', true) !== false ? 'ligado' : 'desligado'}`,
+      `- Guarda de leitura do Claude: ${c.get('guard.enabled', false) === true ? 'ligado' : 'desligado'}`,
       '',
       'Para liberar espaço: /compact <o que preservar>. A auditoria detalhada do último pedido fica no medidor de contexto, ao lado do campo de mensagem.',
     ];
@@ -4626,17 +4743,18 @@ class ApotheosysProvider {
     const bridges = {
       claude: {
         file: 'claude-bridge.mjs',
-        env: { ...this.accountEnv('claude'), ...(guardSettingsFile(this.storageDir, this.guardLedgerPtr()) ? { APO_GUARD_SETTINGS: guardSettingsFile(this.storageDir, this.guardLedgerPtr()) } : {}), CLAUDE_PATH: PROVIDERS.claude.exe(c), APO_CWD: cwd, APO_ACCESS: bridgeAccess.level, APO_ADD_DIRS: addDirsEnv, APO_CONTEXT_FILE: this.bridgeContextFile(), APO_USAGE_FILE: this.bridgeUsageFile() },
+        env: { ...this.accountEnv('claude'), ...(guardSettingsFile(this.storageDir, this.guardLedgerPtr()) ? { APO_GUARD_SETTINGS: guardSettingsFile(this.storageDir, this.guardLedgerPtr()) } : {}), CLAUDE_PATH: PROVIDERS.claude.exe(c), ...cliRestrictEnv(c), APO_CWD: cwd, APO_ACCESS: bridgeAccess.level, APO_ADD_DIRS: addDirsEnv, APO_CONTEXT_FILE: this.bridgeContextFile(), APO_USAGE_FILE: this.bridgeUsageFile() },
       },
       gemini: {
         file: 'gemini-agy.mjs',
-        env: { ...this.accountEnv('gemini'), AGY_PATH: PROVIDERS.gemini.exe(c), APO_CWD: cwd, APO_ACCESS: bridgeAccess.level, APO_ADD_DIRS: addDirsEnv, APO_CONTEXT_FILE: this.bridgeContextFile(), APO_USAGE_FILE: this.bridgeUsageFile() },
+        env: { ...this.accountEnv('gemini'), AGY_PATH: PROVIDERS.gemini.exe(c), ...cliRestrictEnv(c), APO_CWD: cwd, APO_ACCESS: bridgeAccess.level, APO_ADD_DIRS: addDirsEnv, APO_CONTEXT_FILE: this.bridgeContextFile(), APO_USAGE_FILE: this.bridgeUsageFile() },
       },
       gpt: {
         file: 'codex-bridge.mjs',
         env: {
           ...this.accountEnv('gpt'),
           CODEX_PATH: PROVIDERS.gpt.exe(c),
+          ...cliRestrictEnv(c),
           APO_PATH_MAPPINGS: JSON.stringify(c.get('wsl.pathMappings', {})),
           CODEX_MODELS: JSON.stringify(this.allowedModels('gpt')),
           APO_CWD: cwd,
@@ -4646,9 +4764,9 @@ class ApotheosysProvider {
           APO_USAGE_FILE: this.bridgeUsageFile(),
           APO_AGENT_EVENTS_FILE: this.codexAgentEventsFile(),
           // orçamento de cada agente GPT (o dos agentes do Claude vai pelo hook do guarda); 0 desliga
-          APO_AGENT_STEPS: String(Math.max(0, Number(c.get('agents.budget.steps', 60)) || 0)),
-          APO_AGENT_CTX: String(Math.max(0, Number(c.get('agents.budget.contextTokens', 120000)) || 0)),
-          APO_AGENT_MIN: String(Math.max(0, Number(c.get('agents.budget.minutes', 25)) || 0)),
+          APO_AGENT_STEPS: String(Math.max(0, Number(c.get('agents.budget.steps', 0)) || 0)),
+          APO_AGENT_CTX: String(Math.max(0, Number(c.get('agents.budget.contextTokens', 0)) || 0)),
+          APO_AGENT_MIN: String(Math.max(0, Number(c.get('agents.budget.minutes', 0)) || 0)),
         },
       },
     };
@@ -4757,6 +4875,7 @@ class ApotheosysProvider {
         // conta da vez de cada IA nesta janela (lida de novo quando o membro reinicia)
         env: { claude: () => ({ ...nodeRuntime().env, ...this.accountEnv('claude'), ...policyEnv }), codex: () => ({ ...this.accountEnv('gpt'), ...policyEnv }), agy: () => ({ ...this.accountEnv('gemini'), ...policyEnv }), agyc: () => ({ ...this.accountEnv('gemini'), ...policyEnv }) },
         guardSettings: guardSettingsFile(this.storageDir, this.guardLedgerPtr()),
+        restrictCli: cliRestricted(c),
         onModels: (id, list) => (id === 'codex' ? this.onGptModels(list) : null),
       });
       return engine;
@@ -4811,6 +4930,7 @@ class ApotheosysProvider {
         // ELECTRON_RUN_AS_NODE: o hook do guarda roda com o Node da própria IDE
         env: { ...nodeRuntime().env, ...this.accountEnv('claude'), ...policyEnv },
         guardSettings: guardSettingsFile(this.storageDir, this.guardLedgerPtr()),
+        restrictCli: cliRestricted(c),
         mcpConfig: { mcpServers },
         allowedTools: [...bridgeIds.map((id) => `mcp__${id}__ask_${id}`), ...apoTools, ...ideTools, ...browserTools],
         tools,
@@ -5997,6 +6117,7 @@ class ApotheosysProvider {
       return;
     }
     if (!acct || !this.acctStore().get(provider, acct)) return;
+    if (m.type === 'retryAccountUsage') return (this.parent || this).refreshOtherAccountsUsage(true, 0, acct);
     if (m.type === 'useAccount') return this.useAccountNow(provider, acct);
     if (m.type === 'removeAccount') {
       const label = this.accountLabel(provider, acct);
@@ -6683,6 +6804,10 @@ class ApotheosysProvider {
     }
     const isVerifyFix = !!(opts && opts.isVerifyFix);
     const fromOrchestrator = !!(opts && opts._fromOrchestrator);
+    if (!isVerifyFix && !fromOrchestrator && !(opts && opts.agentFollowUp)) {
+      this.agentFollowUps = 0;
+      this.autoTurnsInRow = 0;
+    }
     if (this.session && this.session.paused && !this.busy && !this.turnRunning) {
       this.queue = [...(this.session.paused.queue || []), ...this.queue];
       this.session.paused = null;
@@ -6904,7 +7029,9 @@ class ApotheosysProvider {
         }
         this.turnText = '';
         try {
-          res = await engine.prompt(blocks);
+          const stickTo = engine.kind !== 'unified' ? null : opts && opts.agentFollowUp ? engine.lastEngine : this.gateEngine;
+          this.gateEngine = null;
+          res = await engine.prompt(blocks, stickTo ? { stickTo } : undefined);
           this.handoff = null;
           this.resumedFrom = null;
           this.steerNote = null;
@@ -7124,7 +7251,8 @@ class ApotheosysProvider {
   async tryGate(text, images, opts) {
     const cfg = this.gateConfig();
     if (!cfg.enabled) return false;
-    const v = gate.shouldGate({ text, images: (images || []).length, opts, previousTier: this.gateTier, hasNote: !!(this.steerNote || this.handoff) });
+    const v = gate.shouldGate({ text, images: (images || []).length, opts, previousTier: this.gateTier });
+    this.gateEngine = null;
     if (v.tier) this.gateTier = v.tier;
     // cada passo vai para o chat (e fica na sessão): o desenho mostra por onde o pedido passou
     const started = Date.now();
@@ -7145,7 +7273,11 @@ class ApotheosysProvider {
       // no GPT o id do modelo pode mudar conforme o esforço
       const gptModel = cfg.provider !== 'gpt' || cfg.model === 'gpt:default' ? null : (choice && choice.ids && (choice.ids[effort] || choice.ids.default)) || cfg.model.slice(4);
       const exes = { ...base, order: [cfg.provider], preferred: { claude: cfg.model }, geminiModel: cfg.provider === 'gemini' ? cfg.model.slice(7) : undefined, gptModel, effort };
-      r = await gate.runGate(this.gateAsk || quickAI, exes, text, this.transcript);
+      // no modo "todas as IAs" a porta também escolhe quem conduz o pedido (entre as conectadas e com cota)
+      const pickable = String(this.orchestrator || '').startsWith('unified') ? this.unifiedMembers().filter((id) => !this.quota(id).exhausted) : [];
+      r = await gate.runGate(this.gateAsk || quickAI, exes, text, this.transcript, pickable.length > 1 ? pickable : []);
+      // pedido que não é curto, simples e sem imagem nunca é respondido pela porta: ela só roteia
+      if (r.route === 'responder' && !v.canAnswer) r = { route: 'subir', answer: '', engine: r.engine };
     } catch (e) {
       this.output.appendLine(`[porta] falhou (${e.message}); seguindo com o orquestrador`);
       status('failed');
@@ -7156,6 +7288,10 @@ class ApotheosysProvider {
       return true;
     }
     this.output.appendLine(`[porta] ${cfg.name}: ${r.route}`);
+    if (r.engine) {
+      this.gateEngine = { claude: 'claude', gpt: 'codex', gemini: 'agy' }[r.engine] || null;
+      if (this.gateEngine) this.output.appendLine(`[porta] orquestrador escolhido: ${r.engine}`);
+    }
     if (r.route === 'subir') this.gateHint = gate.HINT_SUBIR;
     status(r.route === 'responder' ? 'answered' : r.route);
     if (r.route !== 'responder') return false;
@@ -7288,7 +7424,12 @@ class ApotheosysProvider {
       const label = configId === 'effort' ? `Esforço agora é ${value === 'auto' ? 'automático' : value}.` : `Orquestrador agora é ${this.orchestratorName()}.`;
       if (this.engine && kind === prevKind && this.engine.kind === kind) {
         if (kind === 'gemini') {
-          await this.engine.setModel(this.engineModelId());
+          try {
+            await this.engine.setModel(this.engineModelId());
+          } catch (e) {
+            this.output.appendLine(`[orquestrador] troca a quente falhou, reabrindo a conversa: ${e.message}`);
+            await this.restartKeepingChat();
+          }
         } else if (configId === 'orchestrator') {
           try {
             await this.engine.setModel(this.engineModelId());
@@ -7308,7 +7449,22 @@ class ApotheosysProvider {
       if (this.busy) this.cancel();
       if (configId === 'orchestrator' && kind !== prevKind && this.transcript.length) {
         this.handoff = { intro: `você está assumindo esta conversa porque o usuário trocou o orquestrador de ${prevName} para ${this.orchestratorName()}` };
-        await this.start(null, true);
+        const sid = this.session && this.session.engines && this.session.engines[kind];
+        let resumed = false;
+        if (sid) {
+          this.silentDepth++;
+          try {
+            await this.start({ sessionId: sid, resumed: true }, true);
+            this.resumedFrom = sid;
+            resumed = true;
+          } catch (e) {
+            this.output.appendLine(`[orquestrador] não deu para retomar a sessão anterior de ${this.orchestratorName()} (${e.message}); abrindo do zero com o resumo`);
+            this.handoff = { intro: `você está assumindo esta conversa porque o usuário trocou o orquestrador de ${prevName} para ${this.orchestratorName()}` };
+          } finally {
+            this.silentDepth = Math.max(0, this.silentDepth - 1);
+          }
+        }
+        if (!resumed) await this.start(null, true);
         this.post({ type: 'note', text: `Orquestrador agora é ${this.orchestratorName()}, seguindo com o resumo da conversa.` });
         this.postSession();
         this.syncChildSessions();
@@ -7587,6 +7743,7 @@ ${isEditor ? '' : '<div id="tabstrip" class="tabstrip" role="tablist" aria-label
     if (this.hub && typeof this.hub.dispose === 'function') this.hub.dispose();
     Object.values(this.loginPolls).forEach((t) => clearInterval(t));
     this.loginPolls = {};
+    (this.installWatch || []).forEach((t) => clearInterval(t));
     const managers = [...this.worktreeManagers.values()];
     this.worktreeManagers.clear();
     this.disposables.forEach((d) => d.dispose());

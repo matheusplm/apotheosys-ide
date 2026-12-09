@@ -21,9 +21,9 @@ function budgetNum(v, d) {
 export function budgetFromEnv(env) {
   const e = env || {};
   return {
-    steps: budgetNum(e.APO_AGENT_STEPS, 60),
-    ctx: budgetNum(e.APO_AGENT_CTX, 120000),
-    minutes: budgetNum(e.APO_AGENT_MIN, 25),
+    steps: budgetNum(e.APO_AGENT_STEPS, 0),
+    ctx: budgetNum(e.APO_AGENT_CTX, 0),
+    minutes: budgetNum(e.APO_AGENT_MIN, 0),
   };
 }
 

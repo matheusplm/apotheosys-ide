@@ -9,10 +9,10 @@ import routing from "../engines/unified.js";
 import codex from "../engines/codex.js";
 import agentTelemetry from "../lib/codex-agents.js";
 import { budgetFromEnv, budgetWatcher, threadContext, threadTotals } from "./lib/codex-budget.mjs";
-import { serve, runChild, resolveCwd, safeOption, clampTimeout, accessLevel, validAddDirs, text, conversationContext, CONTEXT_PARAM, ESCALATE_TAIL, ESCALATE_PARAM, escalationRequest, escalatedPrompt, prefixed, commitContext, capReply, recordUsage, contextWanted } from "./lib/server.mjs";
+import { serve, runChild, resolveCwd, safeOption, clampTimeout, accessLevel, validAddDirs, text, conversationContext, CONTEXT_PARAM, ESCALATE_TAIL, ESCALATE_PARAM, escalationRequest, escalatedPrompt, prefixed, commitContext, capReply, recordUsage, contextWanted, CLI_RESTRICT } from "./lib/server.mjs";
 
 const CODEX = process.env.CODEX_PATH || "codex";
-const DEFAULT_TIMEOUT_S = clampTimeout(process.env.CODEX_TIMEOUT_S, 900);
+const DEFAULT_TIMEOUT_S = clampTimeout(process.env.CODEX_TIMEOUT_S, CLI_RESTRICT ? 900 : 3600);
 const LIMIT = /usage limit|rate.?limit|limit (reached|exceeded)|reached your|hit your (usage |rate )?limit|quota (exceeded|exhausted|reached)|exceeded (your |the )?(current )?quota|(usage|credits?) exhausted|resource_exhausted|(status|http|error|code)\W{0,3}429|429 too many|too many requests|out of (credits|usage)/i;
 const EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 const { policy: modelLimits, catalog: modelCatalog } = modelPolicy.fromEnv();

@@ -1,4 +1,4 @@
-import { serve, runChild, resolveCwd, safeOption, clampTimeout, accessLevel, validAddDirs, text, conversationContext, CONTEXT_PARAM, ESCALATE_TAIL, ESCALATE_PARAM, escalationRequest, nextRung, escalatedPrompt, prefixed, commitContext, capReply, recordUsage, contextWanted } from "./lib/server.mjs";
+import { serve, runChild, resolveCwd, safeOption, clampTimeout, accessLevel, validAddDirs, text, conversationContext, CONTEXT_PARAM, ESCALATE_TAIL, ESCALATE_PARAM, escalationRequest, nextRung, escalatedPrompt, prefixed, commitContext, capReply, recordUsage, contextWanted, CLI_RESTRICT } from "./lib/server.mjs";
 
 import modelPolicy from '../lib/model-policy.js';
 const { policy: modelLimits, catalog: modelCatalog } = modelPolicy.fromEnv();
@@ -8,7 +8,7 @@ const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const CLAUDE_LADDER = ["haiku", "sonnet", "opus"].filter(m => !modelPolicy.restricted(modelLimits, 'claude') || allowedModels.some(c => c.value === 'claude:' + m));
 
 const CLAUDE = process.env.CLAUDE_PATH || "claude";
-const DEFAULT_TIMEOUT_S = clampTimeout(process.env.CLAUDE_TIMEOUT_S, 900);
+const DEFAULT_TIMEOUT_S = clampTimeout(process.env.CLAUDE_TIMEOUT_S, CLI_RESTRICT ? 900 : 3600);
 const MODELS = /^(opus|sonnet|haiku|fable|claude-[\w.-]+)$/i;
 // depois de bater o limite, não tenta de novo até a hora de voltar (evita turnos perdidos)
 const LIMIT_LOCK_MS = 30 * 60 * 1000;
@@ -106,7 +106,8 @@ async function askClaude(a, ctx) {
   // escalonamento: o modelo maior continua a MESMA sessão (já tem o que o anterior leu)
   const prev = a._resumeId ? { id: a._resumeId, turns: 1 } : reusable(key, a.nova_conversa === true);
   const argsFor = (resume) => {
-    const args = ["-p", "--output-format", "json", "--model", model, "--permission-mode", permission, "--strict-mcp-config", "--disable-slash-commands", "--tools", tools];
+    const args = ["-p", "--output-format", "json", "--model", model, "--permission-mode", permission];
+    if (CLI_RESTRICT) args.push("--strict-mcp-config", "--disable-slash-commands", "--tools", tools);
     if (effort) args.push('--effort', effort);
     if (modelPolicy.restricted(modelLimits, 'claude')) args.push('--disallowedTools', 'Agent,Task,TeamCreate');
     if (resume) args.push("--resume", resume);

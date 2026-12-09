@@ -971,7 +971,7 @@ test('/context mostra o que ocupa o contexto: janela, prompt, histórico, regras
   assert.match(r, /Regras ativas: ~200 tokens/);
   assert.match(r, /Memórias já enviadas nesta conversa: 2/);
   assert.match(r, /modo enxuto/);
-  assert.match(r, /Guarda de leitura do Claude: ligado/);
+  assert.match(r, /Guarda de leitura do Claude: desligado/);
 });
 
 test('cota: trava só até a janela que estourou; sublimite de modelo não trava; leitura nova com cota derruba a trava', () => {
@@ -1508,19 +1508,58 @@ test('porta de entrada: respondeu sozinha, o orquestrador nem é chamado e fica 
   p.gateHint = null;
   assert.equal(await p.tryGate('o que é um hook?', [], {}), false);
   assert.equal(p.gateHint, null);
-  // trabalho de construção nem consulta a porta
+  // a porta é obrigatória: construção também passa por ela (só roteia, nunca responde sozinha)
   const before = asks.length;
   assert.equal(await p.tryGate('implementa o login com google nas telas de auth e atualiza os testes', [], {}), false);
-  assert.equal(asks.length, before);
-  assert.deepEqual(steps(), ['checking', 'answered', 'checking', 'subir', 'checking', 'orquestrar', 'skip']);
+  assert.equal(asks.length, before + 1);
+  p.gateAsk = async () => ({ rota: 'responder', resposta: 'chute sem olhar o projeto' });
+  assert.equal(await p.tryGate('implementa o login com google nas telas de auth e atualiza os testes', [], {}), false);
+  assert.match(p.gateHint, /sem plano/);
+  p.gateHint = null;
+  assert.deepEqual(steps(), ['checking', 'answered', 'checking', 'subir', 'checking', 'orquestrar', 'checking', 'orquestrar', 'checking', 'subir']);
+  // pedido interno e comando pulam
+  assert.equal(await p.tryGate('/compactar', [], {}), false);
+  assert.equal(await p.tryGate('segue', [], { agentFollowUp: true }), false);
+  assert.equal(steps().length, 10 + 1); // só o "skip" do comando (o interno é silencioso)
+  p.gateAsk = async () => { throw new Error('x'); };
   // porta quebrada (sem Claude, cota...): segue para o orquestrador sem travar o pedido
-  p.gateAsk = async () => { throw new Error('sem cota'); };
   p.gateTier = null;
   assert.equal(await p.tryGate('o que é um closure?', [], {}), false);
   // desligada: nada acontece
   p.gateConfig = () => ({ enabled: false, model: '' });
   p.gateAsk = async () => { throw new Error('não deveria chamar'); };
   assert.equal(await p.tryGate('o que é um closure?', [], {}), false);
+});
+
+test('porta de entrada no modo "todas as IAs": ela escolhe o orquestrador entre as conectadas e com cota', async () => {
+  const asks = [];
+  let reply = { rota: 'orquestrar', orquestrador: 'gemini' };
+  const p = Object.assign(Object.create(ApotheosysProvider.prototype), {
+    transcript: [],
+    orchestrator: 'unified',
+    output: { appendLine() {} },
+    post() {},
+    unifiedMembers: () => ['claude', 'gpt', 'gemini'],
+    quota: (k) => ({ exhausted: k === 'gpt' }),
+    gateConfig: () => ({ enabled: true, model: 'haiku', provider: 'claude', name: 'Haiku', effort: 'auto' }),
+    gateOptions: () => [{ value: 'haiku', efforts: ['low'] }],
+    quickAiExes: async () => ({}),
+    gateAsk: async (prompt) => (asks.push(prompt), reply),
+  });
+  assert.equal(await p.tryGate('refatora o módulo de pagamentos e atualiza os testes', [], {}), false);
+  assert.equal(p.gateEngine, 'agy');
+  // IA sem cota nem é oferecida à porta; resposta fora da lista é ignorada
+  assert.ok(asks[0].includes("\"claude|gemini\""));
+  assert.doesNotMatch(asks[0], /"gpt"/);
+  reply = { rota: 'orquestrar', orquestrador: 'gpt' };
+  await p.tryGate('refatora o módulo de pagamentos', [], {});
+  assert.equal(p.gateEngine, null);
+  // fora do modo unificado a porta não escolhe ninguém
+  p.orchestrator = 'claude:opus';
+  reply = { rota: 'orquestrar', orquestrador: 'gemini' };
+  await p.tryGate('refatora o módulo de pagamentos', [], {});
+  assert.equal(p.gateEngine, null);
+  assert.doesNotMatch(asks[2], /orquestrador/);
 });
 
 test('porta de entrada no Gemini: usa o modelo escolhido, e o esforço auto muda com o pedido', async () => {
@@ -1589,10 +1628,37 @@ test('motor do Claude: lista vazia de ferramentas desliga todas (--tools ""), se
   const { buildClaudeArgs: buildArgs } = require('../engines/claude');
   assert.ok(buildArgs, 'buildArgs precisa ser exportado');
   const idx = (a) => a.indexOf('--tools');
-  assert.equal(idx(buildArgs({ model: 'haiku', tools: [] }, null)), buildArgs({ model: 'haiku', tools: [] }, null).indexOf('--tools'));
-  const none = buildArgs({ model: 'haiku', tools: [] }, null);
+  assert.equal(idx(buildArgs({ model: 'haiku', restrictCli: true, tools: [] }, null)), buildArgs({ model: 'haiku', restrictCli: true, tools: [] }, null).indexOf('--tools'));
+  const none = buildArgs({ model: 'haiku', restrictCli: true, tools: [] }, null);
   assert.equal(none[idx(none) + 1], '');
-  const some = buildArgs({ model: 'haiku', tools: ['Read', 'Grep'] }, null);
+  const some = buildArgs({ model: 'haiku', restrictCli: true, tools: ['Read', 'Grep'] }, null);
   assert.equal(some[idx(some) + 1], 'Read,Grep');
   assert.equal(idx(buildArgs({ model: 'haiku' }, null)), -1);
+  // com as CLIs livres (padrão) nenhuma restrição vai para a linha de comando
+  assert.equal(idx(buildArgs({ model: 'haiku', tools: ['Read'] }, null)), -1);
+});
+
+test('instalar: ao terminar, relê as IAs e abre o login sozinho; durante a instalação o cartão mostra "instalando"', async () => {
+  const logins = [];
+  const p = Object.assign(Object.create(ApotheosysProvider.prototype), {
+    providers: { claude: { status: 'missing' } },
+    installing: {},
+    detecting: null,
+    output: { appendLine() {} },
+    refreshProviders: async (fresh) => {
+      assert.equal(fresh, true, 'depois de instalar a leitura precisa ser nova');
+      p.providers.claude = { status: 'disconnected' };
+    },
+    onProvidersChanged() {},
+    login: (id) => logins.push(id),
+  });
+  await p.afterInstall('claude', { name: 'Claude' });
+  assert.deepEqual(logins, ['claude']);
+  assert.equal(p.providers.claude.status, 'disconnected');
+  // já instalando: um segundo clique não começa outra instalação
+  p.installing.claude = true;
+  let ran = 0;
+  p.runInstall = async () => ran++;
+  await p.install('claude');
+  assert.equal(ran, 0);
 });

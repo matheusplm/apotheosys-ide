@@ -7,6 +7,8 @@ const os = require('os');
 const path = require('path');
 
 const guard = require('../mcp/hooks/guard');
+// o guarda só age com as CLIs restritas (padrão: livres); aqui ele é exercitado de propósito
+process.env.APO_GUARD_FORCE = '1';
 
 // roda o guarda como o Claude Code roda: JSON no stdin, decisão no stdout
 function runGuard(input) {
@@ -85,10 +87,10 @@ test('pontes: resposta com teto, gasto registrado e contexto só marcado depois 
   process.env.APO_USAGE_FILE = usage;
   try {
     const lib = await import('../mcp/lib/server.mjs');
-    const long = 'a'.repeat(40000);
+    const long = 'a'.repeat(70000);
     const capped = lib.capReply(long);
-    assert.ok(capped.length < 9000);
-    assert.match(capped, /resposta cortada: 40000 caracteres/);
+    assert.ok(capped.length < 61000);
+    assert.match(capped, /resposta cortada: 70000 caracteres/);
     assert.equal(lib.capReply('curta'), 'curta');
     lib.recordUsage({ engine: 'claude', model: 'haiku', input: 1000, output: 200, cacheRead: 5000 });
     lib.recordUsage({ engine: 'gemini', input: 0, output: 0 });
@@ -201,7 +203,7 @@ test('agy sem janela piscando: todo agy aberto pelo Apotheosys vai sem a atualiz
 
 test('agente GPT: orçamento de passos e de contexto para o Codex no meio', async () => {
   const { budgetWatcher, budgetFromEnv } = await import('../mcp/lib/codex-budget.mjs');
-  assert.deepEqual(budgetFromEnv({}), { steps: 60, ctx: 120000, minutes: 25 });
+  assert.deepEqual(budgetFromEnv({}), { steps: 0, ctx: 0, minutes: 0 });
   assert.deepEqual(budgetFromEnv({ APO_AGENT_STEPS: '0', APO_AGENT_CTX: '50000', APO_AGENT_MIN: '5' }), { steps: 0, ctx: 50000, minutes: 5 });
   const ev = (o) => JSON.stringify(o) + '\n';
   const cmd = (i) => ev({ type: 'item.completed', item: { id: `c${i}`, type: 'command_execution', command: 'ls' } });

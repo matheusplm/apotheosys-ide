@@ -95,6 +95,7 @@ class GeminiEngine {
       },
       onRequest: (method, params) => {
         if (method !== 'session/request_permission') throw new Error(`Método não suportado: ${method}`);
+        if (this.kind === 'gemini' && /^schedule$/.test(String((params.toolCall && (params.toolCall.name || params.toolCall.title)) || ''))) return { outcome: { outcome: 'cancelled' } };
         if (modelPolicy.restricted(o.modelPolicy, 'gemini') && /invoke_subagent/.test(params.toolCall && (params.toolCall.name || params.toolCall.title) || '')) return { outcome: { outcome: 'cancelled' } };
         return Promise.resolve()
           .then(() => o.onPermission(params.toolCall, params.options || []))

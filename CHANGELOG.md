@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.19.0
+
+- Porta de entrada obrigatória: com um modelo marcado, todo pedido passa por ela (só comando e pedido interno pulam). Ela só responde sozinha pedido curto, simples e sem imagem; o resto ela encaminha, e passou de 20 s o pedido segue sem ela.
+- Modo "Apotheosys (todas as IAs)": a porta escolhe qual IA conduz o pedido, entre as conectadas e com cota. A IA da conversa só troca quando a cota acaba ou o nível do pedido muda muito.
+- Contas do Claude: o uso de cada conta é lido em paralelo, mostra o motivo quando falha e tem o botão "tentar de novo", em vez de ficar em "lendo o uso…".
+- Troca de orquestrador retoma a sessão que a IA já tinha; a troca de modelo a quente do Gemini não perde mais o chat se falhar.
+- Fim do ciclo do orquestrador: no máximo 2 chamadas de volta depois dos agentes e 3 continuações automáticas seguidas; a volta fica na IA que lançou os agentes; o prompt proíbe `schedule` e timers.
+- As CLIs (Claude Code, Codex, Gemini) ficam livres e só a barreira da IDE vale. A configuração apotheosys.cli.restrict (desligada) traz as travas de volta. Guarda de leitura e orçamentos de agente passam a vir desligados.
+- Instalar IA: o botão mostra "Instalando…", e ao terminar o cartão vira "Conectar" e o login já abre sozinho. No Gemini (sem instalador automático) a IDE abre a página e vigia o programa aparecer para fazer o mesmo.
+- Corrigido o aviso "PreToolUse:Bash hook error" que bloqueava sed, grep e cat.
+
 ## 2.18.0
 
 - Linux: um comando só instala e atualiza a IDE, sem sudo: `curl -fsSL https://raw.githubusercontent.com/matheusplm/apotheosys-ide/main/install.sh | bash`

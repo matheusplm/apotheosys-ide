@@ -192,7 +192,7 @@
     list.forEach((x) => {
       const key = `${p.id}:${x.id}`;
       const st = x.exhausted ? 'sem cota' + (x.until ? ', volta ' + x.until : '') : x.inUse ? 'em uso' : '';
-      h += `<div class="acct-card${x.inUse ? ' in-use' : ''}${x.exhausted ? ' out' : ''}" draggable="${list.length > 1 ? 'true' : 'false'}" data-acct="${esc(x.id)}" title="${esc(x.ago ? 'uso lido ' + x.ago : 'lendo o uso desta conta…')}">`;
+      h += `<div class="acct-card${x.inUse ? ' in-use' : ''}${x.exhausted ? ' out' : ''}" draggable="${list.length > 1 ? 'true' : 'false'}" data-acct="${esc(x.id)}" title="${esc(x.ago ? 'uso lido ' + x.ago : x.loading ? 'lendo o uso desta conta…' : 'uso desta conta ainda não lido')}">`;
       h += '<div class="acct-card-row">';
       if (list.length > 1) h += '<span class="acct-grip" aria-hidden="true">⠿</span>';
       h += `<span class="acct-pos">${esc(String(x.pos))}</span><b class="acct-label">${esc(x.label)}</b>`;
@@ -203,7 +203,13 @@
       h += '</div>';
       const reading = x.five == null && x.week == null && !x.exhausted;
       // o Codex não informa o uso da assinatura
-      if (reading) h += `<div class="acct-reading">${p.id === 'gpt' ? 'o Codex não mostra o uso da conta' : 'lendo o uso…'}</div>`;
+      if (reading && p.id === 'gpt') h += '<div class="acct-reading">o Codex não mostra o uso da conta</div>';
+      else if (reading && x.loading) h += '<div class="acct-reading">lendo o uso…</div>';
+      else if (reading) {
+        const why = x.error ? `sem leitura: ${esc(x.error)}${x.checkedAt ? ', tentado ' + esc(x.checkedAt) : ''}` : 'sem leitura ainda';
+        const retry = p.id === 'claude' || x.inUse ? ` <button type="button" class="linkbtn" data-key="acct-retry-${esc(key)}" data-a="${x.inUse ? 'refreshUsageNow' : 'retryAccountUsage'}" data-id="${esc(key)}">tentar de novo</button>` : '';
+        h += `<div class="acct-reading">${why}${retry}</div>`;
+      }
       else {
         const rows = [
           ['5h', x.five],

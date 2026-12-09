@@ -160,7 +160,8 @@ function subagentsSection(lead) {
   return (
     '\n## Subagentes em segundo plano\n' +
     'Subagentes em segundo plano (invoke_subagent) gastam enquanto não terminam. Mensagem nova do usuário com subagentes rodando: se não servem mais ao pedido, encerre (manage_subagents kill). ' +
-    'Você não responde enquanto houver subagente rodando; se o seu turno acabar antes, o Apotheosys segura o chat e te chama quando eles terminarem: aí junte, verifique e responda.\n'
+    'Você não responde enquanto houver subagente rodando; se o seu turno acabar antes, o Apotheosys segura o chat e te chama quando eles terminarem: aí junte, verifique e responda. ' +
+    'Nunca use a ferramenta schedule (timer) para checar subagentes ou ask_status: o Apotheosys já te avisa. Depois de entregar a resposta final, encerre; aviso de timer ou de tarefa já tratada não pede resposta nova.\n'
   );
 }
 
@@ -299,7 +300,7 @@ function orchestratorPrompt({ cwd, lead: rawLead, member, helpers: rawHelpers = 
     );
   if (lead === 'gemini' && routes.some((r) => /ask_(claude|gpt)/.test(r)))
     routes.push(
-      '- Uma ask_* que passa de 2,5 min responde "TAREFA EM SEGUNDO PLANO" com um código: o agente continua. Não é falha; siga com o que não depende dela e busque o resultado com ask_status (tarefa: o código) até terminar.'
+      '- Uma ask_* que passa de 2,5 min responde "TAREFA EM SEGUNDO PLANO" com um código: o agente continua. Não é falha; siga com o que não depende dela e busque o resultado com ask_status (tarefa: o código) até terminar, dentro do mesmo turno e sem agendar timers.'
     );
 
   const hasHelpers = routes.length > 0;

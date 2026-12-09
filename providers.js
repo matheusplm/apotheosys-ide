@@ -193,10 +193,13 @@ async function fetchClaudeUsage(exe, env) {
   const selection = modelPolicy.restricted(limits.policy, 'claude') ? modelPolicy.resolve('claude', 'haiku', 'low', limits.catalog, limits.policy) : null;
   const r = await run(exe, ['-p', '/usage', '--output-format', 'json', '--no-session-persistence', ...(selection ? ['--model', selection.model, ...(selection.effort ? ['--effort', selection.effort] : []), '--tools', ''] : [])], 40000, undefined, selection ? { ...env, CLAUDE_CODE_EFFORT_LEVEL: selection.effort || '' } : env);
   let text = '';
+  const out = String(r.out || '');
   try {
-    text = JSON.parse(r.out.slice(r.out.indexOf('{'))).result || '';
+    const start = out.indexOf('{');
+    const data = JSON.parse(start >= 0 ? out.slice(start) : out);
+    text = typeof data.result === 'string' ? data.result : out;
   } catch {
-    text = r.out;
+    text = out;
   }
   const windows = [];
   const LABEL = [
@@ -205,7 +208,7 @@ async function fetchClaudeUsage(exe, env) {
     [/^current week \((.+)\)$/i, 'Semana ($1)', null],
   ];
   text.split(/\r?\n/).forEach((line) => {
-    const m = line.match(/^\s*(Current [^:]+):\s*(\d+(?:\.\d+)?)%\s*used(?:\s*·\s*resets\s*(.+?))?\s*(?:\([^)]*\))?\s*$/i);
+    const m = line.match(/^[\s*\-•>]*\**\s*(Current [^:]+?)\s*\**:\s*\**\s*(\d+(?:\.\d+)?)\s*%\s*used(?:\s*[·•\-|,]\s*resets?\s*(.+?))?\s*(?:\([^)]*\))?\s*$/i);
     if (!m) return;
     let label = m[1];
     let key = null;
@@ -220,7 +223,15 @@ async function fetchClaudeUsage(exe, env) {
   });
   const i = text.search(/What's contributing/i);
   const insights = i >= 0 ? text.slice(i).split(/\r?\n/).slice(2).join('\n').trim() : '';
-  return { windows, insights, at: Date.now(), ok: windows.length > 0 };
+  const ok = windows.length > 0;
+  let error = '';
+  if (!ok) {
+    if (r.timedOut) error = 'a leitura demorou demais';
+    else if (r.missing) error = 'CLI do Claude não encontrado';
+    else if (/log\s?in|not logged|authenticat|sign in|unauthor/i.test(`${text}\n${r.err || ''}`)) error = 'conta sem login';
+    else error = String(r.err || '').trim().split(/\r?\n/)[0].slice(0, 120) || 'resposta do /usage sem as janelas de uso';
+  }
+  return { windows, insights, at: Date.now(), ok, error };
 }
 
 async function fetchGeminiUsage(exe, env) {

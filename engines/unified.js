@@ -40,7 +40,9 @@ const LIMIT_COOLDOWN_MS = 30 * 60 * 1000;
 const FAIL_COOLDOWN_MS = 2 * 60 * 1000;
 
 const SHORT_FOLLOWUP = 60;
-const PREF_BONUS = [0.25, 0.1, 0];
+const PREF_BONUS = [0.4, 0.2, 0.05];
+const STAY_BONUS = 0.3;
+const UNKNOWN_HEADROOM = 0.6;
 
 // previous: tier do turno anterior. Respostas curtas ("sim", "pode fazer", "continua")
 // não carregam sinal próprio e herdam a tier, para não trocar de IA no meio do trabalho.
@@ -245,7 +247,7 @@ class UnifiedEngine {
     const o = this.opts;
     let m = o.members && o.members[id];
     if (!m && o.createMember) m = o.createMember(id, { resume: this.resumeMap[id] || null });
-    if (!m) m = createEngine(id, { exe: o.exe && o.exe[id], env: o.env && o.env[id], guardSettings: id === 'claude' ? o.guardSettings : null, log: o.log, resume: this.resumeMap[id] || null, onModels: o.onModels && ((list) => o.onModels(id, list)) });
+    if (!m) m = createEngine(id, { exe: o.exe && o.exe[id], env: o.env && o.env[id], guardSettings: id === 'claude' ? o.guardSettings : null, restrictCli: !!o.restrictCli, log: o.log, resume: this.resumeMap[id] || null, onModels: o.onModels && ((list) => o.onModels(id, list)) });
     m.onIdle = (u) => this.onIdleUpdate(id, u);
     this.members[id] = m;
     return m;
@@ -281,7 +283,7 @@ class UnifiedEngine {
     return modelPolicy.resolve(id, chosen.model, chosen.effort, this.opts.modelCatalog, this.opts.modelPolicy, { family });
   }
 
-  plan(text) {
+  plan(text, stickTo) {
     const avail = this.available();
     const now = Date.now();
     const forced = forcedEngine(text);
@@ -293,7 +295,12 @@ class UnifiedEngine {
     };
     if (forced) push(forced, 'pedido do usuário');
     if (this.pinned) push(this.pinned, 'fixado pelo usuário');
-    this.balanced(tier, avail).forEach((id) => push(id, reason));
+    const ranked = this.balanced(tier, avail);
+    const gap = this.lastTier ? Math.abs(TIERS.indexOf(tier) - TIERS.indexOf(this.lastTier)) : 0;
+    const prev = stickTo || this.lastEngine;
+    const sticky = prev && avail.includes(prev) && !this.exhausted(prev, now) && (stickTo ? true : gap < 2 && this.hasHeadroom(prev));
+    if (sticky && !forced && !this.pinned) push(prev, 'segue com a mesma IA da conversa');
+    ranked.forEach((id) => push(id, reason));
     avail.forEach((id) => push(id, 'reserva'));
     // explica quando a IA preferida da tier ficou para trás (sem cota ou com menos folga)
     const first = order[0];
@@ -309,6 +316,11 @@ class UnifiedEngine {
     const plan = { tier, reason, forced, order, available: avail };
     this.lastPlan = plan;
     return plan;
+  }
+
+  hasHeadroom(id) {
+    const st = this.opts.statusOf ? this.opts.statusOf(id) : null;
+    return !st || typeof st.worst !== 'number' || headroom(st) >= 0.15;
   }
 
   // Tiers rápida e de construção dividem o gasto entre as IAs pelo saldo de cota e pelo peso
@@ -327,7 +339,10 @@ class UnifiedEngine {
       const w = Number(weights[id]);
       // fator aprendido: IA que vem resolvendo esta tier sem erro nem desfazer pesa mais
       const learned = this.opts.learnedFactor ? Number(this.opts.learnedFactor(tier, id)) || 1 : 1;
-      return (w > 0 ? w : 1) * learned * headroom(this.opts.statusOf ? this.opts.statusOf(id) : null) + (PREF_BONUS[pref.indexOf(id)] || 0);
+      const st = statusOf(id);
+      const room = st && typeof st.worst === 'number' ? headroom(st) : UNKNOWN_HEADROOM;
+      const stay = id === this.lastEngine ? STAY_BONUS : 0;
+      return (w > 0 ? w : 1) * learned * room + (PREF_BONUS[pref.indexOf(id)] || 0) + stay;
     };
     return pref.filter((id) => avail.includes(id)).sort((a, b) => score(b) - score(a) || pref.indexOf(a) - pref.indexOf(b));
   }
@@ -393,8 +408,8 @@ class UnifiedEngine {
     if (!this.available().length) throw new Error('Nenhuma IA conectada para o modo unificado.');
   }
 
-  async prompt(blocks) {
-    const r = await this.run({ prompt: blocks });
+  async prompt(blocks, opts) {
+    const r = await this.run({ prompt: blocks, stickTo: opts && opts.stickTo });
     return { stopReason: r.stopReason, usage: r.usage, engine: r.engine };
   }
 
@@ -404,7 +419,7 @@ class UnifiedEngine {
     if (this.turn) throw new Error('Já tem uma resposta em andamento');
     const blocks = Array.isArray(r.prompt) ? r.prompt : [{ type: 'text', text: String(r.prompt == null ? '' : r.prompt) }];
     const userText = routingText(blocks);
-    const plan = this.plan(userText);
+    const plan = this.plan(userText, r.stickTo || null);
     if (!plan.order.length) {
       const err = new Error(plan.available.length ? 'Todas as IAs conectadas atingiram o limite de uso agora.' : 'Nenhuma IA conectada para o modo unificado.');
       err.allExhausted = !!plan.available.length;

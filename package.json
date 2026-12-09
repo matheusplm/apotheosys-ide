@@ -3,7 +3,7 @@
   "displayName": "Apotheosys",
   "description": "Central de IAs no VS Code: Claude, Gemini e GPT orquestrando agentes juntos, com regras, memória, skills e limites de uso.",
   "publisher": "matheus-local",
-  "version": "2.18.0",
+  "version": "2.19.0",
   "icon": "media/logo.png",
   "license": "MIT",
   "private": true,
@@ -558,8 +558,13 @@
         },
         "apotheosys.guard.enabled": {
           "type": "boolean",
-          "default": true,
-          "description": "Guarda de economia do Claude: nega ler arquivos pelo terminal, ler arquivo grande inteiro, reler o mesmo trecho sem mudança, abrir as pastas internas das IAs (brain, transcripts) e git diff sem --stat, e pede para delegar quando um pedido passa de 12 leituras. A IA recebe o motivo e segue pelo caminho mais barato."
+          "default": false,
+          "description": "Desligado por padrão: o Claude fica livre. Guarda de economia do Claude: nega ler arquivos pelo terminal, ler arquivo grande inteiro, reler o mesmo trecho sem mudança, abrir as pastas internas das IAs (brain, transcripts) e git diff sem --stat, e pede para delegar quando um pedido passa de 12 leituras. A IA recebe o motivo e segue pelo caminho mais barato."
+        },
+        "apotheosys.cli.restrict": {
+          "type": "boolean",
+          "default": false,
+          "description": "Restringe as CLIs (Claude, Gemini, GPT) além do que a IDE já controla pelo nível de acesso. Desligado por padrão: as CLIs usam as ferramentas, MCPs, comandos de barra e subagentes que quiserem, e só a IDE pede permissão. Ligado: o Claude roda só com a lista fixa de ferramentas do Apotheosys, sem os MCPs e comandos de barra do usuário, e as pontes limitam o tempo (15 min) e o tamanho da resposta (8000 caracteres)."
         },
         "apotheosys.notify.enabled": {
           "type": "boolean",
@@ -603,21 +608,21 @@
         },
         "apotheosys.agents.budget.steps": {
           "type": "number",
-          "default": 60,
+          "default": 0,
           "minimum": 0,
-          "description": "Orçamento de cada agente do Claude e do GPT, em passos (chamadas de ferramenta). Passou, ele fecha o que está no meio e devolve o que falta dividido em partes, e o orquestrador cria agentes novos para elas. 0 desliga."
+          "description": "Orçamento de cada agente do Claude e do GPT, em passos (chamadas de ferramenta). 0 (padrão) = sem limite. O do Claude só vale com apotheosys.guard.enabled. Passou, ele fecha o que está no meio e devolve o que falta dividido em partes, e o orquestrador cria agentes novos para elas. 0 desliga."
         },
         "apotheosys.agents.budget.contextTokens": {
           "type": "number",
-          "default": 120000,
+          "default": 0,
           "minimum": 0,
-          "description": "Orçamento de contexto de cada agente do Claude e do GPT, em tokens. Acima disso cada passo relê muito texto e fica caro: o agente entrega e o resto vai para agentes novos. 0 desliga."
+          "description": "Orçamento de contexto de cada agente do Claude e do GPT, em tokens. 0 (padrão) = sem limite. Acima disso cada passo relê muito texto e fica caro: o agente entrega e o resto vai para agentes novos. 0 desliga."
         },
         "apotheosys.agents.budget.minutes": {
           "type": "number",
-          "default": 25,
+          "default": 0,
           "minimum": 0,
-          "description": "Tempo máximo de cada agente do Claude e do GPT, em minutos, antes de entregar o que fez e o que falta. 0 desliga."
+          "description": "Tempo máximo de cada agente do Claude e do GPT, em minutos, antes de entregar o que fez e o que falta. 0 (padrão) = sem limite."
         },
         "apotheosys.unified.claudeViaAntigravity": {
           "type": "boolean",

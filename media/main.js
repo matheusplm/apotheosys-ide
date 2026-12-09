@@ -2689,9 +2689,11 @@
         btn.textContent = p.loggingIn ? 'Abrir de novo' : 'Conectar';
         btn.addEventListener('click', () => post({ type: 'login', provider: p.id }));
       } else if (p.status === 'missing') {
-        btn = el('button', 'btn small');
+        btn = el('button', 'btn small' + (p.installing ? '' : ' primary'));
         btn.type = 'button';
-        btn.textContent = 'Instalar';
+        btn.textContent = p.installing ? 'Instalando…' : 'Instalar';
+        btn.disabled = !!p.installing;
+        if (p.installing) row.querySelector('.acct-detail').textContent = 'Instalando… pode levar alguns minutos';
         btn.addEventListener('click', () => post({ type: 'install', provider: p.id }));
       }
       if (btn) row.appendChild(btn);

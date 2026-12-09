@@ -437,8 +437,8 @@ async function withAgy(env, fn) {
   }
 }
 
-test('ask_gemini: acesso edits manda accept-edits, escreve só no projeto e terminal só no sandbox', async () => {
-  await withAgy(() => ({ APO_ACCESS: 'edits' }), async (s, dir) => {
+test('ask_gemini: acesso edits manda accept-edits, escreve só no projeto e terminal só no sandbox (CLIs restritas)', async () => {
+  await withAgy(() => ({ APO_ACCESS: 'edits', APO_CLI_RESTRICT: '1' }), async (s, dir) => {
     const r = await s.ask({ prompt: 'ajuste', mode: 'edit' });
     const out = r.content[0].text;
     assert.ok(!r.isError, out);
@@ -451,6 +451,17 @@ test('ask_gemini: acesso edits manda accept-edits, escreve só no projeto e term
     assert.ok(args.includes('--sandbox'), 'terminal precisa ficar no sandbox');
     assert.ok(!(settings.permissions.allow || []).includes('write_file(*)'), 'não libera escrita no disco todo');
     assert.doesNotMatch(out, /dangerously-skip-permissions/);
+  });
+});
+
+test('ask_gemini: CLIs livres (padrão) + edição: terminal liberado fora do sandbox, sem negar nada', async () => {
+  await withAgy(() => ({ APO_ACCESS: 'edits' }), async (s) => {
+    const out = (await s.ask({ prompt: 'ajuste', mode: 'edit' })).content[0].text;
+    const args = JSON.parse(out.match(/ARGS=(.*)/)[1]);
+    const settings = JSON.parse(out.match(/SETTINGS=(.*)/)[1]);
+    assert.deepEqual(settings.permissions.deny, []);
+    assert.ok(settings.permissions.allow.includes('command(*)'));
+    assert.ok(!args.includes('--sandbox'));
   });
 });
 
@@ -571,7 +582,7 @@ test('ask_gemini: peso leve escolhe o flash mais barato da lista do agy', async 
 });
 
 test('ask_gemini: AGY_SANDBOX_COMMANDS=0 volta a negar o terminal', async () => {
-  await withAgy(() => ({ APO_ACCESS: 'edits', AGY_SANDBOX_COMMANDS: '0' }), async (s) => {
+  await withAgy(() => ({ APO_ACCESS: 'edits', APO_CLI_RESTRICT: '1', AGY_SANDBOX_COMMANDS: '0' }), async (s) => {
     const r = await s.ask({ prompt: 'ajuste', mode: 'edit' });
     const out = r.content[0].text;
     const settings = JSON.parse(out.match(/SETTINGS=(.*)/)[1]);
