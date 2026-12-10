@@ -161,6 +161,31 @@ test('quotaText diz "esgotado" (nunca "sem limite") e porcentagem quando ha cota
   }
 });
 
+test('cota do Codex mostra o restante e o uso com a barra no mesmo sentido do /status', () => {
+  const { U } = loadUi();
+  const { parseGptRateLimits } = require('../providers');
+  const { windows: [five, week] } = parseGptRateLimits({
+    rateLimits: {
+      primary: { usedPercent: 67, windowDurationMins: 300 },
+      secondary: { usedPercent: 33, windowDurationMins: 10080 },
+    },
+  });
+  assert.equal(five.utilization, 0.67);
+  assert.equal(U.quotaText(five, 'gpt'), '33% restante · 67% usado');
+  assert.equal(U.quotaText(week, 'gpt'), '67% restante · 33% usado');
+  assert.equal(U.quotaDisplay(five.utilization, 'gpt').shortText, '33% restante');
+  assert.equal(U.quotaDisplay(0, 'gpt').detailText, '100% restante · 0% usado');
+  assert.equal(U.quotaDisplay(1, 'gpt').detailText, '0% restante · 100% usado');
+
+  const bars = [];
+  const html = U.accountsHtml({
+    id: 'gpt', status: 'connected', accounts: [{ id: 'machine', label: 'Conta', inUse: true, five: five.utilization, week: week.utilization }],
+  }, (used, fill) => { bars.push([Math.round(used * 100), Math.round(fill * 100)]); return ''; });
+  assert.match(html, /33% restante · 67% usado/);
+  assert.match(html, /67% restante · 33% usado/);
+  assert.deepEqual(bars, [[67, 33], [33, 67]]);
+});
+
 test('isSafeImageSrc aceita so png/jpeg/webp/gif em data: e bloqueia svg e esquemas perigosos', () => {
   const { U } = loadUi();
   assert.equal(U.isSafeImageSrc('data:image/png;base64,iVBORw0KGgo='), true);

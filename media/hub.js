@@ -15,10 +15,10 @@
     return Math.min(1, Math.max(0, n));
   }
 
-  function bar(p) {
+  function bar(p, fill = p) {
     const safe = clampRatio(p);
     const cls = safe > 0.8 ? ' warn' : safe > 0.5 ? ' mid' : '';
-    return `<div class="ubar"><div class="ubar-fill${cls}" data-w="${Math.round(safe * 1000) / 10}"></div></div>`;
+    return `<div class="ubar"><div class="ubar-fill${cls}" data-w="${Math.round(clampRatio(fill) * 1000) / 10}"></div></div>`;
   }
 
   const ST = { connected: 'conectado', disconnected: 'desconectado', missing: 'não instalado', checking: 'verificando…' };
@@ -77,8 +77,8 @@
         (off ? [] : limits).forEach((l) => {
           if (!l) return;
           const util = l.exhausted ? 1 : clampRatio(l.utilization);
-          const txt = U.quotaText ? U.quotaText(l) : l.exhausted ? 'esgotado' : Math.round(util * 100) + '%';
-          h += `<div class="lim-row"><span>${esc(l.label)}</span><span class="${l.exhausted ? 'q-out' : ''}">${esc(txt)}</span></div>${bar(util)}`;
+          const txt = U.quotaText(l, p.id);
+          h += `<div class="lim-row"><span>${esc(l.label)}</span><span class="${l.exhausted ? 'q-out' : ''}">${esc(txt)}</span></div>${bar(util, U.quotaDisplay(util, p.id).fill)}`;
           if (l.forecast) h += `<div class="lim-fc${/acaba/.test(l.forecast) ? ' soon' : ''}">${esc(l.forecast)}</div>`;
         });
       h += '</div>';

@@ -214,6 +214,7 @@ test('gpt: lê as janelas do account/rateLimits/read do Codex', () => {
   assert.equal(quotaStatus('gpt', { subUsage: { gpt: u }, threshold: 0.99 }).exhausted, false);
   assert.equal(quotaStatus('gpt', { subUsage: { gpt: { ...u, blocked: true } }, threshold: 0.99 }).exhausted, true);
   assert.equal(parseGptRateLimits({}).ok, false);
+  assert.equal(parseGptRateLimits({ rateLimits: { primary: { usedPercent: null } } }).ok, false);
 });
 
 test('claude: monta args de streaming com MCP em arquivo, resume e esforço', () => {

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.21.3
+
+- Os limites do Codex mostram separadamente a cota restante e o uso nas janelas de 5 horas, na semana e nos limites por modelo. O número principal e a barra indicam quanto resta, como no `/status` do Codex.
+
 ## 2.21.2
 
 - A Apotheosys IDE e a extensão do VS Code agora compartilham a trava de modelos e esforços. As regras antigas são importadas, e a primeira ativação de uma trava exige escolher quais modelos podem rodar.

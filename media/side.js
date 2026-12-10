@@ -128,15 +128,15 @@
       if (p.status === 'disconnected') h += `<button type="button" class="linkbtn" data-key="login-${pid}" data-a="login" data-id="${pid}">conectar</button>`;
       if (p.status === 'missing') h += `<button type="button" class="linkbtn" data-key="install-${pid}" data-a="install" data-id="${pid}">instalar</button>`;
       h += '</div>';
-      const sideBar = (util) => `<div class="ubar"><div class="ubar-fill${util > 0.8 ? ' warn' : util > 0.5 ? ' mid' : ''}" data-w="${Math.round(util * 1000) / 10}"></div></div>`;
+      const sideBar = (util, fill = util) => `<div class="ubar"><div class="ubar-fill${util > 0.8 ? ' warn' : util > 0.5 ? ' mid' : ''}" data-w="${Math.round(fill * 1000) / 10}"></div></div>`;
       const accts = !off && p.status === 'connected' && Array.isArray(p.accounts) && p.accounts.length ? U.accountsHtml(p, sideBar) : '';
       if (accts) h += accts;
       else
         (off ? [] : limits).forEach((l) => {
           if (!l) return;
           const util = l.exhausted ? 1 : Math.min(1, Math.max(0, Number(l.utilization) || 0));
-          const txt = U.quotaText ? U.quotaText(l) : l.exhausted ? 'esgotado' : Math.round(util * 100) + '%';
-          h += `<div class="lim-row"><span>${esc(l.label)}</span><span class="${l.exhausted ? 'q-out' : ''}">${esc(txt)}</span></div>${sideBar(util)}`;
+          const txt = U.quotaText(l, p.id);
+          h += `<div class="lim-row"><span>${esc(l.label)}</span><span class="${l.exhausted ? 'q-out' : ''}">${esc(txt)}</span></div>${sideBar(util, U.quotaDisplay(util, p.id).fill)}`;
           if (l.forecast) h += `<div class="lim-fc${/acaba/.test(l.forecast) ? ' soon' : ''}">${esc(l.forecast)}</div>`;
         });
       h += '</div>';

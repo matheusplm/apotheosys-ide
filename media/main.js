@@ -1321,14 +1321,13 @@
     renderUsage();
   }
 
-  function ring(p) {
-    const n = Number(p);
-    const safe = Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 0;
+  function ring(p, fill = p) {
+    const safe = U.clamp01(p);
     const r = 6;
     const c = 2 * Math.PI * r;
     return (
       `<svg class="ring" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="${r}" class="ring-bg"/>` +
-      `<circle cx="8" cy="8" r="${r}" class="ring-fg${safe > 0.8 ? ' warn' : ''}" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${(c * (1 - safe)).toFixed(2)}" transform="rotate(-90 8 8)"/></svg>`
+      `<circle cx="8" cy="8" r="${r}" class="ring-fg${safe > 0.8 ? ' warn' : ''}" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${(c * (1 - U.clamp01(fill))).toFixed(2)}" transform="rotate(-90 8 8)"/></svg>`
     );
   }
 
@@ -1392,14 +1391,15 @@
       return;
     }
     usageEl.hidden = false;
-    let html = ring(five ? five.utilization : pct);
+    const fiveDisplay = five ? U.quotaDisplay(five.utilization, five.quota) : null;
+    let html = fiveDisplay ? ring(fiveDisplay.used, fiveDisplay.fill) : ring(pct);
     if (usage.ctx) html += `<span title="Contexto da conversa">${Math.round(pct * 100)}%</span>`;
     const activeKey = activeQuotaKey();
     const curQ = activeKey ? quotas.find((q) => q.key === activeKey) || null : null;
     const out = !!(curQ && curQ.exhausted);
     const fiveName = five ? QUOTA_LABEL[five.quota] || '' : '';
     if (out) html += `<span class="lim warn" title="${esc(curQ.name || 'Esta IA')} está sem cota${curQ.untilText ? ', volta ' + esc(curQ.untilText) : ''}">sem cota</span>`;
-    else if (five) html += `<span class="lim${five.utilization > 0.8 ? ' warn' : ''}" title="Janela de 5h${fiveName ? ' do ' + esc(fiveName) : ' da assinatura'}">${fiveName ? esc(fiveName) + ' ' : ''}5h ${Math.round(five.utilization * 100)}%</span>`;
+    else if (fiveDisplay) html += `<span class="lim${fiveDisplay.used > 0.8 ? ' warn' : ''}" title="Janela de 5h${fiveName ? ' do ' + esc(fiveName) : ' da assinatura'} · ${esc(fiveDisplay.detailText)}">${fiveName ? esc(fiveName) + ' ' : ''}5h ${esc(fiveDisplay.shortText)}</span>`;
     if (!usage.ctx && !five && !out) html += '<span>Uso</span>';
     usageEl.innerHTML = html;
     usageEl.title = 'Uso: contexto, limites da assinatura e tokens. Clique para detalhes.';
@@ -1432,11 +1432,10 @@
     });
   }
 
-  function bar(p) {
-    const n = Number(p);
-    const safe = Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 0;
+  function bar(p, fill = p) {
+    const safe = U.clamp01(p);
     const cls = safe > 0.8 ? ' warn' : safe > 0.5 ? ' mid' : '';
-    return `<div class="ubar"><div class="ubar-fill${cls}" data-w="${(safe * 100).toFixed(1)}"></div></div>`;
+    return `<div class="ubar"><div class="ubar-fill${cls}" data-w="${(U.clamp01(fill) * 100).toFixed(1)}"></div></div>`;
   }
 
   function renderUsagePop() {
@@ -1450,10 +1449,10 @@
     }
     const lims = limitWindows();
     const claudeOn = providers.some((p) => p.id === 'claude' && p.status === 'connected');
-    const winRow = (w) => {
-      const util = Number.isFinite(Number(w.utilization)) ? Math.min(1, Math.max(0, Number(w.utilization))) : 0;
+    const winRow = (w, provider) => {
+      const display = U.quotaDisplay(w.utilization, provider);
       const reset = w.resetsAt ? resetText(w.resetsAt) : w.resets ? 'zera ' + w.resets : '';
-      return `<div class="us-row"><span>${esc(w.label)}</span><span>${Math.round(util * 100)}% usado${reset ? ' · ' + esc(reset) : ''}</span></div>${bar(util)}`;
+      return `<div class="us-row"><span>${esc(w.label)}</span><span>${esc(display.detailText)}${reset ? ' · ' + esc(reset) : ''}</span></div>${bar(display.used, display.fill)}`;
     };
     const head = (title, id) => {
       const sub = usage.subs[id];
@@ -1499,10 +1498,10 @@
       h += '<div class="us-sec">' + head(`Assinatura do ChatGPT${gpt && gpt.plan ? ' (' + esc(gpt.plan) + ')' : ''}`, 'gpt');
       h += quotaAlert(['gpt']);
       const gw = (gpt && gpt.windows) || [];
-      gw.forEach((w) => (h += winRow(w)));
+      gw.forEach((w) => (h += winRow(w, 'gpt')));
       ((gpt && gpt.buckets) || []).forEach((b) => {
         h += `<div class="us-sub">${esc(b.name)}</div>`;
-        (b.windows || []).forEach((w) => (h += winRow(w)));
+        (b.windows || []).forEach((w) => (h += winRow(w, 'gpt')));
       });
       if (!gw.length) h += `<div class="us-hint">${usage.loading.includes('gpt') ? 'Lendo o uso da assinatura…' : 'Ainda sem dados de limite.'}</div>`;
       else h += '<div class="us-hint">Limites da sua conta do ChatGPT no Codex. Somam tudo que usa essa conta: o Apotheosys, o Codex no terminal e o app.</div>';
@@ -3152,7 +3151,7 @@
     });
     h += '</div></div>';
     const st = quotas
-      .map((q) => `<div class="us-row"><span>${esc(q.name)}</span><span class="${q.exhausted ? 'q-out' : ''}">${q.exhausted ? 'sem cota' + (q.untilText ? ', volta ' + esc(q.untilText) : '') : Math.round((Number(q.worst) || 0) * 100) + '% usado'}</span></div>`)
+      .map((q) => `<div class="us-row"><span>${esc(q.name)}</span><span class="${q.exhausted ? 'q-out' : ''}">${q.exhausted ? 'sem cota' + (q.untilText ? ', volta ' + esc(q.untilText) : '') : esc(U.quotaDisplay(q.worst, q.key).detailText)}</span></div>`)
       .join('');
     if (st) h += '<div class="q-list">' + st + '</div>';
     h += '</div><div class="set-sec"><div class="set-title">Subagentes</div>';

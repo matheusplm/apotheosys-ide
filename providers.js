@@ -341,7 +341,9 @@ function codexAppServer(exe, requests, env, timeoutMs) {
 }
 
 function gptWindow(w, fallbackKey) {
-  if (!w || !Number.isFinite(Number(w.usedPercent))) return null;
+  if (w?.usedPercent == null) return null;
+  const used = Number(w.usedPercent);
+  if (!Number.isFinite(used)) return null;
   const mins = Number(w.windowDurationMins) || 0;
   const key = mins === 300 ? 'five_hour' : mins === 10080 ? 'seven_day' : mins ? `${mins}m` : fallbackKey;
   let label = 'Janela';
@@ -350,7 +352,7 @@ function gptWindow(w, fallbackKey) {
   else if (mins >= 1440) label = `Janela de ${Math.round(mins / 1440)} dias`;
   else if (mins) label = `Janela de ${Math.round(mins / 60)}h`;
   const resetsAt = Number(w.resetsAt);
-  return { key, label, utilization: Math.max(0, Math.min(1, Number(w.usedPercent) / 100)), resetsAt: Number.isFinite(resetsAt) && resetsAt > 0 ? Math.floor(resetsAt) : null };
+  return { key, label, utilization: Math.max(0, Math.min(1, used / 100)), resetsAt: Number.isFinite(resetsAt) && resetsAt > 0 ? Math.floor(resetsAt) : null };
 }
 
 function gptSnapshotWindows(s) {

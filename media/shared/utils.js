@@ -138,13 +138,23 @@
     return Math.min(1, Math.max(0, n));
   }
 
-  function quotaText(l) {
+  function quotaDisplay(utilization, provider) {
+    const used = clamp01(utilization);
+    const usedPercent = Math.round(used * 100);
+    const usedText = `${usedPercent}% usado`;
+    if (provider !== 'gpt') return { used, fill: used, shortText: `${usedPercent}%`, detailText: usedText };
+    const remainingText = `${100 - usedPercent}% restante`;
+    return { used, fill: 1 - used, shortText: remainingText, detailText: `${remainingText} · ${usedText}` };
+  }
+
+  function quotaText(l, provider) {
     if (!l || typeof l !== 'object') return '';
     if (l.exhausted) {
       const until = String(l.until || l.untilText || '').trim();
       return 'esgotado' + (until ? ', volta ' + until : '');
     }
-    return Math.round(clamp01(l.utilization) * 100) + '%';
+    const display = quotaDisplay(l.utilization, provider);
+    return provider === 'gpt' ? display.detailText : display.shortText;
   }
 
   function isSafeImageSrc(u) {
@@ -180,12 +190,11 @@
   // ---------- contas de cada IA (Central e painel lateral) ----------
   // Lista de cartões: cada conta com as barras dela. Arrastar pela alça muda a ordem de uso.
   // p.accounts: [{ id, pos, label, inUse, exhausted, until, five, week, extra, ago }]
-  // barHtml(util) desenha uma barra no estilo da página que chamou.
+  // barHtml(used, fill) desenha a barra e colore o alerta pelo consumo.
   function accountsHtml(p, barHtml) {
     const list = Array.isArray(p.accounts) ? p.accounts : [];
     if (!list.length || p.status !== 'connected' || p.enabled === false) return '';
     const pid = esc(p.id);
-    const pct = (v) => (v == null ? '–' : Math.round(clamp01(v) * 100) + '%');
     const machineWide = p.id === 'gemini';
     let h = `<div class="acct-list" data-prov="${pid}">`;
     h += `<div class="acct-list-h"><span>Contas${list.length > 1 ? ' · arraste para mudar a ordem de uso' : ''}</span><button type="button" class="linkbtn" data-key="acct-add-${pid}" data-a="addAccount" data-id="${pid}">+ conta</button></div>`;
@@ -202,9 +211,7 @@
       if (x.id !== 'machine') h += `<button type="button" class="acct-x" data-key="acct-rm-${esc(key)}" data-a="removeAccount" data-id="${esc(key)}" title="Remover esta conta" aria-label="Remover a conta ${esc(x.label)}">×</button>`;
       h += '</div>';
       const reading = x.five == null && x.week == null && !x.exhausted;
-      // o Codex não informa o uso da assinatura
-      if (reading && p.id === 'gpt') h += '<div class="acct-reading">o Codex não mostra o uso da conta</div>';
-      else if (reading && x.loading) h += '<div class="acct-reading">lendo o uso…</div>';
+      if (reading && x.loading) h += '<div class="acct-reading">lendo o uso…</div>';
       else if (reading) {
         const why = x.error ? `sem leitura: ${esc(x.error)}${x.checkedAt ? ', tentado ' + esc(x.checkedAt) : ''}` : 'sem leitura ainda';
         const retry = p.id === 'claude' || x.inUse ? ` <button type="button" class="linkbtn" data-key="acct-retry-${esc(key)}" data-a="${x.inUse ? 'refreshUsageNow' : 'retryAccountUsage'}" data-id="${esc(key)}">tentar de novo</button>` : '';
@@ -220,7 +227,9 @@
         if (x.extraWeek != null) rows.push(['Claude/GPT · semana', x.extraWeek]);
         rows.forEach(([label, v]) => {
           if (v == null) return;
-          h += `<div class="lim-row acct-lim"><span>${esc(label)}</span><span>${esc(pct(v))}</span></div>${barHtml(clamp01(v))}`;
+          const display = quotaDisplay(v, p.id);
+          const text = p.id === 'gpt' ? display.detailText : display.shortText;
+          h += `<div class="lim-row acct-lim"><span>${esc(label)}</span><span>${esc(text)}</span></div>${barHtml(display.used, display.fill)}`;
         });
       }
       h += '</div>';
@@ -279,6 +288,7 @@
     fmtBytes,
     fmtDuration,
     clamp01,
+    quotaDisplay,
     quotaText,
     isSafeImageSrc,
     archiveCount,

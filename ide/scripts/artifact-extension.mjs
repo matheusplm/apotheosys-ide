@@ -7,6 +7,7 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const files = [
 	'package.json',
 	'extension.js',
+	'providers.js',
 	'lib/model-policy.js',
 	'lib/model-policy-store.js',
 	'lib/codex-policy.js',
@@ -18,6 +19,9 @@ const files = [
 	'mcp/codex-bridge.mjs',
 	'mcp/gemini-agy.mjs',
 	'media/main.js',
+	'media/hub.js',
+	'media/side.js',
+	'media/shared/utils.js',
 ];
 
 async function digest(file) {
