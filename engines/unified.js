@@ -1,6 +1,9 @@
 'use strict';
 const modelPolicy = require('../lib/model-policy');
-const { MEMBER_IDS, QUOTA_OF, ENGINE_NAME, engineIdOf, createEngine } = require('./index');
+const { MEMBER_IDS, QUOTA_OF, PROVIDER_OF, ENGINE_NAME, engineIdOf, createEngine } = require('./index');
+
+const PERMISSION_DENIAL = /Permission to use [^\r\n]+ has been denied|denied by your permission settings|(?:^|[:\n]\s*)(?:permission denied|access denied)\b|\b(?:EACCES|EPERM)\b/i;
+const DOTENV_PATH = /(?:^|[\s/\\"'])\.env[.\w-]*(?=$|[\s;"'])/i;
 
 const TIERS = ['rapido', 'construcao', 'critico'];
 const TIER_NAME = { rapido: 'rápida', construcao: 'construção', critico: 'crítica' };
@@ -235,14 +238,14 @@ class UnifiedEngine {
 
   // a leitura real de uso mostrou cota sobrando (ou o usuário renovou a cota): a pausa de limite cai
   clearCooldown(id) {
-    delete this.cooldown[id];
+    if (this.cooldown[id]?.reason === 'limite de uso') delete this.cooldown[id];
   }
 
-  exhausted(id, now) {
-    const t = now || Date.now();
-    if (this.cooldown[id] && this.cooldown[id] > t) return true;
+  unavailableReason(id, now = Date.now()) {
     const st = this.opts.statusOf ? this.opts.statusOf(id) : null;
-    return !!(st && st.exhausted);
+    if (st?.exhausted) return 'limite de uso';
+    const cooldown = this.cooldown[id];
+    return cooldown?.until > now ? cooldown.reason : null;
   }
 
   member(id) {
@@ -293,7 +296,7 @@ class UnifiedEngine {
     const { tier, reason } = classify(text, this.lastTier);
     const order = [];
     const push = (id, why) => {
-      if (!avail.includes(id) || order.some((x) => x.engine === id) || this.exhausted(id, now)) return;
+      if (!avail.includes(id) || order.some((x) => x.engine === id) || this.unavailableReason(id, now)) return;
       order.push({ engine: id, tier, why, ...this.modelFor(id, tier) });
     };
     if (forced) push(forced, 'pedido do usuário');
@@ -302,7 +305,7 @@ class UnifiedEngine {
     const gap = this.lastTier ? Math.abs(TIERS.indexOf(tier) - TIERS.indexOf(this.lastTier)) : 0;
     const prev = stickTo || this.lastEngine;
     const continuing = reason === 'continuação do pedido anterior';
-    const sticky = prev && avail.includes(prev) && !this.exhausted(prev, now) && (stickTo || continuing || (gap < 2 && this.hasHeadroom(prev)));
+    const sticky = prev && avail.includes(prev) && !this.unavailableReason(prev, now) && (stickTo || continuing || (gap < 2 && this.hasHeadroom(prev)));
     if (sticky && !forced && !this.pinned) push(prev, 'segue com a mesma IA da conversa');
     ranked.forEach((id) => push(id, reason));
     avail.forEach((id) => push(id, 'reserva'));
@@ -313,7 +316,9 @@ class UnifiedEngine {
       if (preferred && preferred !== first.engine) {
         const st = this.opts.statusOf ? this.opts.statusOf(preferred) : null;
         const pct = st && typeof st.worst === 'number' ? Math.round(st.worst * 100) : null;
-        const why = this.exhausted(preferred, now) || (st && st.exhausted) ? `${ENGINE_NAME[preferred]} sem cota` : pct != null ? `${ENGINE_NAME[preferred]} com ${pct}% da cota usada` : '';
+        const unavailable = this.unavailableReason(preferred, now);
+        const why = unavailable === 'falha' ? `${ENGINE_NAME[preferred]} indisponível após uma falha` :
+          unavailable ? `${ENGINE_NAME[preferred]} sem cota` : pct != null ? `${ENGINE_NAME[preferred]} com ${pct}% da cota usada` : '';
         if (why) first.why = `${first.why}; ${why}`;
       }
     }
@@ -387,6 +392,11 @@ class UnifiedEngine {
 
   forward(ev, req) {
     const u = ev.update;
+    const error = ev.type === 'tool' && u?.status === 'failed' ? u.rawOutput?.output : null;
+    if (this.turn && typeof error === 'string' && PERMISSION_DENIAL.test(error)) {
+      this.turn.permissionDenied = true;
+      if (DOTENV_PATH.test(error)) this.turn.deniedDotenv = true;
+    }
     if (u && u.kind === 'edit' && Array.isArray(u.locations) && this.turn && this.turn.files) {
       u.locations.forEach((l) => l && l.path && this.turn.files.add(String(l.path)));
     }
@@ -429,8 +439,10 @@ class UnifiedEngine {
     const userText = routingText(blocks);
     const plan = this.plan(userText, r.stickTo || null);
     if (!plan.order.length) {
-      const err = new Error(plan.available.length ? 'Todas as IAs conectadas atingiram o limite de uso agora.' : 'Nenhuma IA conectada para o modo unificado.');
-      err.allExhausted = !!plan.available.length;
+      const allLimit = plan.available.length > 0 && plan.available.every(id => this.unavailableReason(id) === 'limite de uso');
+      const err = new Error(allLimit ? 'Todas as IAs conectadas atingiram o limite de uso agora.' :
+        plan.available.length ? 'As IAs conectadas estão temporariamente indisponíveis. Tente novamente em instantes.' : 'Nenhuma IA conectada para o modo unificado.');
+      err.allExhausted = allLimit;
       throw err;
     }
     const ctrl = new AbortController();
@@ -446,10 +458,11 @@ class UnifiedEngine {
     this.lastTier = plan.tier;
     try {
       for (const step of plan.order) {
-        if (ctrl.signal.aborted) break;
-        if (turn.tried.length && this.exhausted(step.engine)) continue;
+        if (ctrl.signal.aborted || turn.tried.length >= 2) break;
         const id = step.engine;
         const prev = turn.tried[turn.tried.length - 1];
+        if (prev && this.unavailableReason(id)) continue;
+        if (prev?.reason === 'falha' && PROVIDER_OF[prev.engine] === PROVIDER_OF[id]) continue;
         this.emitUpdate({
           sessionUpdate: 'engine_selected',
           engine: id,
@@ -494,26 +507,35 @@ class UnifiedEngine {
         } catch (e) {
           if (ctrl.signal.aborted) break;
           lastErr = e;
-          const limit = !!e.limit;
-          const reason = limit ? 'limite de uso' : 'falha';
-          turn.tried.push({ engine: id, reason, message: e.message });
+          const denied = turn.permissionDenied || PERMISSION_DENIAL.test(e.message || '');
+          const limit = !denied && !!e.limit;
+          const reason = limit ? 'limite de uso' : denied ? 'permissão negada' : 'falha';
+          const message = denied ? 'o provedor bloqueou uma operação por permissão' : e.message;
+          turn.tried.push({ engine: id, reason, message });
+          this.log(`[unificado] ${ENGINE_NAME[id]} ${reason}: ${message}\n`);
+          if (denied) {
+            const dotenv = turn.deniedDotenv || DOTENV_PATH.test(e.message || '');
+            const err = new Error(`${ENGINE_NAME[id]} parou após uma operação ser bloqueada por permissão.${dotenv ? ' A chamada incluía a leitura de um .env.' : ''} O turno foi interrompido.`, { cause: e });
+            err.tried = turn.tried;
+            throw err;
+          }
           // "já está respondendo" é concorrência nossa, não defeito da IA: não tira ela do jogo
           if (limit || !/já está respondendo/.test(e.message || '')) {
-            this.cooldown[id] = Date.now() + (limit ? this.opts.limitCooldownMs || LIMIT_COOLDOWN_MS : this.opts.failCooldownMs || FAIL_COOLDOWN_MS);
+            const delay = limit ? this.opts.limitCooldownMs || LIMIT_COOLDOWN_MS : this.opts.failCooldownMs || FAIL_COOLDOWN_MS;
+            this.cooldown[id] = { until: Date.now() + delay, reason };
           }
           if (limit && this.opts.onLimit) this.opts.onLimit(id, QUOTA_OF[id], e.message);
-          this.log(`[unificado] ${ENGINE_NAME[id]} ${reason}: ${e.message}\n`);
           const touched = [...turn.files];
           if (e.partial || touched.length || turn.commands.size) partial = { engine: id, text: [partial && partial.text, e.partial].filter(Boolean).join('\n'), reason, files: touched, commands: [...turn.commands] };
           else if (partial) partial = { ...partial, reason };
         }
       }
       if (ctrl.signal.aborted) return { engine: this.lastEngine, tier: plan.tier, text: '', stopReason: 'cancelled', usage: null, sessionId: this.sessionId, tried: turn.tried };
-      const allLimit = turn.tried.length && turn.tried.every((t) => t.reason === 'limite de uso');
+      const allLimit = plan.available.every(id => this.unavailableReason(id) === 'limite de uso');
       const err = new Error(
         allLimit
           ? 'Todas as IAs conectadas atingiram o limite de uso agora.'
-          : `Nenhuma IA conseguiu responder: ${turn.tried.map((t) => `${ENGINE_NAME[t.engine]} (${t.message})`).join('; ')}`
+          : `O turno foi interrompido. ${turn.tried.map(t => `${ENGINE_NAME[t.engine]}: ${t.message}`).join(' | ')}`
       );
       err.allExhausted = !!allLimit;
       err.cause = lastErr;

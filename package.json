@@ -3,7 +3,7 @@
   "displayName": "Apotheosys",
   "description": "Central de IAs no VS Code: Claude, Gemini e GPT orquestrando agentes juntos, com regras, memória, skills e limites de uso.",
   "publisher": "matheus-local",
-  "version": "2.21.4",
+  "version": "2.21.5",
   "icon": "media/logo.png",
   "license": "MIT",
   "private": true,
@@ -423,7 +423,7 @@
             "Pede permissão para editar e para rodar comandos",
             "Edita arquivos sem pedir; pede para comandos",
             "Edita e roda comandos seguros sem pedir; pede antes de ações irreversíveis",
-            "Acesso total: faz qualquer coisa sem pedir"
+            "Acesso total: dispensa confirmações da IDE e respeita as permissões do provedor"
           ],
           "description": "O que os agentes podem fazer sem pedir permissão."
         },

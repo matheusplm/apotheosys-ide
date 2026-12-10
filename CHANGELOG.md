@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.21.5
+
+- O modo unificado faz no máximo uma troca automática por turno. Se a reserva também falhar, o chat mostra a causa da interrupção em uma única mensagem. Quando a reserva continua o trabalho, o motivo da troca fica na dica do selo da IA.
+- Se o provedor interromper o turno após uma recusa de permissão, a IDE encerra o pedido. Quando uma falha técnica ocorre no Antigravity, a reserva é escolhida em outro provedor.
+- As configurações esclarecem que **Acesso total** dispensa as confirmações da IDE e preserva as regras de acesso dos provedores e do sistema.
+
 ## 2.21.4
 
 - O botão **Trava de IAs** fica ao lado do seletor de modelo no chat, mostra quando há restrições ativas e abre direto a configuração de modelos e esforços permitidos.

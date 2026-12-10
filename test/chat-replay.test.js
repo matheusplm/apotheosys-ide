@@ -114,6 +114,14 @@ test('pausa mostra interrupção pendente e permite continuar depois de reabrir 
 
 const user = { type: 'user', text: 'refatora o loader de fases' };
 
+test('Acesso total informa que as permissões do provedor continuam valendo', () => {
+  const h = harness();
+  h.send({ type: 'settings', access: { level: 'full', web: true } });
+  h.byId.accessChip.dispatch('click');
+  assert.match(h.byId.settings.innerHTML, /A IDE dispensa confirmações de ferramentas/);
+  assert.match(h.byId.settings.innerHTML, /As regras de acesso dos provedores e do sistema continuam valendo/);
+});
+
 test('configurações mostram modelos e só esforços do catálogo, com controles acessíveis e ações por provedor', () => {
   const h = harness();
   h.send({type:'session',modelCatalog:[{id:'gpt',name:'GPT',models:[{value:'gpt:luna',name:'Luna',efforts:['low','xhigh']}]}],modelPolicy:{gpt:{enabled:true,models:{'gpt:luna':{enabled:true,efforts:['xhigh']}}}}});
@@ -148,6 +156,17 @@ test('a trava fica visível no compositor e abre diretamente a aba Modelos', () 
   h.send({ type: 'modelPolicySaved', policy: {} });
   assert.equal(shortcut.textContent, 'Trava de IAs');
 });
+
+test('a troca de IA mostra o motivo na dica do selo da reserva', () => {
+  const h = harness();
+  h.send(user);
+  h.send({ type: 'update', update: { sessionUpdate: 'engine_selected', engine: 'agyc', failoverFrom: 'claude', failoverReason: 'falha' } });
+  h.send({ type: 'update', update: { sessionUpdate: 'agent_message_chunk', engine: 'agyc', content: { type: 'text', text: 'Continuando o trabalho' } } });
+  const badge = h.made.find(e => e.classList.contains('engine-badge'));
+  assert.equal(badge.innerHTML, 'Claude (via Antigravity)');
+  assert.match(badge.title, /Claude ficou indisponível/);
+});
+
 test('chat e replay exibem subagentes Codex nativos com nomes e estados', () => {
   const events = [user, { type: 'update', update: { sessionUpdate: 'tool_call', toolCallId: 'gpt-parent', kind: 'gpt', nativePromptKey: 'key-1', status: 'in_progress', title: 'Implementar' } },
     { type: 'update', update: { sessionUpdate: 'codex_agents', rootId: 'root-thread', promptKey: 'key-1', list: [

@@ -5424,8 +5424,6 @@ class ApotheosysProvider {
       this.scheduleSideViews();
       if (u.tier) this.turnRoute = { tier: u.tier, engine: u.engine };
       if (u.failoverFrom) this.unifiedFailover = true;
-      if (u.failoverFrom)
-        this.post({ type: 'note', text: `${ENGINE_NAME[u.failoverFrom]} ${u.failoverReason === 'limite de uso' ? 'atingiu o limite' : 'falhou'}; ${u.name} seguiu daqui, com o mesmo contexto.` });
     }
     this.post({ type: 'update', update: u });
   }
@@ -7486,6 +7484,7 @@ class ApotheosysProvider {
           this.steerNote = null;
           break;
         } catch (e) {
+          if (engine.kind === 'unified') throw e;
           if (!resumedOnce && this.resumedFrom && /(conversation|session).*(not found|no longer|invalid|exist)|no conversation found|encerrou \((?!fechado)/i.test(e.message)) {
             resumedOnce = true;
             await resumeGone();
@@ -8192,7 +8191,7 @@ ${isEditor ? '' : '<div id="tabstrip" class="tabstrip" role="tablist" aria-label
       <button id="modelLockBtn" type="button" class="chip model-lock" aria-controls="settings" aria-haspopup="dialog" title="Configurar modelos e esforços permitidos">Trava de IAs</button>
       <button id="fbChip" type="button" class="chip warn" hidden></button>
       <div id="opts"></div>
-      <button id="accessChip" type="button" class="chip danger" hidden title="Os agentes estão com acesso total. Clique para mudar.">Acesso total</button>
+      <button id="accessChip" type="button" class="chip danger" hidden title="Sem confirmações da IDE. As regras de acesso dos provedores continuam valendo.">Acesso total</button>
       <button id="ctx" type="button" class="chip" hidden title="Anexar o arquivo aberto (clique para ligar/desligar)"></button>
       <span class="grow"></span>
       <button id="usage" type="button" class="usagebtn" hidden title="Uso"></button>

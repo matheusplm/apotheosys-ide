@@ -12,10 +12,11 @@ function accessSection(access) {
     edits: 'Edições de arquivo não pedem permissão; comandos pedem.',
     auto: 'Edições e comandos seguros não pedem permissão; ações irreversíveis pedem.',
     full:
-      'ACESSO TOTAL: você e os agentes podem rodar qualquer comando, instalar programas e mexer em qualquer pasta liberada sem pedir. ' +
+      'ACESSO TOTAL: a IDE dispensa suas confirmações de ferramenta para operar nas pastas liberadas. As permissões do provedor e do ambiente continuam valendo. ' +
       'Isso inclui apagar: o usuário escolheu não ser consultado. Antes de algo destrutivo (apagar, mexer no sistema, reescrever histórico do git), diga em uma linha o que vai fazer e siga, sem esperar resposta.',
   };
   lines.push('- ' + (LEVEL[access.level] || LEVEL.auto));
+  lines.push('- Faça leituras de arquivos independentes em chamadas separadas. Se uma operação for negada, respeite o bloqueio, continue as partes permitidas e informe o que ficou pendente. Para entender a configuração, prefira documentação, configurações do código e arquivos de exemplo a ler um .env real.');
   if (access.level !== 'full')
     lines.push(
     '- Apagar pastas ou arquivos que não foram criados neste pedido, formatar, mexer no sistema ou reescrever histórico do git: antes mostre o que será perdido (caminho, tamanho, se tem alteração sem commit) e espere o OK do usuário. O pedido para apagar não é o OK: ele ainda não viu o que vai perder.'

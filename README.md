@@ -108,7 +108,7 @@ Na primeira vez abre um passo a passo. Em resumo:
    | Pedir tudo | só lê; pergunta antes de cada edição e comando |
    | Editar sem pedir | edita arquivos; comandos e navegador pedem confirmação |
    | Quase tudo | edita e roda comandos; pede só o que é arriscado |
-   | Acesso total | tudo; você revisa depois pelos checkpoints |
+   | Acesso total | dispensa as confirmações da IDE e respeita as permissões do provedor e do sistema |
 
 4. **Peça.** Por exemplo: *"implemente o login com Google e escreva os testes"* ou *"@browser me mostra onde configurar o CORS do bucket fotos-prod na AWS"*.
 

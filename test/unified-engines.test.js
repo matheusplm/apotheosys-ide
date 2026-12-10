@@ -379,6 +379,68 @@ test('failover: falha comum também troca e repassa o que a IA anterior já tinh
   assert.match(members.codex.calls[0].context, /comecei a mexer em auth\.js/);
 });
 
+test('failover: recusa de uma ferramenta seguida de falha encerra sem reencaminhar o turno', async () => {
+  const updates = [];
+  const command = 'head -30; cat web/.env; sed -n 1,40p web/vite.config.ts';
+  const denial = `Permission to use Bash with command ${command} has been denied.`;
+  const members = {
+    claude: fakeMember('claude', async (req) => {
+      req.onEvent({ type: 'tool', update: { sessionUpdate: 'tool_call_update', status: 'failed', rawOutput: { output: denial } } });
+      throw new Error('O Claude encerrou (código 1)');
+    }),
+    codex: fakeMember('codex', answer('codex', 'verificações restantes concluídas')),
+  };
+  const u = new UnifiedEngine({ members, available: ['claude', 'codex'], onUpdate: (update) => updates.push(update) });
+  await assert.rejects(u.run({ prompt: 'Verifique a configuração do projeto' }), err => {
+    assert.equal(err.tried[0].reason, 'permissão negada');
+    assert.match(err.message, /leitura de um \.env/);
+    assert.doesNotMatch(err.message, /cat web\/\.env/);
+    return true;
+  });
+  assert.equal(members.codex.calls.length, 0);
+  assert.equal(updates.some(x => x.failoverFrom), false);
+});
+
+test('failover: permissão negada que encerra o turno fica com o provedor original', async () => {
+  const updates = [];
+  const members = {
+    claude: fakeMember('claude', async () => {
+      throw new Error('Claude: File is in a directory that is denied by your permission settings.');
+    }),
+    codex: fakeMember('codex', answer('codex', 'continuei')),
+  };
+  const u = new UnifiedEngine({ members, available: ['claude', 'codex'], onUpdate: (update) => updates.push(update) });
+  await assert.rejects(u.run({ prompt: 'Verifique a configuração do projeto' }), { message: /bloqueada por permissão/ });
+  assert.equal(members.codex.calls.length, 0);
+  assert.equal(updates.some(x => x.failoverFrom), false);
+});
+
+test('failover: após falha da única reserva não chama o terceiro provedor', async () => {
+  const updates = [];
+  const fail = async () => { throw new Error('O processo encerrou (código 1)'); };
+  const members = { claude: fakeMember('claude', fail), agyc: fakeMember('agyc', fail), agy: fakeMember('agy', answer('agy', 'não deve rodar')) };
+  const u = new UnifiedEngine({ members, available: Object.keys(members), balance: false, onUpdate: update => updates.push(update) });
+  await assert.rejects(u.run({ prompt: 'Implemente a configuração do projeto' }), err => {
+    assert.deepEqual(err.tried.map(t => t.engine), ['claude', 'agyc']);
+    assert.equal(err.allExhausted, false);
+    return true;
+  });
+  assert.equal(members.agy.calls.length, 0);
+  assert.equal(updates.filter(x => x.failoverFrom).length, 1);
+  assert.equal(u.unavailableReason('claude'), 'falha');
+});
+
+test('failover: após falha de um processo do Antigravity usa reserva de outro provedor', async () => {
+  const members = {
+    agyc: fakeMember('agyc', async () => { throw new Error('ACP desconectado'); }),
+    agy: fakeMember('agy', answer('agy', 'não deve rodar')),
+    codex: fakeMember('codex', answer('codex', 'continuei')),
+  };
+  const u = new UnifiedEngine({ members, model: 'agyc', available: ['agyc', 'agy', 'codex'], balance: false });
+  assert.equal((await u.run({ prompt: 'Resuma este projeto' })).engine, 'codex');
+  assert.equal(members.agy.calls.length, 0);
+});
+
 test('failover: todos no limite gera erro claro; sem IA conectada o start falha', async () => {
   const members = { claude: fakeMember('claude', limitErr('claude')), codex: fakeMember('codex', limitErr('codex')) };
   const u = new UnifiedEngine({ members, available: ['claude', 'codex'] });

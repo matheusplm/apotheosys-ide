@@ -1984,7 +1984,7 @@
     closeAllPops(false);
   });
 
-  const ENGINE_LABEL = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity', gemini: 'Gemini', gpt: 'Codex' };
+  const ENGINE_LABEL = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity', agyc: 'Claude (via Antigravity)', gemini: 'Gemini', gpt: 'Codex' };
   // membro do modo unificado -> cota que ele gasta
   const ENGINE_QUOTA = { claude: 'claude', codex: 'gpt', gpt: 'gpt', agy: 'gemini', gemini: 'gemini', agyc: 'agy3p' };
   // modo unificado: o roteador avisa quem vai responder e por quê (engine_selected); o selo da IA
@@ -1992,7 +1992,10 @@
   let pendingRoute = null;
   function routeText(r) {
     if (!r) return '';
-    if (r.failoverFrom) return `assumiu: ${ENGINE_LABEL[r.failoverFrom] || r.failoverFrom} ${r.failoverReason === 'limite de uso' ? 'atingiu o limite' : 'falhou'}`;
+    if (r.failoverFrom) {
+      const reason = r.failoverReason === 'limite de uso' ? 'atingiu o limite' : 'ficou indisponível';
+      return `assumiu: ${ENGINE_LABEL[r.failoverFrom] || r.failoverFrom} ${reason}`;
+    }
     const parts = [];
     if (r.tierName) parts.push(`tarefa ${r.tierName}`);
     if (r.reason) parts.push(r.reason);
@@ -2013,8 +2016,9 @@
     const route = pendingRoute && pendingRoute.engine === u.engine ? pendingRoute : null;
     pendingRoute = null;
     const why = routeText(route);
+    const badgeReason = route?.failoverFrom ? '' : why;
     const model = route && route.model ? ` · ${route.model}${route.effort ? ' ' + route.effort : ''}` : '';
-    const badge = el('div', 'engine-badge', esc(ENGINE_LABEL[u.engine] || u.engine) + (why ? `<span class="eb-why"> · ${esc(why)}</span>` : ''));
+    const badge = el('div', 'engine-badge', esc(ENGINE_LABEL[u.engine] || u.engine) + (badgeReason ? `<span class="eb-why"> · ${esc(badgeReason)}</span>` : ''));
     if (why || model) badge.title = `${ENGINE_LABEL[u.engine] || u.engine}${model}${why ? ' · ' + why : ''}`;
     turn.appendChild(badge);
   }
@@ -2788,7 +2792,7 @@
     { id: 'ask', name: 'Pedir tudo', desc: 'Pede sua permissão antes de editar arquivos e antes de rodar qualquer comando.' },
     { id: 'edits', name: 'Edita sem pedir', desc: 'Edita arquivos direto. Pede antes de rodar comandos no terminal.' },
     { id: 'auto', name: 'Quase tudo', desc: 'Edita e roda comandos seguros sozinho. Só pede antes de ações irreversíveis.', tag: 'recomendado' },
-    { id: 'full', name: 'Acesso total', desc: 'Faz qualquer coisa sem pedir: terminal, instalar programas, apagar e criar arquivos. Você acompanha pela árvore.', danger: true },
+    { id: 'full', name: 'Acesso total', desc: 'A IDE dispensa confirmações de ferramentas. As regras de acesso dos provedores e do sistema continuam valendo.', danger: true },
   ];
 
   function toggleHtml(key, on, label, hint, disabled) {
