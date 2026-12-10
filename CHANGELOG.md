@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.21.1
+
+- A versão instalada aparece no canto inferior direito da barra de status. Clique na versão para procurar atualizações.
+
 ## 2.21.0
 
 - A síntese aparece depois que todos os agentes do turno chegam a um estado final. A árvore mostra quem delegou cada tarefa, quanto tempo ela levou, quais ações foram executadas e onde houve falha ou interrupção.

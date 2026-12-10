@@ -8295,6 +8295,11 @@ function activate(context) {
   gitStatusBar.tooltip = 'Abrir Git Graph nativo do Apotheosys';
   gitStatusBar.command = 'apotheosys.gitGraph';
   gitStatusBar.show();
+  const versionStatusBar = vscode.window.createStatusBarItem('apotheosys.installedVersion', vscode.StatusBarAlignment.Right, 100);
+  versionStatusBar.name = 'Versão do Apotheosys';
+  versionStatusBar.text = `Apotheosys v${context.extension.packageJSON.version}`;
+  versionStatusBar.tooltip = 'Procurar versão nova do Apotheosys';
+  versionStatusBar.command = 'apotheosys.checkForUpdate';
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider(VIEW_ID, provider, { webviewOptions: { retainContextWhenHidden: true } }),
     vscode.window.registerWebviewViewProvider('apotheosys.hub', provider.hub),
@@ -8309,6 +8314,7 @@ function activate(context) {
     }),
     gitContent,
     gitStatusBar,
+    versionStatusBar,
     vscode.commands.registerCommand('apotheosys.focus', () => vscode.commands.executeCommand(VIEW_ID + '.focus')),
     vscode.commands.registerCommand('apotheosys.gitGraph', () => provider.gitGraphPanel.show()),
     vscode.commands.registerCommand('apotheosys.diagnostics', () =>
@@ -8362,6 +8368,7 @@ function activate(context) {
     vscode.commands.registerCommand('apotheosys.usage', onActive((p) => p.openOverlay('usage'))),
     provider
   );
+  versionStatusBar.show();
   // para o teste de interface: quantos chats rodaram o script até mandar "ready"
   const api = { webviewsReady: () => provider.readyWebviews.size };
   // só no teste de interface (run.js define APO_UI_RESULT): acesso ao provider para mandar um prompt
