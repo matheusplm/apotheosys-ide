@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.21.4
+
+- O botão **Trava de IAs** fica ao lado do seletor de modelo no chat, mostra quando há restrições ativas e abre direto a configuração de modelos e esforços permitidos.
+- A delegação do Antigravity para o Claude usa a ponte correta, evitando o erro `unknown tool: "ask_claude"`. O orquestrador recebe instruções apenas para as pontes disponíveis na sessão.
+
 ## 2.21.3
 
 - Os limites do Codex mostram separadamente a cota restante e o uso nas janelas de 5 horas, na semana e nos limites por modelo. O número principal e a barra indicam quanto resta, como no `/status` do Codex.

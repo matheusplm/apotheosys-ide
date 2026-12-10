@@ -29,6 +29,7 @@
   const subtitleEl = $('subtitle');
   const working = $('working');
   const modelBtn = $('modelBtn');
+  const modelLockBtn = $('modelLockBtn');
   const picker = $('picker');
   const usagePop = $('usagePop');
   const accountsPop = $('accountsPop');
@@ -1768,6 +1769,14 @@
       ICON_CHEVRON;
   }
 
+  function renderModelLock() {
+    const names = Object.entries(modelPolicy).filter(([, policy]) => policy?.enabled === true)
+      .map(([id]) => modelCatalog.find(provider => provider.id === id)?.name || id);
+    modelLockBtn.textContent = names.length ? 'Trava de IAs ativa' : 'Trava de IAs';
+    modelLockBtn.classList.toggle('active', names.length > 0);
+    modelLockBtn.title = names.length ? `Configurar a trava ativa em ${names.join(', ')}` : 'Configurar modelos e esforços permitidos';
+  }
+
   function renderPicker() {
     picker.innerHTML = '<div class="pk-head">Escolha o orquestrador</div>';
     const list = el('div', 'pk-list');
@@ -1900,6 +1909,7 @@
     if (acctsBtn) acctsBtn.setAttribute('aria-expanded', accountsPop && !accountsPop.hidden ? 'true' : 'false');
     if (ctxAuditBtn) ctxAuditBtn.setAttribute('aria-expanded', auditPop && !auditPop.hidden ? 'true' : 'false');
     if (cfgBtn) cfgBtn.setAttribute('aria-expanded', settingsEl && !settingsEl.hidden ? 'true' : 'false');
+    if (modelLockBtn) modelLockBtn.setAttribute('aria-expanded', settingsEl && !settingsEl.hidden ? 'true' : 'false');
   }
   function restoreFocusIfNeeded(restoreFocus) {
     if (!restoreFocus) return;
@@ -3453,6 +3463,7 @@
     }
   }
   accessChip.addEventListener('click', () => openSettings('acesso', false));
+  modelLockBtn.addEventListener('click', () => openSettings('modelos', false));
   if (cfgBtn) {
     cfgBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -4014,6 +4025,7 @@
         orchestrators = m.orchestrators || [];
         modelCatalog = m.modelCatalog || modelCatalog;
         modelPolicy = m.modelPolicy || modelPolicy;
+        renderModelLock();
         orchestrator = m.orchestrator;
         orchLabel = m.orchestratorName || '';
         effort = m.effort;
@@ -4032,6 +4044,7 @@
         break;
       case 'modelPolicySaved':
         modelPolicy = m.policy || {};
+        renderModelLock();
         modelPolicyDraft = null;
         modelPolicyActions = [];
         modelPolicySaving = false;

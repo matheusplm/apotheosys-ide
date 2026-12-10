@@ -20,6 +20,12 @@ const MODE_MATCH = {
 };
 
 function tagBridge(u) {
+  const input = u.rawInput || u.args;
+  if (u.name === 'call_mcp_tool' && /^(claude|gemini|gpt)$/.test(input?.ServerName) && input.ToolName === `ask_${input.ServerName}`) {
+    u.name = input.ToolName;
+    u.rawInput = input.Arguments || {};
+    u.args = u.rawInput;
+  }
   const name = `${u.name || ''} ${u.title || ''}`;
   const m = name.match(/ask_(claude|gemini|gpt)/);
   if (!m) return;
@@ -378,4 +384,4 @@ class GeminiEngine {
   }
 }
 
-module.exports = { GeminiEngine, findAgy };
+module.exports = { GeminiEngine, findAgy, tagBridge };

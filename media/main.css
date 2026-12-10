@@ -805,6 +805,10 @@ a.loc {
   text-decoration: line-through;
   background: none;
 }
+.model-lock.active {
+  color: var(--fg);
+  border-color: var(--focus);
+}
 .ctx-audit-btn {
   font-variant-numeric: tabular-nums;
   color: var(--muted);

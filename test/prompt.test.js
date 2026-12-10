@@ -2,6 +2,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { orchestratorPrompt } = require('../orchestrator/prompt');
+const { bridgeProviders } = require('../lib/delegation');
+const { tagBridge } = require('../engines/gemini');
 
 const DASH_RE = /[\u2013\u2014]/;
 
@@ -13,6 +15,38 @@ test('Codex recebe instruções de agentes nativos, escopos independentes, esper
   assert.match(prompt, /fork_turns="none"/);
   assert.match(prompt, /aguarde os resultados/);
   assert.match(prompt, /Não abra agentes.*alteração pequena/);
+});
+
+test('Claude via Antigravity recebe o formato MCP e só as pontes registradas para a sessão', () => {
+  const options = { cwd: '/repo', lead: 'unified', member: 'agyc', helpers: { claude: true, gemini: true, gpt: false } };
+  assert.deepEqual(bridgeProviders('gemini', options.helpers), ['claude']);
+  const available = orchestratorPrompt(options);
+  assert.match(available, /`call_mcp_tool` com `ServerName` = "claude", `ToolName` = "ask_claude" e os parâmetros em `Arguments`/);
+  assert.doesNotMatch(available, /ask_gpt|ask_gemini/);
+  const unavailable = orchestratorPrompt({ ...options, helpers: { ...options.helpers, claude: false } });
+  assert.doesNotMatch(unavailable, /ask_claude/);
+});
+
+test('a chamada MCP do Antigravity aparece como delegação para a IA indicada', () => {
+  const args = { prompt: 'Revise o seletor de níveis.', model: 'haiku' };
+  const update = { name: 'call_mcp_tool', rawInput: { ServerName: 'claude', ToolName: 'ask_claude', Arguments: args } };
+  tagBridge(update);
+  assert.equal(update.name, 'ask_claude');
+  assert.equal(update.kind, 'claude');
+  assert.equal(update.title, args.prompt);
+  assert.deepEqual(update.rawInput, args);
+  const unrelated = { name: 'call_mcp_tool', rawInput: { ServerName: 'external', ToolName: 'ask_claude', Arguments: args } };
+  tagBridge(unrelated);
+  assert.equal(unrelated.name, 'call_mcp_tool');
+});
+
+test('trava ativa anuncia a ponte para a própria IA no lugar do lançador nativo', () => {
+  const modelPolicy = { gpt: { enabled: true } };
+  const helpers = { gpt: true };
+  assert.deepEqual(bridgeProviders('gpt', helpers, modelPolicy), ['gpt']);
+  const prompt = orchestratorPrompt({ cwd: '/repo', lead: 'gpt', helpers, modelPolicy });
+  assert.match(prompt, /`mcp__gpt__ask_gpt`/);
+  assert.doesNotMatch(prompt, /spawn_agent/);
 });
 
 test('orchestratorPrompt varia conforme git, lead, repoMap, routing, verify e access.level', () => {
@@ -70,7 +104,7 @@ test('orchestratorPrompt varia conforme git, lead, repoMap, routing, verify e ac
   assert.doesNotMatch(withoutGit, /invoke_subagent/);
   assert.doesNotMatch(withoutGit, /## Subagentes em segundo plano/);
   assert.match(withoutGit, /Base média\/grande/);
-  assert.match(withoutGit, /ask_gemini \(servidor "gemini"\), com cwd = "C:\/sem-git" e mode "plan"\./);
+  assert.match(withoutGit, /`mcp__gemini__ask_gemini`, com cwd = "C:\/sem-git" e mode "plan"\./);
   assert.doesNotMatch(withoutGit, /ask_gemini[^\n]*mode "edit"/);
   assert.doesNotMatch(withoutGit, /Faça uma revisão enxuta do `git diff`/);
   assert.equal(DASH_RE.test(withoutGit), false);
@@ -89,7 +123,7 @@ test('orchestratorPrompt varia conforme git, lead, repoMap, routing, verify e ac
   assert.doesNotMatch(gptLeadEdit, /## Subagentes em segundo plano/);
   assert.doesNotMatch(gptLeadEdit, /## Como orquestrar/);
   assert.doesNotMatch(gptLeadEdit, /## Verificar antes de entregar/);
-  assert.match(gptLeadEdit, /ask_gemini \(servidor "gemini"\), com cwd = "C:\/proj-gpt", usando mode "plan" para leitura e análise ou mode "edit" quando precisar alterar arquivos/);
+  assert.match(gptLeadEdit, /`mcp__gemini__ask_gemini`, com cwd = "C:\/proj-gpt", usando mode "plan" para leitura e análise ou mode "edit" quando precisar alterar arquivos/);
   assert.equal(DASH_RE.test(gptLeadEdit), false);
 
   const claudeLeadAuto = orchestratorPrompt({

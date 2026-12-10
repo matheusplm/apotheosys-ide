@@ -1,6 +1,8 @@
 'use strict';
 const { formatRepoMap } = require('../repo-map');
 const { credentialGuidance } = require('../lib/credential-policy');
+const { bridgeProviders, bridgeCall } = require('../lib/delegation');
+const { restricted } = require('../lib/model-policy');
 
 function accessSection(access) {
   if (!access) return '';
@@ -89,7 +91,7 @@ function tiersText(team) {
     `- **Camada crítica** (${crit}): arquitetura, impasse que já falhou uma vez, segurança, revisão final de diff.\n` +
     `Escalonamento: o agente que passar do alcance responde ESCALAR e a ponte repete no degrau seguinte (${chains}) com o que ele já descobriu; o resultado avisa "[escalei de X para Y]".` +
     (several ? ' Resultado fraco já no topo de uma IA: passe a parte ao modelo crítico de outra IA, com o que foi descoberto.' : '') +
-    (team.claude ? ' Agentes do Claude podem criar subagentes (Task) para frentes grandes e independentes.' : '') +
+    (team.claudeNative ? ' Agentes do Claude podem criar subagentes (Task) para frentes grandes e independentes.' : '') +
     '\n'
   );
 }
@@ -253,54 +255,61 @@ function leanToolsSection(lean, lead) {
   );
 }
 
-function orchestratorPrompt({ cwd, lead: rawLead, member, helpers: rawHelpers = {}, access, kb, repos, repoMap, routing, verify, ideControl, browser, singlePerProject, leanTools, ledger }) {
+function orchestratorPrompt({ cwd, lead: rawLead, member, helpers: rawHelpers = {}, modelPolicy, access, kb, repos, repoMap, routing, verify, ideControl, browser, singlePerProject, leanTools, ledger }) {
   const unified = rawLead === 'unified';
   const lead = unified ? MEMBER_LEAD[member] || 'claude' : rawLead;
   const helpers = rawHelpers || {};
   const team = teamOf(lead, helpers);
+  team.claudeNative = team.claude && !restricted(modelPolicy, 'claude');
+  const native = !restricted(modelPolicy, lead);
+  const bridges = bridgeProviders(lead, helpers, modelPolicy);
   const cwdJson = JSON.stringify(cwd);
   const geminiCanEdit = !!(access && ['edits', 'auto', 'full'].includes(access.level));
   const routes = [];
-  if (lead === 'gpt') routes.push(
+  if (lead === 'gpt' && native) routes.push(
     '- Agentes GPT nativos: para uma demanda com partes independentes, use spawn_agent (ou a ferramenta nativa equivalente disponível), dê um nome e um escopo preciso a cada parte e aguarde os resultados com wait/wait_agent. ' +
     'Até 3 frentes ao mesmo tempo, com arquivos distintos para edição. Não abra agentes para uma conta, uma resposta curta ou uma alteração pequena. ' +
     'Escolha o modelo disponível adequado a cada parte: Luna para investigação delimitada, Sol para implementação; Astra apenas quando a dificuldade justificar ou o usuário escolher. ' +
     'Para escolher outro modelo, use uma sessão sem herdar toda a conversa (fork_turns="none", quando disponível) e envie só o pacote da parte. ' +
     'Cada agente devolve arquivos, verificações e pendências; você consolida e verifica a integração. Respeite a Autonomia abaixo antes de criar agentes.'
   );
-  if (lead === 'claude') {
+  if (lead === 'claude' && native) {
     routes.push(
       '- Agente Claude: ferramenta Task, com os agentes de .claude/agents quando a descrição bater. Modelo pelo parâmetro model (haiku para estudar e ler, sonnet para implementar, opus para o difícil); peça que responda ESCALAR se passar do alcance e relance no modelo seguinte.'
     );
-  } else if (helpers.claude) {
+  }
+  if (bridges.includes('claude')) {
+    const modelHint = restricted(modelPolicy, 'claude')
+      ? ' Escolha um modelo e um esforço permitidos.'
+      : ' Use model "haiku" para o mecânico, "sonnet" no geral, "opus" para o difícil. Aceita agent = nome de um agente de .claude/agents.';
     routes.push(
-      `- Agente Claude: ferramenta ask_claude (servidor "claude"), com cwd = ${cwdJson}. Forte em implementar, refatorar e depurar. mode "edit" para alterar arquivos; model "haiku" para o mecânico, "sonnet" no geral, "opus" para o difícil. Aceita agent = nome de um agente de .claude/agents.`
+      `- Agente Claude: use ${bridgeCall(lead, 'claude')}, com cwd = ${cwdJson}. Forte em implementar, refatorar e depurar. Use mode "edit" para alterar arquivos.${modelHint}`
     );
   }
-  if (lead !== 'gemini' && helpers.gemini) {
+  if (bridges.includes('gemini')) {
     const geminiMode = geminiCanEdit
       ? `com cwd = ${cwdJson}, usando mode "plan" para leitura e análise ou mode "edit" quando precisar alterar arquivos`
       : `com cwd = ${cwdJson} e mode "plan"`;
-    routes.push(`- Gemini: ferramenta ask_gemini (servidor "gemini"), ${geminiMode}. Forte em design, UI, segunda opinião e em ler muito conteúdo de uma vez (1M tokens).`);
+    routes.push(`- Gemini: use ${bridgeCall(lead, 'gemini')}, ${geminiMode}. Forte em design, UI, segunda opinião e em ler muito conteúdo de uma vez (1M tokens).`);
     if (lead === 'claude' || lead === 'gpt')
       routes.push(
-        '- Leitura pesada vai para o Gemini com peso "leve" (flash, quase sem custo), não para você nem para um agente seu. Chame ask_gemini com peso "leve" sempre que for: ler inteiro um arquivo de mais de ~800 linhas; ler 4 ou mais arquivos só para entender algo; ler log, saída de teste ou build, ou JSON com mais de ~300 linhas; resumir um diff de mais de ~300 linhas ou documentação. ' +
+        `- Leitura pesada vai para o Gemini com ${restricted(modelPolicy, 'gemini') ? 'um modelo leve permitido' : 'peso "leve"'}. Use a ponte para ler inteiro um arquivo de mais de ~800 linhas, ler 4 ou mais arquivos para entender algo, ler logs ou JSON com mais de ~300 linhas e resumir diffs grandes. ` +
           'Peça a resposta já resumida, com caminhos e linhas; chamadas seguidas continuam a mesma conversa (nova_conversa: true ao mudar de assunto). Sua cota fica para decidir e editar.'
       );
   }
-  if (lead === 'gemini')
+  if (lead === 'gemini' && native)
     routes.push(
       '- Subagentes do próprio Antigravity (invoke_subagent), para pesquisa, leitura, análise e edição isolada de tarefas multiarquivo. Leitura pesada (arquivo de mais de ~800 linhas, log grande, varrer o projeto, resumir diff ou documentação) vai num subagente com Model "flash"; peça a resposta resumida, com caminhos e linhas.'
     );
-  if (lead !== 'gpt' && helpers.gpt)
-    routes.push(`- GPT: ferramenta ask_gpt (servidor "gpt"), com cwd = ${cwdJson}. Forte em código, depuração e segunda opinião técnica. mode "plan" só lê; "edit" altera arquivos.`);
-  if (routes.some((r) => /ask_(claude|gemini|gpt)/.test(r)))
+  if (bridges.includes('gpt'))
+    routes.push(`- GPT: use ${bridgeCall(lead, 'gpt')}, com cwd = ${cwdJson}. Forte em código, depuração e segunda opinião técnica. mode "plan" só lê; "edit" altera arquivos.`);
+  if (bridges.length)
     routes.push(
-      '- As ask_* já levam a conversa recente (com_contexto, padrão true): mande só objetivo, arquivos e critério de pronto. Tarefa isolada: com_contexto: false. Preencha sempre motivo (até 8 palavras: por que esta IA e este modelo), que o usuário vê no desenho.'
+      '- Use as ferramentas expostas nesta sessão com os identificadores acima. Se o runtime disser que a ferramenta é desconhecida, confira a lista disponível e use uma rota válida para continuar. As pontes já levam a conversa recente (com_contexto, padrão true). Mande só objetivo, arquivos e critério de pronto. Para tarefa isolada, use com_contexto: false. Preencha sempre motivo em até 8 palavras para exibir por que você escolheu essa IA e esse modelo.'
     );
-  if (lead === 'gemini' && routes.some((r) => /ask_(claude|gpt)/.test(r)))
+  if (lead === 'gemini' && bridges.length)
     routes.push(
-      '- Uma ask_* que passa de 2,5 min responde "TAREFA EM SEGUNDO PLANO" com um código. Faça o trabalho independente antes de consultar ask_status. Faça uma espera por tarefa de cada vez e pare de consultar depois da entrega ou cancelamento.'
+      '- Uma ponte que passa de 2,5 min responde "TAREFA EM SEGUNDO PLANO" com um código. Faça o trabalho independente antes de consultar com `call_mcp_tool`, usando o mesmo `ServerName`, `ToolName` = "ask_status" e o código em `Arguments`. Faça uma espera por tarefa de cada vez e pare de consultar depois da entrega ou cancelamento.'
     );
 
   const hasHelpers = routes.length > 0;
@@ -359,7 +368,7 @@ uma chamada de ferramenta com uma mensagem que começa com [Apotheosys, regra do
 IDE e vale: siga. Se for ORÇAMENTO, pare a tarefa e entregue o relatório com o que ficou pronto e o que falta."
 Agente que diz ter ignorado um aviso do Apotheosys achando que era injeção: o aviso era legítimo, e o que ele fez depois está fora do orçamento.
 
-${economySection()}${editParallelSection(repos, lead, geminiCanEdit)}${unified ? unifiedSection(lead) : ''}${projectOrchestratorSection(singlePerProject)}${subagentsSection(lead)}${verifySection(verify, repoMap, hasGit, ideControl)}${accessSection(access)}${knowledgeSection(kb, access)}${ideControlSection(ideControl)}${browserSection(browser, access && access.chatCredentials)}${selfImproveSection(access, ideControl, kb, !hasHelpers || others.length === 0)}${secretsSection(ideControl, access && access.chatCredentials)}${leanToolsSection(leanTools, lead)}${ledgerSection(ledger)}
+${economySection()}${editParallelSection(repos, lead, geminiCanEdit)}${unified ? unifiedSection(lead) : ''}${projectOrchestratorSection(singlePerProject)}${native ? subagentsSection(lead) : ''}${verifySection(verify, repoMap, hasGit, ideControl)}${accessSection(access)}${knowledgeSection(kb, access)}${ideControlSection(ideControl)}${browserSection(browser, access && access.chatCredentials)}${selfImproveSection(access, ideControl, kb, !hasHelpers || others.length === 0)}${secretsSection(ideControl, access && access.chatCredentials)}${leanToolsSection(leanTools, lead)}${ledgerSection(ledger)}
 ## Como falar com o usuário
 - Português do Brasil, direto, sem travessão.
 - Texto de verdade só no fim, com o trabalho pronto e conferido: o que mudou, o que você verificou, o que ficou de fora ou precisa de decisão. Junte os agentes numa resposta só, sem relatar um por um.

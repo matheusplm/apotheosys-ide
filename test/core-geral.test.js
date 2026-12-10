@@ -90,6 +90,22 @@ test('novo turno reabre a sessão com a trava atual antes que o monitor de arqui
   assert.equal(p.engineUsesModelPolicy(p.engine), true);
 });
 
+test('novo turno reabre a sessão quando uma ponte perde disponibilidade', async () => {
+  const helpers = { claude: false, gpt: true, gemini: true };
+  const p = Object.assign(Object.create(ApotheosysProvider.prototype), {
+    modelPolicy: () => ({}),
+    helperAvailability: () => helpers,
+    engine: { sessionId: 'thread-1', opts: { helpers: { ...helpers, claude: true } } },
+    start: async (resume, keepUi) => {
+      assert.equal(resume.sessionId, 'thread-1');
+      assert.equal(keepUi, true);
+      p.engine.opts.helpers = helpers;
+    },
+  });
+  await p.ensureEngineModelPolicy();
+  assert.equal(p.engineUsesCurrentHelpers(p.engine), true);
+});
+
 test('sessão retomada recebe atualização e remoção dos limites de modelos uma única vez', () => {
   let policy={gpt:{enabled:true,models:{'gpt:luna':{enabled:true,efforts:['low']}}}};
   const p=Object.assign(Object.create(ApotheosysProvider.prototype),{session:{},modelPolicy:()=>policy,modelCatalog:()=>[{value:'gpt:luna',efforts:['low']}]});

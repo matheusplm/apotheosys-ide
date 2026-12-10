@@ -135,6 +135,19 @@ test('configurações mostram modelos e só esforços do catálogo, com controle
   h.send({type:'modelPolicySaved',policy:{}});
   assert.doesNotMatch(settings.innerHTML,/Há alterações não salvas/);
 });
+
+test('a trava fica visível no compositor e abre diretamente a aba Modelos', () => {
+  const h = harness();
+  h.send({ type: 'session', modelCatalog: [{ id: 'gpt', name: 'GPT', models: [] }], modelPolicy: { gpt: { enabled: true } } });
+  const shortcut = h.byId.modelLockBtn;
+  assert.equal(shortcut.textContent, 'Trava de IAs ativa');
+  assert.equal(shortcut.title, 'Configurar a trava ativa em GPT');
+  shortcut.dispatch('click');
+  assert.equal(shortcut.getAttribute('aria-expanded'), 'true');
+  assert.match(h.byId.settings.innerHTML, /aria-selected="true"[^>]+data-tab="modelos"/);
+  h.send({ type: 'modelPolicySaved', policy: {} });
+  assert.equal(shortcut.textContent, 'Trava de IAs');
+});
 test('chat e replay exibem subagentes Codex nativos com nomes e estados', () => {
   const events = [user, { type: 'update', update: { sessionUpdate: 'tool_call', toolCallId: 'gpt-parent', kind: 'gpt', nativePromptKey: 'key-1', status: 'in_progress', title: 'Implementar' } },
     { type: 'update', update: { sessionUpdate: 'codex_agents', rootId: 'root-thread', promptKey: 'key-1', list: [

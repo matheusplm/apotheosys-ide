@@ -12,6 +12,7 @@ const { orchestratorPrompt } = require('./orchestrator/prompt');
 const { credentialGuidance } = require('./lib/credential-policy');
 const modelPolicy = require('./lib/model-policy');
 const { ModelPolicyStore, legacyRules } = require('./lib/model-policy-store');
+const { bridgeProviders, bridgeCall } = require('./lib/delegation');
 const { JsonlTail, promptKey } = require('./lib/codex-agents');
 const { PROVIDERS, run, fetchClaudeUsage, fetchGeminiUsage, fetchGptUsage, groupGptModels, unifiedChoice, installSteps, NO_PERMISSION } = require('./providers');
 const { UnifiedEngine, classify } = require('./engines/unified');
@@ -2038,7 +2039,7 @@ class ApotheosysProvider {
 
   async ensureEngineModelPolicy() {
     const engine = this.engine;
-    if (!engine || this.engineUsesModelPolicy(engine)) return this.ensureStarted(true);
+    if (!engine || (this.engineUsesModelPolicy(engine) && this.engineUsesCurrentHelpers(engine))) return this.ensureStarted(true);
     const resume = engine.sessionId ? { sessionId: engine.sessionId, totals: engine.totals } : this.lastResumeFrom;
     return this.start(resume, true);
   }
@@ -4884,7 +4885,7 @@ class ApotheosysProvider {
     const kbCwd = hasProj ? cwd : null;
     const kind = this.orchestrator.split(':')[0];
     const model = this.engineModelId();
-    const helpers = { claude: this.helperAvailable('claude'), gemini: this.helperAvailable('gemini'), gpt: this.helperAvailable('gpt') };
+    const helpers = this.helperAvailability();
     const access = this.access();
     const bridgeAccess = this.effectiveBridgeAccess();
     const promptAccess =
@@ -4919,6 +4920,7 @@ class ApotheosysProvider {
       cwd,
       lead: kind,
       helpers,
+      modelPolicy: limitsPolicy,
       access: promptAccess,
       kb,
       repos: detectReposCached(cwd),
@@ -5032,7 +5034,7 @@ class ApotheosysProvider {
         },
       },
     };
-    const bridgeIdsFor = (leadKind) => Object.keys(bridges).filter((id) => helpers[id] && (id !== leadKind || modelPolicy.restricted(limitsPolicy, id)));
+    const bridgeIdsFor = (leadKind) => bridgeProviders(leadKind, helpers, limitsPolicy);
     const bridgeIds = bridgeIdsFor(kind);
     const mcpPath = (f) => path.join(this.context.extensionPath, 'mcp', f);
     const rt = nodeRuntime();
@@ -5075,6 +5077,7 @@ class ApotheosysProvider {
       systemPrompt: systemPrompt + policyNote,
       modelPolicy: limitsPolicy,
       modelCatalog: fullCatalog,
+      helpers,
       addDirs: bridgeAccess.dirs,
       log: (s) => this.output.append(s),
       onUpdate: (u) => this.onUpdate(engine, u),
@@ -5098,6 +5101,7 @@ class ApotheosysProvider {
             lead: 'unified',
             member: id,
             helpers,
+            modelPolicy: limitsPolicy,
             access: promptAccess,
             kb,
             repos: detectReposCached(cwd),
@@ -5688,7 +5692,7 @@ class ApotheosysProvider {
     const kbCwd = hasProjectWorkspace() ? cwd : null;
     const k = this.kbConfig();
     const list = [];
-    if (this.helperAvailable('claude')) {
+    if (this.helperAvailable('claude') && !modelPolicy.restricted(this.modelPolicy(), 'claude')) {
       this.agents.list(cwd).forEach((a) => list.push({ kind: 'agent', name: a.name, description: a.description }));
     }
     ['claude', 'gemini', 'gpt'].forEach((id) => {
@@ -5708,18 +5712,21 @@ class ApotheosysProvider {
     if (!names.length) return null;
     const all = this.mentionables();
     const lead = this.orchestrator.split(':')[0];
+    const delegation = id => lead === 'unified' ? `a ponte para ${PROVIDERS[id].name} anunciada nesta sessão` : bridgeCall(lead, id);
     const lines = [];
     names.forEach((n) => {
       const it = all.find((x) => x.name.toLowerCase() === n.toLowerCase());
       if (!it) return;
       if (it.kind === 'agent') {
         if (!this.helperAvailable('claude')) return;
-        const how = lead === 'claude' ? ' (ferramenta Task, subagent_type)' : ' (ask_claude com agent)';
+        const how = lead === 'claude' ? ' (ferramenta Task, subagent_type)' : ` (use ${delegation('claude')} com agent)`;
         lines.push(`- @${it.name}: o usuário chamou este agente pelo nome. Delegue a parte que cabe a ele para o agente "${it.name}"${how}.`);
       } else if (it.kind === 'ia') {
         if (!this.helperAvailable(it.name)) return;
-        const self = lead === it.name;
-        lines.push(`- @${it.name}: o usuário quer o ${PROVIDERS[it.name].name} trabalhando nisso. ${self ? 'Você é ele: faça você mesmo ou com seus próprios agentes.' : `Delegue com ask_${it.name}.`}`);
+        const how = lead === it.name ? 'Faça a parte diretamente.' :
+          lead === 'unified' ? `Se essa IA já conduz o pedido, faça a parte diretamente. Caso contrário, use ${delegation(it.name)}.` :
+          `Delegue com ${delegation(it.name)}.`;
+        lines.push(`- @${it.name}: o usuário quer o ${PROVIDERS[it.name].name} trabalhando nisso. ${how}`);
       } else if (it.kind === 'tool' && it.name === 'browser') {
         lines.push('- @browser: o usuário quer que você use o navegador conectado (servidor "apotheosys-browser"). Comece com browser_status ou browser_new_tab, leia com browser_snapshot e aja com browser_click, browser_type e browser_navigate. Faça você mesmo, sem delegar.');
       } else lines.push(`- @${it.name}: use a skill "${it.name}" (carregue com skill_load e siga).`);
@@ -6208,7 +6215,15 @@ class ApotheosysProvider {
   }
 
   helperKey() {
-    return ['claude', 'gemini', 'gpt'].map((id) => `${id}:${this.helperAvailable(id)}`).join(',');
+    return JSON.stringify(this.helperAvailability());
+  }
+
+  helperAvailability() {
+    return Object.fromEntries(modelPolicy.PROVIDERS.map(id => [id, this.helperAvailable(id)]));
+  }
+
+  engineUsesCurrentHelpers(engine) {
+    return !engine.opts?.helpers || this.helperKey() === JSON.stringify(engine.opts.helpers);
   }
 
   // ---------- várias contas de Claude e GPT ----------
@@ -6668,13 +6683,8 @@ class ApotheosysProvider {
     const key = this.helperKey();
     if (key === this.helperNoteKey) return null;
     this.helperNoteKey = key;
-    const parts = ['claude', 'gemini', 'gpt']
-      .filter((id) => this.connected(id))
-      .map((id) => {
-        const st = this.quota(id);
-        return st.exhausted ? `${PROVIDERS[id].name} está SEM limite${st.until ? ' até ' + untilText(st.until) : ''}: não delegue para ele` : `${PROVIDERS[id].name} está disponível`;
-      });
-    return `[Apotheosys, limites de uso agora: ${parts.join('; ')}.]`;
+    const unavailable = modelPolicy.PROVIDERS.filter(id => !this.helperAvailable(id)).map(id => PROVIDERS[id].name);
+    return unavailable.length ? `[Apotheosys: provedores indisponíveis para delegação neste turno: ${unavailable.join(', ')}. Use as rotas disponíveis na sessão.]` : null;
   }
 
   cancelLocalEngine() {
@@ -8179,6 +8189,7 @@ ${isEditor ? '' : '<div id="tabstrip" class="tabstrip" role="tablist" aria-label
     <textarea id="input" rows="1" placeholder="O que vamos fazer?  @ chama agente · / comandos · Ctrl+V cola imagem"></textarea>
     <div class="bar">
       <button id="modelBtn" type="button" class="modelbtn" hidden title="Escolher o orquestrador"></button>
+      <button id="modelLockBtn" type="button" class="chip model-lock" aria-controls="settings" aria-haspopup="dialog" title="Configurar modelos e esforços permitidos">Trava de IAs</button>
       <button id="fbChip" type="button" class="chip warn" hidden></button>
       <div id="opts"></div>
       <button id="accessChip" type="button" class="chip danger" hidden title="Os agentes estão com acesso total. Clique para mudar.">Acesso total</button>
