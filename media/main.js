@@ -3157,7 +3157,7 @@
       'autoSwitch',
       limitsCfg.autoSwitch,
       'Trocar de IA sozinho no limite',
-      'Quando a IA do orquestrador bater o limite da assinatura, segue com outra que ainda tenha cota (ex.: Claude esgotou, vai para Claude via Antigravity e depois Gemini), levando um resumo da conversa. IA sem cota também deixa de receber agentes.'
+      'Se o orquestrador ou um agente ficar sem cota, a IDE tenta retomar o pedido automaticamente com outra IA permitida, usando o contexto e as alterações já feitas.'
     );
     h += '<div class="set-row"><div class="set-text"><div class="set-label">Considerar esgotada a partir de</div><div class="set-hint">Trocar um pouco antes evita parar no meio de uma tarefa.</div></div><div class="seg">';
     [0.85, 0.9, 0.95, 1].forEach((v) => {

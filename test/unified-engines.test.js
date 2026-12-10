@@ -441,6 +441,19 @@ test('failover: após falha de um processo do Antigravity usa reserva de outro p
   assert.equal(members.agy.calls.length, 0);
 });
 
+test('retomada por cota usa apenas a reserva escolhida mesmo com menção a outra IA no pedido original', async () => {
+  const members = {
+    agy: fakeMember('agy', answer('agy', 'não deve rodar')),
+    claude: fakeMember('claude', async () => { throw new Error('Claude encerrou'); }),
+    codex: fakeMember('codex', answer('codex', 'não deve rodar')),
+  };
+  const u = new UnifiedEngine({ members, available: Object.keys(members) });
+  await assert.rejects(u.prompt([{ type: 'text', text: '@gemini corrija a fase' }], { onlyEngine: 'claude' }), /Claude encerrou/);
+  assert.equal(members.claude.calls.length, 1);
+  assert.equal(members.agy.calls.length, 0);
+  assert.equal(members.codex.calls.length, 0);
+});
+
 test('failover: todos no limite gera erro claro; sem IA conectada o start falha', async () => {
   const members = { claude: fakeMember('claude', limitErr('claude')), codex: fakeMember('codex', limitErr('codex')) };
   const u = new UnifiedEngine({ members, available: ['claude', 'codex'] });

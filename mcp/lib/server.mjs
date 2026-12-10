@@ -6,6 +6,7 @@ import { join, resolve, sep } from "node:path";
 const require = createRequire(import.meta.url);
 const proc = require("../../lib/proc.js");
 const { credentialGuidance } = require("../../lib/credential-policy.js");
+const { projectEnvironmentNote } = require("../../lib/project-environment.js");
 const modelPolicy = require('../../lib/model-policy.js');
 const { promptKey } = require('../../lib/codex-agents.js');
 
@@ -16,6 +17,10 @@ export const MAX_TIMEOUT_S = CLI_RESTRICT ? 3600 : 14400;
 export { proc };
 
 export const text = (t, isError) => ({ content: [{ type: "text", text: String(t) }], isError: !!isError });
+
+export const quotaError = (message, key, untilMs) => ({ ...text(message, true),
+  _meta: { apotheosysQuota: { key, resetAt: Math.ceil(untilMs / 1000) } },
+});
 
 // ---------- contexto da conversa para as consultas entre IAs (ask_*) ----------
 // O chat grava em APO_CONTEXT_FILE a conversa recente com o usuário ({ id, entries: [{ role, text }] }).
@@ -107,6 +112,12 @@ export const CONTEXT_PARAM = {
 export function conversationContext(convKey, options = {}) {
   const limits = modelPolicy.fromEnv();
   return modelPolicy.guidance(limits.policy, limits.catalog) + credentialGuidance(process.env.APO_CHAT_CREDENTIALS === "1") + baseConversationContext(convKey, options);
+}
+
+export async function executionEnvironment(cwd) {
+  const root = process.env.APO_CWD || cwd;
+  const projectRoot = within(cwd, root) ? root : cwd;
+  return `\n\n${await projectEnvironmentNote(cwd, { projectRoot })}\n\n`;
 }
 
 function baseConversationContext(convKey, { fresh, enabled } = {}) {
@@ -654,9 +665,10 @@ export function serve({ name, version, tools, call, maxConcurrent, core, deadlin
     const file = process.env.APO_DELEGATION_EVENTS_FILE;
     if (!file || !/^ask_(claude|gpt|gemini)$/.test(job.tool)) return;
     const result = (job.result?.content || []).filter((entry) => entry.type === 'text').map((entry) => entry.text).join('\n').slice(0, 2400);
+    const quota = status === 'failed' ? job.result?._meta?.apotheosysQuota : undefined;
     try {
       appendFileSync(file, JSON.stringify({ sessionUpdate: 'bridge_agent', id: job.agentKey, kind: job.tool.slice(4),
-        promptKey: job.promptKey, title: job.title, startedAt: job.started, at: Date.now(), status, activity, result }) + '\n');
+        promptKey: job.promptKey, title: job.title, startedAt: job.started, at: Date.now(), status, activity, result, quota }) + '\n');
     } catch {}
   }
 

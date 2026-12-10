@@ -109,9 +109,28 @@ test('bridge valida cwd, model e manda o prompt por stdin', async () => {
   assert.ok(!ok.result.isError, ok.result.content[0].text);
   const out = ok.result.content[0].text;
   assert.match(out, /INPUT=olá & echo INJ "aspas"/);
+  assert.match(out, /Ambiente detectado na máquina/);
   assert.match(out, /acceptEdits/);
   assert.doesNotMatch(out, /^INJ$/m);
   s.child.kill();
+});
+
+test('inventário está disponível em modo de leitura e respeita as pastas liberadas', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'apo-env-mcp-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const project = path.join(root, 'projeto');
+  const other = path.join(root, 'outra pasta');
+  fs.mkdirSync(path.join(project, 'scripts'), { recursive: true });
+  fs.mkdirSync(other);
+  const s = start('apotheosys-server.mjs', { APO_CWD: project, APO_STORAGE: project, APO_ACCESS: 'plan', APO_ADD_DIRS: '', APO_TOOLSET: 'core' });
+  t.after(() => s.child.kill());
+  const list = await s.request('tools/list');
+  assert.ok(list.result.tools.some(tool => tool.name === 'project_environment'));
+  const result = await s.request('tools/call', { name: 'project_environment', arguments: { cwd: 'scripts', commands: [], pythonPackages: [] } });
+  assert.equal(JSON.parse(result.result.content[0].text).cwd, path.join(project, 'scripts'));
+  const denied = await s.request('tools/call', { name: 'project_environment', arguments: { cwd: other } });
+  assert.ok(denied.result.isError);
+  assert.match(denied.result.content[0].text, /fora do projeto/);
 });
 
 test('acesso "plan" rebaixa edição para leitura', async () => {
@@ -156,12 +175,13 @@ test('fechar o stdin encerra os filhos', async () => {
   assert.ok(!alive(pid), 'o filho ficou órfão');
 });
 
-test('servidor do Apotheosys respeita as chaves e cria ferramentas', async () => {
+test('servidor do Apotheosys respeita as chaves e cria ferramentas', async (t) => {
   const storage = fs.mkdtempSync(path.join(os.tmpdir(), 'apo-st-'));
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'apo-cwd-'));
   const off = start('apotheosys-server.mjs', { APO_STORAGE: storage, APO_CWD: cwd, APO_MEMORY: '0', APO_SKILLS: '0', APO_SELF: '0' });
+  t.after(() => off.child.kill());
   const l0 = await off.request('tools/list');
-  assert.equal(l0.result.tools.length, 0);
+  assert.deepEqual(l0.result.tools.map(tool => tool.name), ['project_environment']);
   const blocked = await off.request('tools/call', { name: 'memory_save', arguments: { text: 'x', tags: ['a'], scope: 'global' } });
   assert.ok(blocked.error);
   off.child.kill();

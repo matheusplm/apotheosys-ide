@@ -9,7 +9,7 @@ import routing from "../engines/unified.js";
 import codex from "../engines/codex.js";
 import agentTelemetry from "../lib/codex-agents.js";
 import { budgetFromEnv, budgetWatcher, threadContext, threadTotals } from "./lib/codex-budget.mjs";
-import { serve, runChild, resolveCwd, safeOption, delegationTimeout, delegationTimeLeft, MAX_TIMEOUT_S, accessLevel, validAddDirs, text, conversationContext, CONTEXT_PARAM, ESCALATE_TAIL, ESCALATE_PARAM, escalationRequest, escalatedPrompt, prefixed, commitContext, capReply, recordUsage, contextWanted } from "./lib/server.mjs";
+import { serve, runChild, resolveCwd, safeOption, delegationTimeout, delegationTimeLeft, MAX_TIMEOUT_S, accessLevel, validAddDirs, text, quotaError, conversationContext, executionEnvironment, CONTEXT_PARAM, ESCALATE_TAIL, ESCALATE_PARAM, escalationRequest, escalatedPrompt, prefixed, commitContext, capReply, recordUsage, contextWanted } from "./lib/server.mjs";
 
 const CODEX = process.env.CODEX_PATH || "codex";
 const DEFAULT_TIMEOUT_S = delegationTimeout(process.env.CODEX_TIMEOUT_S, 900);
@@ -111,7 +111,7 @@ async function askGpt(a, ctx) {
   const sandbox = editing ? (access === "full" ? "full" : "workspace-write") : "read-only";
   if (Date.now() < limitUntil) {
     const mins = Math.ceil((limitUntil - Date.now()) / 60000);
-    return text(`LIMITE: o GPT atingiu o limite de uso da conta há pouco (tento de novo em ~${mins} min). Delegue esta parte para outra IA conectada.`, true);
+    return quotaError(`LIMITE: o GPT atingiu o limite de uso da conta há pouco (tento de novo em ~${mins} min). Delegue esta parte para outra IA conectada.`, 'gpt', limitUntil);
   }
   // Match reasoning to the task; never inherit an expensive global effort silently.
   let effort = safeOption(a.effort, "effort") || (selected && selected.effort) || (a.mode === "edit" ? "medium" : "low");
@@ -154,6 +154,7 @@ async function askGpt(a, ctx) {
     if (u) recordUsage({ engine: "gpt", model: (info && info.model) || model || "GPT (padrão do Codex)", input: Math.max(0, (u.input_tokens || 0) - (u.cached_input_tokens || 0)), cacheRead: u.cached_input_tokens, output: u.output_tokens });
   };
   try {
+    const environment = await executionEnvironment(cwd);
     const run = (resume, input, limits, timeoutMs) => {
       try { unlinkSync(outFile); } catch {}
       const w = budgetWatcher(limits || BUDGET);
@@ -166,7 +167,7 @@ async function askGpt(a, ctx) {
         onStdout: (chunk, stop) => { if (tracker) tracker.onData(chunk); w.onData(chunk, stop); },
       }).then((r) => ({ ...r, watch: w })).finally(() => { if (tracker) tracker.close(); });
     };
-    const inputFor = (resume) => paths.normalizeText(conversationContext(key, { fresh: !resume, enabled: contextWanted(a) }) + a.prompt + note + tail);
+    const inputFor = (resume) => paths.normalizeText(conversationContext(key, { fresh: !resume, enabled: contextWanted(a) }) + a.prompt + note + tail) + environment;
     const before = prev ? threadTotals(prev.id) : null;
     let r = await run(prev && prev.id, inputFor(prev && prev.id));
     let resumed = !!prev;
@@ -227,10 +228,12 @@ async function askGpt(a, ctx) {
       const up = await askGpt({ ...a, model: escalationModel, _telemetryPrompt: a._telemetryPrompt || a.prompt, effort: nextEffort, nova_conversa: true, prompt: escalatedPrompt(a.prompt, `o GPT com esforço ${from}`, esc) }, ctx);
       return prefixed(up, `[escalei o GPT de esforço ${from} para ${nextEffort}: ${esc.split(/\r?\n/)[0].slice(0, 200)}]\n\n`);
     }
-    if (LIMIT.test(r.err + r.out + last)) limitUntil = Date.now() + LIMIT_LOCK_MS;
-    const hint = LIMIT.test(r.err + r.out + last)
-      ? "\n\nLIMITE: o GPT atingiu o limite de uso da conta. Delegue esta parte para outra IA conectada."
-      : policy.failureHint(r.err + r.out + " " + r.code);
+    if (LIMIT.test(r.err + r.out + last)) {
+      limitUntil = Date.now() + LIMIT_LOCK_MS;
+      const failure = `Codex saiu com código ${r.code}.\n${last || events.error || r.out.trim().slice(-2000)}\n${r.err.trim().slice(-2000)}`.trim();
+      return quotaError(`${failure}\n\nLIMITE: o GPT atingiu o limite de uso da conta. Delegue esta parte para outra IA conectada.`, 'gpt', limitUntil);
+    }
+    const hint = policy.failureHint(r.err + r.out + " " + r.code);
     return text(`Codex saiu com código ${r.code}.\n${last || events.error || r.out.trim().slice(-2000)}\n${r.err.trim().slice(-2000)}${hint}`.trim(), true);
   } finally {
     if (prev) busySessions.delete(prev.id);

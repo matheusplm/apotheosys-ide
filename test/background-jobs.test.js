@@ -19,9 +19,10 @@ function fakeClaude(dir) {
       "let input = '';",
       "process.stdin.on('data', (d) => (input += d)).on('end', () => {",
       "  const ms = Number((/demora:(\\d+)/.exec(input) || [])[1] || 0);",
+      "  const quota = input.includes('simular-sem-cota');",
       "  setTimeout(() => {",
       "    require('fs').appendFileSync(process.env.FAKE_LOG, 'terminou ' + ms + '\\n');",
-      "    process.stdout.write(JSON.stringify({ type: 'result', result: 'RESUMO: pronto depois de ' + ms, session_id: 'sess-bg-00001', is_error: false }));",
+      "    process.stdout.write(JSON.stringify({ type: 'result', result: quota ? 'You have hit your usage limit' : 'RESUMO: pronto depois de ' + ms, session_id: 'sess-bg-00001', is_error: quota }));",
       "  }, ms);",
       "});",
     ].join('\n')
@@ -122,6 +123,27 @@ test('ask_*: passou do prazo de quem chama, segue em segundo plano e ask_status 
     try {
       fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     } catch {}
+  }
+});
+
+test('a ponte em segundo plano publica a falha de cota mesmo sem solicitarem o resultado', async () => {
+  const { dir, env, events } = setup();
+  const s = session(env);
+  try {
+    const pending = await s.call('ask_claude', { prompt: 'simular-sem-cota demora:5300', cwd: dir });
+    assert.match(pending.text, /TAREFA EM SEGUNDO PLANO/);
+    const deadline = Date.now() + 5000;
+    let failure;
+    do {
+      const lines = fs.readFileSync(events, 'utf8').trim().split('\n');
+      failure = lines.map(line => JSON.parse(line)).find(event => event.status === 'failed');
+      if (!failure) await new Promise(resolve => setTimeout(resolve, 50));
+    } while (!failure && Date.now() < deadline);
+    assert.equal(failure?.quota?.key, 'claude');
+    assert.ok(failure.quota.resetAt > Date.now() / 1000);
+  } finally {
+    s.close();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 

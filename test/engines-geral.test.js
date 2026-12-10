@@ -307,6 +307,33 @@ test('agy-subagents: aviso de erro do agy (cota) na pasta messages marca o subag
 });
 
 
+test('agy-subagents: cota no transcript, aviso tardio e falha antes da criação chegam ao observador', () => {
+  const { brain } = brainWith('p', [{ id: 'sem-cota', state: 'SUBAGENT_STATE_ALIVE' }, { id: 'tardio', state: 'FAILED' }]);
+  try {
+    const w = new AgySubagentWatcher({ parentId: 'p', brain, onChange() {} });
+    assert.equal(w.snapshot().find(sub => sub.id === 'tardio').limit, undefined);
+    const timestamp = new Date().toISOString();
+    const content = 'RESOURCE_EXHAUSTED (code 429): Individual quota reached.';
+    const transcript = path.join(brain, 'sem-cota', '.system_generated', 'logs', 'transcript.jsonl');
+    fs.appendFileSync(transcript, [
+      { type: 'ERROR_MESSAGE', content, created_at: timestamp }, { type: 'STATUS', created_at: timestamp },
+    ].map(JSON.stringify).join('\n') + '\n');
+    const messages = path.join(brain, 'p', '.system_generated', 'messages');
+    fs.mkdirSync(messages, { recursive: true });
+    for (const id of ['tardio', 'sem-registro']) fs.writeFileSync(path.join(messages, `${id}.json`), JSON.stringify({
+      sender: 'system', timestamp, content: `The subagent Revisão (self) with id "${id}" failed to start: ${content}`,
+    }));
+    const seen = w.snapshot();
+    for (const id of ['sem-cota', 'tardio', 'sem-registro']) {
+      const sub = seen.find(item => item.id === id);
+      assert.equal(sub?.status, 'failed', id);
+      assert.equal(sub.limit, true, id);
+    }
+  } finally {
+    fs.rmSync(brain, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
 test('agy-subagents: subagente terminado sai do cache de transcript e some quando o registro some', () => {
   const { brain, regDir } = brainWith('p', [
     { id: 'vivo', state: 'RUNNING' },

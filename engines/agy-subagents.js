@@ -13,19 +13,22 @@ const BRAIN = path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain');
 // meio, sem erro: sem ler esse aviso, ele pareceria rodando para sempre.
 //   "The subagent X (self) with id "<id>" encountered an error and has either stopped or failed to
 //    start execution: RESOURCE_EXHAUSTED (code 429): Individual quota reached. ... Resets in 4h20m56s."
-function subagentFailure(m) {
-  if (!m || m.sender !== 'system' || typeof m.content !== 'string') return null;
-  const hit = /with id "([^"]+)" encountered an error[^:]*:\s*([\s\S]*)$/.exec(m.content);
-  if (!hit) return null;
-  const error = hit[2].trim();
+function failureDetails(error, at) {
   const limit = isLimitError(error);
   let resetAt = null;
-  const at = Date.parse(m.timestamp) || 0;
   const r = /resets? in\s+(?:(\d+)\s*h)?\s*(?:(\d+)\s*m(?!s))?\s*(?:(\d+)\s*s)?/i.exec(error);
   if (r && (r[1] || r[2] || r[3])) {
     resetAt = Math.floor((at || Date.now()) / 1000) + (+r[1] || 0) * 3600 + (+r[2] || 0) * 60 + (+r[3] || 0);
   }
-  return { id: hit[1], error, limit, resetAt, at };
+  return { error, limit, resetAt, at };
+}
+
+function subagentFailure(m) {
+  if (!m || m.sender !== 'system' || typeof m.content !== 'string') return null;
+  const hit = /with id ["']([^"']+)["']\s+(?:encountered an error|failed|stopped)[^:]*:\s*([\s\S]*)$/i.exec(m.content);
+  if (!hit) return null;
+  const role = /^The subagent\s+(.+?)\s+(?:\([^)]*\)\s+)?with id\b/i.exec(m.content)?.[1] || '';
+  return { id: hit[1], role, ...failureDetails(hit[2].trim(), Date.parse(m.timestamp) || 0) };
 }
 
 function readJson(p) {
@@ -55,6 +58,7 @@ function freshState() {
     activity: '',
     context: 0,
     error: '',
+    errorAt: 0,
     finished: false,
     sentReport: false,
     finalText: '',
@@ -94,8 +98,16 @@ function applyEvent(state, o) {
   if (o.type === 'PLANNER_RESPONSE' && !o.tool_calls && typeof o.content === 'string') {
     state.finalText = o.content;
   }
-  state.error = o.type === 'ERROR_MESSAGE' ? 'erro' : '';
-  state.finished = !!(o.type === 'PLANNER_RESPONSE' && !o.tool_calls);
+  if (o.type === 'ERROR_MESSAGE') {
+    const message = [o.content, o.content?.message, o.message, o.error?.message, o.error].find(value => typeof value === 'string' && value);
+    const code = o.error?.code || o.content?.code || o.code;
+    state.error = [code ? `Error code ${code}` : '', message].filter(Boolean).join(': ') || 'erro';
+    state.errorAt = state.lastAt;
+  } else if (o.type === 'PLANNER_RESPONSE') {
+    state.error = '';
+    state.errorAt = 0;
+    state.finished = !o.tool_calls;
+  }
 }
 
 const FAST_MS = 2000;
@@ -191,7 +203,10 @@ class AgySubagentWatcher {
       if (!m) continue;
       this.seenMessages.add(f);
       const fail = subagentFailure(m);
-      if (fail) this.failures.set(fail.id, fail);
+      if (fail) {
+        const previous = this.failures.get(fail.id);
+        if (!previous || !fail.at || fail.at >= previous.at) this.failures.set(fail.id, fail);
+      }
       else if (m.sender) this.reported.add(m.sender);
     }
   }
@@ -277,6 +292,7 @@ class AgySubagentWatcher {
       activity: c.activity,
       context: c.context,
       error: c.error,
+      errorAt: c.errorAt,
       finished: c.finished,
       sentReport: c.sentReport,
       finalText: c.finalText.slice(0, 400),
@@ -290,9 +306,7 @@ class AgySubagentWatcher {
     let files = [];
     try {
       files = fs.readdirSync(dir).filter((f) => f.endsWith('.json'));
-    } catch {
-      return [];
-    }
+    } catch {}
     this.scanMessages();
     const out = [];
     const present = new Set();
@@ -304,14 +318,16 @@ class AgySubagentWatcher {
       // subagente que já terminou não muda mais: usa o retrato final sem reler o transcript
       // (um stat do transcript basta para notar se ele voltou a trabalhar)
       const done = this.ended.get(id);
-      if (done && done.state === reg.state && done.size === this.transcriptSize(id)) {
+      const known = this.failures.get(id);
+      if (done && done.state === reg.state && done.failure === known && done.size === this.transcriptSize(id)) {
         out.push(done.item);
         continue;
       }
       const t = this.transcript(id) || { steps: 0, startedAt: 0, lastAt: 0, activity: '', context: 0, error: '', finished: false, sentReport: false };
       // vale até o subagente voltar a trabalhar (o orquestrador pode reenviar a tarefa a ele)
-      const known = this.failures.get(id);
-      const fail = known && !(known.at && t.lastAt > known.at + 30000) ? known : null;
+      const messageFailure = known && !(known.at && t.lastAt > known.at + 30000) ? known : null;
+      const transcriptFailure = t.error ? failureDetails(t.error, t.errorAt) : null;
+      const fail = messageFailure?.limit ? messageFailure : transcriptFailure?.limit ? transcriptFailure : messageFailure || transcriptFailure;
       let status = 'running';
       if (fail || /ERROR|FAILED/.test(reg.state) || t.error) status = 'failed';
       else if (this.reported.has(id) || t.sentReport || /DONE|COMPLETED|FINISHED/.test(reg.state)) status = 'done';
@@ -324,14 +340,21 @@ class AgySubagentWatcher {
         spawnStep: reg.spawnStepIndex,
         status,
         ...t,
-        ...(fail ? { error: fail.error, limit: fail.limit, resetAt: fail.resetAt } : {}),
+        ...(fail ? { error: fail.error, limit: fail.limit, resetAt: fail.resetAt, failedAt: fail.at } : {}),
       };
       if (ENDED.has(status)) {
         const c = this.cache.get(id);
-        this.ended.set(id, { state: reg.state, size: c ? c.offset : this.transcriptSize(id), item });
+        this.ended.set(id, { state: reg.state, failure: known, size: c ? c.offset : this.transcriptSize(id), item });
         this.cache.delete(id);
       } else this.ended.delete(id);
       out.push(item);
+    }
+    const registered = new Set(out.map(item => item.id));
+    for (const failure of this.failures.values()) {
+      if (failure.limit && !registered.has(failure.id)) {
+        out.push({ id: failure.id, role: failure.role, status: 'failed', error: failure.error,
+          limit: true, resetAt: failure.resetAt, failedAt: failure.at });
+      }
     }
     // registro que sumiu do disco: solta os caches dele
     for (const f of [...this.regCache.keys()]) if (!present.has(f)) this.regCache.delete(f);
@@ -349,7 +372,7 @@ class AgySubagentWatcher {
       this.log(`[subagentes] ${e.message}\n`);
       return;
     }
-    const key = JSON.stringify(list.map((x) => [x.id, x.status, x.steps, x.activity, x.context, x.error]));
+    const key = JSON.stringify(list.map((x) => [x.id, x.status, x.steps, x.activity, x.context, x.error, x.limit, x.resetAt, x.failedAt]));
     // nada mudou: espaça as checagens até slowMs; mudou: volta para fastMs
     if (key !== this.lastKey) {
       this.lastKey = key;

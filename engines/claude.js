@@ -413,7 +413,11 @@ class ClaudeEngine {
     const status = (m.patch && m.patch.status) || m.status;
     const upd = { sessionUpdate: 'tool_call_update', toolCallId: id, agentStats: stats };
     if (status === 'completed') upd.status = 'completed';
-    else if (status === 'failed' || status === 'killed') upd.status = 'failed';
+    else if (status === 'failed' || status === 'killed') {
+      upd.status = 'failed';
+      const error = m.error?.message || m.error || m.summary || m.patch?.summary;
+      if (typeof error === 'string' && error) upd.rawOutput = { output: error.slice(0, 2400) };
+    }
     this.emit(upd);
   }
 

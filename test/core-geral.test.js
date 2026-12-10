@@ -65,6 +65,12 @@ const { CheckpointStore } = require('../checkpoints');
 const { WorktreeManager } = require('../worktrees');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function waitUntil(ready) {
+  const deadline = Date.now() + 5000;
+  while (!ready() && Date.now() < deadline) await sleep(5);
+  assert.ok(ready(), 'o estado esperado não foi atingido');
+}
 const tmp = (p) => fs.mkdtempSync(path.join(os.tmpdir(), p));
 
 test('limites de modelos aguardam o turno ativo sem interromper outros trabalhos', async () => {
@@ -269,8 +275,9 @@ test('chats independentes executam demandas simultâneas sem passar pela fila gl
   try {
     const first = a.prompt('Implemente a demanda em one-api e one-portal.');
     const second = b.prompt('Implemente a outra demanda no c-care.');
-    await sleep(30);
+    await waitUntil(() => maximum === 2);
     assert.equal(maximum, 2);
+    assert.match(a.engine.calls[0][0].text, /Ambiente detectado na máquina/);
     assert.equal(a.busy, true);
     assert.equal(b.busy, true);
     release();
@@ -290,7 +297,7 @@ test('pausar preserva pedido, progresso e fila; continuar após reabrir retoma s
   p.saveSession = () => { if (p.session) p.store.save({ ...p.session, transcript: p.transcript }); };
   try {
     const run = p.prompt('Corrija a integração dos laboratórios.');
-    await sleep(20);
+    await waitUntil(() => typeof finish === 'function');
     p.turnText = 'Arquivo de configuração já conferido.';
     p.queue = [{ text: 'depois revise o diff', attachments: [] }];
     p.pauseExecution();
@@ -310,7 +317,7 @@ test('pausar preserva pedido, progresso e fila; continuar após reabrir retoma s
     await other.resumePausedExecution();
     assert.equal(other.session.paused, null);
     assert.equal(other.engine.calls.length, 1);
-    assert.match(other.engine.calls[0][0].text, /Pedido original:\nCorrija a integração dos laboratórios/);
+    assert.ok(other.engine.calls[0].some(block => /Pedido original:\nCorrija a integração dos laboratórios/.test(block.text)));
     assert.equal(other.queue[0].text, 'depois revise o diff');
   } finally { if (finish) finish({ stopReason: 'cancelled' }); p.cleanup(); other.cleanup(); }
 });
@@ -341,20 +348,25 @@ test('failover: prompt novo durante a troca de engine vai para a fila, sem rodar
     return { stopReason: 'end_turn' };
   });
   const p = makeProvider({ 'claude:sonnet': claude, 'gemini:gemini-3': gemini });
+  let resumeStartup;
+  const startup = new Promise(resolve => { resumeStartup = resolve; });
+  p.start = async () => { p.stop(); await startup; p.engine = gemini; };
   try {
     const first = p.prompt('primeiro pedido');
-    await sleep(15);
+    await waitUntil(() => p.engine === null);
     // estamos dentro do start() da reserva: antes, stop() zerava busy aqui
     assert.equal(p.busy, true);
     await p.prompt('segundo pedido');
     assert.equal(p.queue.length, 1, 'o segundo pedido devia ter ido para a fila');
+    resumeStartup();
     await first;
-    await sleep(120);
+    await waitUntil(() => gemini.calls.length === 2 && !p.busy);
     assert.equal(maxActive, 1);
     assert.equal(gemini.calls.length, 2);
     assert.equal(p.orchestrator, 'gemini:gemini-3');
     assert.equal(p.busy, false);
   } finally {
+    resumeStartup();
     p.cleanup();
   }
 });
@@ -365,11 +377,15 @@ test('failover: Parar durante a troca é aplicado quando a reserva sobe', async 
   });
   const gemini = makeEngine('gemini', async () => ({ stopReason: 'end_turn' }));
   const p = makeProvider({ 'claude:sonnet': claude, 'gemini:gemini-3': gemini });
+  let resumeStartup;
+  const startup = new Promise(resolve => { resumeStartup = resolve; });
+  p.start = async () => { p.stop(); await startup; p.engine = gemini; };
   try {
     const run = p.prompt('faz algo');
-    await sleep(15);
+    await waitUntil(() => p.engine === null);
     assert.equal(p.engine, null, 'devia estar no meio da troca');
     p.cancel();
+    resumeStartup();
     await run;
     assert.equal(gemini.calls.length, 0, 'o pedido não devia ter sido reenviado');
     const end = p.posts.filter((m) => m.type === 'turnEnd').pop();
@@ -377,6 +393,7 @@ test('failover: Parar durante a troca é aplicado quando a reserva sobe', async 
     assert.equal(p.busy, false);
     assert.equal(p.cancelPending, false);
   } finally {
+    resumeStartup();
     p.cleanup();
   }
 });
@@ -798,7 +815,7 @@ test('nenhum onDidDispose lê .webview do objeto que acabou de ser descartado', 
   assert.deepEqual(bad, []);
 });
 
-test('IA sem cota: uma notificação por bloqueio, dizendo quando volta e com quem seguiu', () => {
+test('IA sem cota: uma notificação por bloqueio informa quando volta e quais reservas têm cota', () => {
   const shown = [];
   const orig = vscodeMock.window.showInformationMessage;
   vscodeMock.window.showInformationMessage = async (msg) => {
@@ -816,7 +833,7 @@ test('IA sem cota: uma notificação por bloqueio, dizendo quando volta e com qu
     p.forceExhausted('claude', 'deu erro de limite', until);
     p.forceExhausted('claude', 'deu erro de limite', until);
     assert.equal(shown.length, 1);
-    assert.match(shown[0], /^Claude sem cota, volta .+\. O Apotheosys seguiu com Gemini\.$/);
+    assert.match(shown[0], /^Claude sem cota, volta .+\. Cota disponível em Gemini\.$/);
   } finally {
     vscodeMock.window.showInformationMessage = orig;
   }
@@ -1497,7 +1514,7 @@ test('resultado em segundo plano que o líder não buscou chega à síntese', as
   assert.match(prompts[0], /O caso de teste passou\./);
 });
 
-test('cota: subagente que cai sem cota para tudo na hora, sem chamar o orquestrador e sem segurar o chat', () => {
+test('cota: alerta tardio sem pedido ativo libera a espera sem criar outro turno', () => {
   const p = Object.create(ApotheosysProvider.prototype);
   const posts = [];
   const prompts = [];
@@ -1537,14 +1554,138 @@ test('cota: subagente que cai sem cota para tudo na hora, sem chamar o orquestra
   assert.equal(drained, 1, 'a fila segue (para a outra IA)');
   assert.equal(prompts.length, 0, 'sem cota não adianta chamar o orquestrador para juntar');
   assert.equal(p.agentsRunning(), 0, 'os irmãos na mesma conta não seguram mais o chat');
-  const note = posts.find((m) => m.type === 'note' && /cota do Gemini acabou/.test(m.text));
+  const note = posts.find((m) => m.type === 'note' && /cota de Gemini .* acabou/.test(m.text));
   assert.ok(note);
-  assert.match(note.text, /"Tags", "Loja" também param/);
+  assert.match(note.text, /O progresso nos arquivos foi preservado/);
   // os irmãos que passam do tempo não abrem aviso de "Encerrar / Deixar rodar"
   p.onSubagents([{ id: 'Admin', role: 'Admin', status: 'failed', limit: true, resetAt }, running('Tags'), running('Loja')]);
   assert.equal(p.subWarned.size, 0);
   assert.equal(forced.length, 1, 'o mesmo aviso não marca a cota de novo');
   assert.equal(cancelled, 0, 'sem turno rodando não há o que cancelar');
+});
+
+function providerWithQuotaRecovery() {
+  const { p, engine, posts, prompts } = providerWithRunningAgents();
+  const exhausted = new Set();
+  const calls = [];
+  const reserve = { kind: 'unified', prompt: async (blocks, options) => {
+    calls.push({ blocks, options });
+    return { stopReason: 'end_turn', engine: 'claude' };
+  } };
+  const blocks = [{ type: 'text', text: '@gemini Corrija a abertura da fase' }, { type: 'resource_link', uri: 'file:///p/board.dart' }];
+  Object.assign(p, {
+    orchestrator: 'unified:auto', activeRequest: { text: blocks[0].text }, cancelPending: false,
+    turnFiles: new Set(['board.dart']), turnText: 'A fase já abre no modo clássico.', transcript: [],
+    limitsConfig: () => ({ autoSwitch: true }),
+    forceExhausted: key => exhausted.add(key),
+    quota: key => ({ exhausted: exhausted.has(key) }),
+    engineUsesModelPolicy: () => true,
+    swapDepth: 0,
+    start: async () => { p.stop(); p.agySubs = []; p.agentLog.clear(); p.engine = reserve; },
+  });
+  Object.assign(engine, { kind: 'unified', plan: () => ({ order: [{ engine: 'agy' }, { engine: 'claude' }] }) });
+  const failed = { id: 's1', role: 'Canais', status: 'failed', limit: true, model: 'Gemini Flash' };
+  return { p, engine, reserve, posts, prompts, blocks, failed, calls, exhausted };
+}
+
+test('cota: retoma a espera no mesmo pedido, com arquivos e anexo, usando uma só reserva', async () => {
+  const { p, engine, posts, prompts, blocks, failed, calls, exhausted } = providerWithQuotaRecovery();
+  const running = p.finishTurnAfterSubagentQuota(engine, { stopReason: 'end_turn' }, blocks, blocks[0].text);
+  assert.ok(p.agentHold);
+  p.onSubagents([failed]);
+  p.onSubagents([failed]);
+  assert.equal((await running).stopReason, 'end_turn');
+  assert.deepEqual([...exhausted], ['gemini']);
+  assert.deepEqual(prompts, []);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].options, { onlyEngine: 'claude' });
+  assert.deepEqual(calls[0].blocks.slice(1), blocks);
+  assert.match(calls[0].blocks[0].text, /board\.dart/);
+  assert.match(calls[0].blocks[0].text, /A fase já abre no modo clássico/);
+  assert.equal(p.busy, true);
+  assert.ok(posts.some(m => m.update?.sessionUpdate === 'agent_wait' && m.update.pending === 0));
+  assert.ok(posts.some(m => m.type === 'note' && /Retomando automaticamente com Claude/.test(m.text)));
+});
+
+test('cota da ponte em segundo plano solta a espera e mantém o agente como falho', async () => {
+  const { p, engine, posts, prompts, blocks, calls, exhausted } = providerWithQuotaRecovery();
+  p.agySubs = [];
+  p.agentLog.clear();
+  p.onUpdate = (source, update) => p.recordAgent(update);
+  const event = { id: 'gem-job', kind: 'gemini', status: 'in_progress', title: 'Verificação', at: Date.now(), startedAt: Date.now() - 1000 };
+  p.onDelegatedAgent(event);
+  const finish = p.finishTurnAfterSubagentQuota(engine, { stopReason: 'end_turn' }, blocks, blocks[0].text);
+  assert.ok(p.agentHold);
+  p.onDelegatedAgent({ ...event, status: 'failed', quota: { key: 'gemini', resetAt: Math.floor(Date.now() / 1000) + 600 }, result: 'Sem cota.' });
+  p.onDelegatedAgent(event);
+  assert.equal(p.agentLog.get('bridge:gem-job').status, 'failed');
+  assert.equal(p.agentHold, null);
+  assert.equal((await finish).stopReason, 'end_turn');
+  assert.deepEqual([...exhausted], ['gemini']);
+  assert.equal(prompts.length, 0);
+  assert.equal(calls.length, 1);
+  assert.ok(posts.some(m => m.update?.sessionUpdate === 'agent_wait' && m.update.pending === 0));
+});
+
+test('cota de agente encerra o processo líder mesmo quando ele não responde ao cancelamento', async () => {
+  const { p, engine, failed } = providerWithQuotaRecovery();
+  let disposed = false;
+  p.stop = () => { disposed = true; p.engine = null; };
+  engine.cancel = () => {};
+  p.onSubagents([failed]);
+  await Promise.resolve();
+  assert.equal(disposed, true);
+  assert.equal(p.engine, null);
+  assert.equal(p.cancelPending, false);
+  assert.deepEqual(p.subagentQuotaInterrupt.keys, ['gemini']);
+});
+
+test('cota: interrompe o provedor ativo e encerra após a reserva também ficar sem cota', async () => {
+  const { p, engine, reserve, blocks, failed, calls } = providerWithQuotaRecovery();
+  let cancelled = 0;
+  engine.cancel = () => cancelled++;
+  p.onSubagents([failed]);
+  assert.equal(cancelled, 1);
+  assert.equal(p.cancelPending, false);
+  reserve.prompt = async () => {
+    calls.push('reserva');
+    p.onSubagents([{ ...failed, id: 's2', model: 'Claude' }]);
+    throw new Error('processo encerrado');
+  };
+  const result = await p.finishTurnAfterSubagentQuota(engine, { stopReason: 'cancelled' }, blocks, blocks[0].text);
+  assert.equal(result.stopReason, 'error');
+  assert.deepEqual(calls, ['reserva']);
+  assert.equal(p.engine, null);
+});
+
+test('cota: troca o Gemini fixado por um modelo permitido e envia o histórico da conversa', async () => {
+  const { p, engine, reserve, blocks, failed, calls } = providerWithQuotaRecovery();
+  engine.kind = 'agy';
+  reserve.kind = 'gpt';
+  p.orchestrator = 'gemini:gemini-4-neon';
+  p.orchestratorChoices = () => [{ value: 'gpt:sol' }];
+  p.orchestratorName = () => 'Codex';
+  p.postSession = () => {};
+  p.transcript = [{ role: 'user', text: 'O modo Relax precisa abrir na fase atual.' }];
+  p.onSubagents([failed]);
+  const result = await p.finishTurnAfterSubagentQuota(engine, { stopReason: 'cancelled' }, blocks, blocks[0].text);
+  assert.equal(result.stopReason, 'end_turn');
+  assert.equal(p.orchestrator, 'gpt:sol');
+  assert.equal(p.fallback.from, 'Gemini');
+  assert.match(calls[0].blocks[0].text, /O modo Relax precisa abrir na fase atual/);
+});
+
+test('cota: sem reserva permitida e com Parar solicitado não abre outro provedor', async () => {
+  for (const stop of [false, true]) {
+    const { p, engine, blocks, failed, calls } = providerWithQuotaRecovery();
+    engine.plan = () => ({ order: stop ? [{ engine: 'claude' }] : [] });
+    p.onSubagents([failed]);
+    p.cancelPending = stop;
+    const result = await p.finishTurnAfterSubagentQuota(engine, { stopReason: 'cancelled' }, blocks, blocks[0].text);
+    assert.equal(result.stopReason, stop ? 'cancelled' : 'error');
+    assert.equal(calls.length, 0);
+    assert.equal(p.engine, null);
+  }
 });
 
 test('porta de entrada: respondeu sozinha, o orquestrador nem é chamado e fica sabendo depois; na dúvida segue o fluxo normal', async () => {

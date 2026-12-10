@@ -1,4 +1,4 @@
-import { serve, runChild, resolveCwd, safeOption, delegationTimeout, delegationTimeLeft, MAX_TIMEOUT_S, accessLevel, validAddDirs, text, conversationContext, CONTEXT_PARAM, ESCALATE_TAIL, ESCALATE_PARAM, escalationRequest, nextRung, escalatedPrompt, prefixed, commitContext, capReply, recordUsage, contextWanted, CLI_RESTRICT } from "./lib/server.mjs";
+import { serve, runChild, resolveCwd, safeOption, delegationTimeout, delegationTimeLeft, MAX_TIMEOUT_S, accessLevel, validAddDirs, text, quotaError, conversationContext, executionEnvironment, CONTEXT_PARAM, ESCALATE_TAIL, ESCALATE_PARAM, escalationRequest, nextRung, escalatedPrompt, prefixed, commitContext, capReply, recordUsage, contextWanted, CLI_RESTRICT } from "./lib/server.mjs";
 
 import modelPolicy from '../lib/model-policy.js';
 const { policy: modelLimits, catalog: modelCatalog } = modelPolicy.fromEnv();
@@ -80,7 +80,7 @@ async function askClaude(a, ctx) {
   const cwd = resolveCwd(a.cwd);
   if (Date.now() < limitUntil) {
     const mins = Math.ceil((limitUntil - Date.now()) / 60000);
-    return text(`LIMITE: o Claude atingiu o limite de uso da conta há pouco (tento de novo em ~${mins} min). Delegue esta parte para outra IA conectada.`, true);
+    return quotaError(`LIMITE: o Claude atingiu o limite de uso da conta há pouco (tento de novo em ~${mins} min). Delegue esta parte para outra IA conectada.`, 'claude', limitUntil);
   }
   // sem modelo pedido: leitura e análise (mode plan) vão no degrau leve; o ESCALAR sobe se não der
   let model = safeOption(a.model, "model") || (a.mode === "edit" ? "sonnet" : "haiku");
@@ -126,12 +126,13 @@ async function askClaude(a, ctx) {
     (canEscalate ? ESCALATE_TAIL : "") +
     "\n\nNo final, responda só neste formato curto: RESUMO (até 5 linhas) · ARQUIVOS alterados · PENDÊNCIAS.";
   const note = a.mode === "edit" && !editing ? "\n\n[O usuário não liberou edição agora: só leia e proponha.]" : "";
+  const environment = await executionEnvironment(cwd);
   ctx.progress(prev ? "Claude trabalhando (continuando a sessão)" : "Claude trabalhando");
   const run = (resume) =>
     runChild(CLAUDE, argsFor(resume), {
       cwd,
       env: modelPolicy.restricted(modelLimits, 'claude') ? { CLAUDE_CODE_EFFORT_LEVEL: effort || '' } : undefined,
-      input: (a._resumeId ? "" : conversationContext(key, { fresh: !resume, enabled: contextWanted(a) })) + a.prompt + note + tail,
+      input: (a._resumeId ? "" : conversationContext(key, { fresh: !resume, enabled: contextWanted(a) })) + a.prompt + environment + note + tail,
       timeoutMs: Math.max(1, timeLeft()),
       ctx,
     });
@@ -180,9 +181,10 @@ async function askClaude(a, ctx) {
     const cont = resumed ? "[continuei a sessão anterior com o Claude; use nova_conversa: true para uma tarefa nova]\n\n" : "";
     return text(cont + capReply(out));
   }
-  if (LIMIT.test(r.err + out)) limitUntil = Date.now() + LIMIT_LOCK_MS;
-  const hint = LIMIT.test(r.err + out) ? "\n\nLIMITE: o Claude atingiu o limite de uso da conta. Delegue esta parte para outra IA conectada." : "";
-  return text(`Claude saiu com código ${r.code}.\n${out}\n${r.err.trim().slice(-2000)}${hint}`.trim(), true);
+  const failure = `Claude saiu com código ${r.code}.\n${out}\n${r.err.trim().slice(-2000)}`.trim();
+  if (!LIMIT.test(r.err + out)) return text(failure, true);
+  limitUntil = Date.now() + LIMIT_LOCK_MS;
+  return quotaError(`${failure}\n\nLIMITE: o Claude atingiu o limite de uso da conta. Delegue esta parte para outra IA conectada.`, 'claude', limitUntil);
 }
 
 serve({ name: "claude-bridge", tools: TOOLS, maxConcurrent: 3, call: (name, args, ctx) => askClaude(args, ctx) });

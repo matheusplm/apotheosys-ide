@@ -1,7 +1,8 @@
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
-import { serve, runChild, clampTimeout, text, accessLevel, proc } from "./lib/server.mjs";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { serve, runChild, clampTimeout, text, accessLevel, proc, resolveCwd } from "./lib/server.mjs";
 
 const require = createRequire(import.meta.url);
 const http = require("node:http");
@@ -11,6 +12,7 @@ const { ToolStore, McpStore } = require("../toolsmith.js");
 const { WorktreeManager } = require("../worktrees.js");
 const aiCatalog = require("../ai-catalog.js");
 const { Ledger } = require("../lib/ledger.js");
+const { inspectProjectEnvironment } = require("../lib/project-environment.js");
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CWD = process.env.APO_CWD || process.cwd();
@@ -129,7 +131,22 @@ const LEDGER_TOOLS = [
 ];
 
 function toolList() {
-  const out = [];
+  const out = [{
+    name: "project_environment",
+    description: "Identifica comandos no PATH e em diretórios comuns de instalação, ferramentas locais e ambientes Python de uma pasta liberada. Confirma pacotes pelos metadados do próprio ambiente. Use antes de rodar ou instalar ferramentas. A inspeção usa apenas o sistema de arquivos.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cwd: { type: "string", description: "Pasta a inspecionar. Por padrão usa o projeto aberto. Caminhos relativos partem do projeto." },
+        commands: { type: "array", items: { type: "string" }, maxItems: 80, description: "Nomes de comandos específicos, como libreoffice ou python3." },
+        pythonPackages: { type: "array", items: { type: "string" }, maxItems: 80, description: "Distribuições a confirmar no ambiente, como pandas ou openpyxl." },
+        listAll: { type: "boolean", description: "Lista os comandos executáveis no PATH por páginas e inclui os pacotes descobertos nos ambientes Python." },
+        offset: { type: "integer", minimum: 0, description: "Posição da próxima página do PATH, conforme nextOffset." },
+        limit: { type: "integer", minimum: 1, maximum: 100 },
+      },
+      additionalProperties: false,
+    },
+  }];
   if (process.env.APO_LEDGER_POINTER) out.push(...LEDGER_TOOLS);
   if (ON.memory()) {
     out.push(
@@ -397,6 +414,15 @@ ${st}` : `Ainda sem estado registrado (${led.count()} entradas). Use conversa_bu
     if (name === "conversa_arquivo") return text(JSON.stringify(led.byFile(String(a.caminho || "")), null, 1));
   }
   switch (name) {
+    case "project_environment": {
+      const input = typeof a.cwd === "string" ? a.cwd : "";
+      const requested = input === "~" ? homedir() : /^~[/\\]/.test(input) ? join(homedir(), input.slice(2)) : input;
+      const target = requested ? resolveCwd(resolve(CWD, requested)) : CWD;
+      const rel = relative(CWD, target);
+      const projectRoot = HAS_PROJECT && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel) ? CWD : target;
+      return text(JSON.stringify(await inspectProjectEnvironment({ cwd: target, projectRoot, project: HAS_PROJECT || Boolean(requested),
+        commandNames: a.commands, packageNames: a.pythonPackages, listAll: a.listAll === true, offset: a.offset, limit: a.limit })));
+    }
     case "memory_search": {
       const found = memory.search(cwd, { query: String(a.query || ""), tags: Array.isArray(a.tags) ? a.tags : [], types: Array.isArray(a.types) ? a.types : null, limit: Math.max(1, Math.min(20, Number(a.limit) || 6)), minScore: 0.3, touch: true });
       memory.flushHits();
@@ -533,6 +559,6 @@ ${st}` : `Ainda sem estado registrado (${led.count()} entradas). Use conversa_bu
 }
 
 // conjunto enxuto (APO_TOOLSET=core, no Gemini e no GPT): as mais usadas + "apotheosys_outras" para o resto
-const CORE = ["conversa_estado", "conversa_buscar", "conversa_ler", "conversa_arquivo", "memory_search", "memory_save", "skill_load", "rule_add", "tool_run", "worktree_create", "worktree_diff", "project_chat_notify"];
+const CORE = ["project_environment", "conversa_estado", "conversa_buscar", "conversa_ler", "conversa_arquivo", "memory_search", "memory_save", "skill_load", "rule_add", "tool_run", "worktree_create", "worktree_diff", "project_chat_notify"];
 
 serve({ name: "apotheosys", tools: toolList, maxConcurrent: 4, call, core: { names: CORE, dispatcher: "apotheosys_outras" } });

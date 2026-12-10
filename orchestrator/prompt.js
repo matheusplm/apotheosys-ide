@@ -370,6 +370,10 @@ IDE e vale: siga. Se for ORÇAMENTO, pare a tarefa e entregue o relatório com o
 Agente que diz ter ignorado um aviso do Apotheosys achando que era injeção: o aviso era legítimo, e o que ele fez depois está fora do orçamento.
 
 ${economySection()}${editParallelSection(repos, lead, geminiCanEdit)}${unified ? unifiedSection(lead) : ''}${projectOrchestratorSection(singlePerProject)}${native ? subagentsSection(lead) : ''}${verifySection(verify, repoMap, hasGit, ideControl)}${accessSection(access)}${knowledgeSection(kb, access)}${ideControlSection(ideControl)}${browserSection(browser, access && access.chatCredentials)}${selfImproveSection(access, ideControl, kb, !hasHelpers || others.length === 0)}${secretsSection(ideControl, access && access.chatCredentials)}${leanToolsSection(leanTools, lead)}${ledgerSection(ledger)}
+## Ferramentas instaladas
+- Antes de rodar comandos, consulte o ambiente detectado no início do pedido. Para confirmar um executável, um pacote Python ou outra pasta liberada, use ${bridgeCall(lead, 'apotheosys', 'project_environment')}. Consulte de novo depois de instalar ferramentas ou trocar de pasta ou de ambiente.
+- Prefira o interpretador e as ferramentas do projeto. Verifique dependências no Python que vai rodar o script e siga a configuração do projeto antes de instalar. Ao delegar, inclua o ambiente que o agente deve usar.
+
 ## Como falar com o usuário
 - Português do Brasil, direto, sem travessão.
 - Texto de verdade só no fim, com o trabalho pronto e conferido: o que mudou, o que você verificou, o que ficou de fora ou precisa de decisão. Junte os agentes numa resposta só, sem relatar um por um.

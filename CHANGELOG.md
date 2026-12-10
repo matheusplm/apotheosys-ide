@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.21.6
+
+- Quando um agente fica sem cota, a troca automática retoma o mesmo pedido com uma IA permitida que ainda tenha cota. A reserva recebe o contexto, os anexos e as alterações já feitas.
+- Avisos atrasados de falta de cota também encerram a espera. A IDE atualiza o estado dos agentes, inclusive os que rodam em segundo plano, e encerra o processo se ele ficar preso.
+- Antes de usar o terminal, o orquestrador e os agentes recebem uma sondagem das ferramentas instaladas. Ela detecta executáveis, ambientes Python do projeto e pacotes como o `pandas` dentro do `venv`, usando metadados do sistema de arquivos.
+
 ## 2.21.5
 
 - O modo unificado faz no máximo uma troca automática por turno. Se a reserva também falhar, o chat mostra a causa da interrupção em uma única mensagem. Quando a reserva continua o trabalho, o motivo da troca fica na dica do selo da IA.

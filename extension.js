@@ -13,6 +13,7 @@ const { credentialGuidance } = require('./lib/credential-policy');
 const modelPolicy = require('./lib/model-policy');
 const { ModelPolicyStore, legacyRules } = require('./lib/model-policy-store');
 const { bridgeProviders, bridgeCall } = require('./lib/delegation');
+const { projectEnvironmentNote } = require('./lib/project-environment');
 const { JsonlTail, promptKey } = require('./lib/codex-agents');
 const { PROVIDERS, run, fetchClaudeUsage, fetchGeminiUsage, fetchGptUsage, groupGptModels, unifiedChoice, installSteps, NO_PERMISSION } = require('./providers');
 const { UnifiedEngine, classify } = require('./engines/unified');
@@ -2957,6 +2958,7 @@ class ApotheosysProvider {
       const bridgeUnconfirmed = agent.bridgeHeartbeat && now - agent.bridgeHeartbeat > 100000;
       if (geminiUnconfirmed || bridgeUnconfirmed) {
         agent.status = 'unconfirmed';
+        this.runningAgents.delete(agent.id);
         this.unconfirmedAgents = true;
         if (this.agentHold) this.agentHold.unconfirmed = true;
         this.post({ type: 'update', update: { sessionUpdate: 'tool_call_update', toolCallId: agent.id, status: 'failed',
@@ -3016,17 +3018,18 @@ class ApotheosysProvider {
     const hold = this.agentHold;
     this.agentHold = null;
     clearInterval(hold.timer);
+    if (reason === 'quota') this.post({ type: 'update', update: { sessionUpdate: 'agent_wait', pending: 0 } });
     hold.resolve(reason);
   }
 
-  async finishDelegatedTurn(engine, result) {
+  async finishDelegatedTurn(engine, result, promptOptions) {
     let res = result;
     this.flushCodexAgentEvents();
     const agentsFromTurn = () => [...(this.turnAgentIds || [])].map((id) => this.agentLog.get(id)).filter(Boolean);
     const hasUndeliveredReport = () => agentsFromTurn().some((a) => a.bridgeJob && !a.bridgeDelivered && !a.bridgeSummarized);
-    for (let round = 0; res?.stopReason !== 'cancelled' && !this.cancelPending && (this.agentsRunning() || hasUndeliveredReport()); round++) {
+    for (let round = 0; res?.stopReason !== 'cancelled' && !this.cancelPending && !this.subagentQuotaInterrupt && (this.agentsRunning() || hasUndeliveredReport()); round++) {
       const state = await this.holdForAgents();
-      if (state !== 'ready' || this.cancelPending || this.engine !== engine) {
+      if (state !== 'ready' || this.cancelPending || this.subagentQuotaInterrupt || this.engine !== engine) {
         if (state === 'unconfirmed' && this.engine === engine) this.stopAfterDelegation();
         return { ...res, stopReason: state === 'unconfirmed' ? 'error' : 'cancelled' };
       }
@@ -3043,7 +3046,7 @@ class ApotheosysProvider {
       try {
         const summary = await engine.prompt([{ type: 'text', text:
           '[Apotheosys: os agentes deste turno chegaram a um estado final. Consolide o que cada um entregou, indique falhas ou partes pendentes e responda ao pedido original. Esta etapa é a síntese: não lance agentes novos.]' + reportText,
-        }], res?.engine ? { stickTo: res.engine } : undefined);
+        }], promptOptions || (res?.engine ? { stickTo: res.engine } : undefined));
         res = { ...summary, usage: combineTurnUsage(combineTurnUsage(res?.usage, this.agentAutonomousUsage), summary?.usage) };
       } finally {
         this.synthesizingAgents = false;
@@ -3051,6 +3054,7 @@ class ApotheosysProvider {
       }
       this.flushCodexAgentEvents();
     }
+    if (this.subagentQuotaInterrupt) return { ...res, stopReason: 'cancelled' };
     if (this.cancelPending || res?.stopReason === 'cancelled') {
       if (this.agentsRunning()) this.stopAfterDelegation();
       return { ...res, stopReason: 'cancelled' };
@@ -4940,6 +4944,7 @@ class ApotheosysProvider {
       APO_STORAGE: this.kbDir,
       APO_HAS_PROJECT: hasProj ? '1' : '0',
       APO_ACCESS: bridgeAccess.level,
+      APO_ADD_DIRS: addDirsEnv,
       APO_MEMORY: kbc.memoryOn ? '1' : '0',
       APO_MEMORY_AUTOSAVE: kbc.autoSave ? '1' : '0',
       APO_SKILLS: kbc.skillsOn ? '1' : '0',
@@ -4985,6 +4990,7 @@ class ApotheosysProvider {
     const ownServers = () => [['apotheosys', apoServer], ['apotheosys-ide', ideServer], ...(browserOn ? [['apotheosys-browser', browserServer]] : [])];
     const ideTools = (bridgeAccess.level === 'plan' ? IDE_PLAN_TOOLS : IDE_ALL_TOOLS).map((t) => `mcp__apotheosys-ide__${t}`);
     const apoTools = [
+      'project_environment',
       'memory_search',
       'memory_topics',
       'memory_save',
@@ -5291,6 +5297,13 @@ class ApotheosysProvider {
     if (engine !== this.engine || this.silentDepth > 0) return;
     const delegatedPrompt = u.rawInput?.prompt || u.args?.prompt;
     if (/^(gpt|claude|gemini)$/.test(u.kind || '') && delegatedPrompt) u.nativePromptKey = promptKey(delegatedPrompt);
+    const tracked = u.toolCallId && this.agentLog?.get(u.toolCallId);
+    const output = u.rawOutput?.output;
+    const reportedLimit = typeof output === 'string' && /(?:^|\n)LIMITE:\s+(?:a cota do Gemini|o (?:Claude|GPT) atingiu o limite de uso)\b/i.test(output);
+    const agentProvider = tracked?.engine || (/^(gemini|claude|gpt)$/.test(u.kind || '') ? u.kind : '');
+    const quotaKey = !u.bridgeEvent && (reportedLimit || (u.status === 'failed' && isLimitError(output))) &&
+      (agentProvider || (tracked && (u.engine === 'claude' || engine?.kind === 'claude') ? 'claude' : null));
+    if (quotaKey) u = { ...u, status: 'failed' };
     if (u.toolCallId && !u.bridgeEvent && u.status === 'completed') {
       const detached = typeof u.rawOutput?.output === 'string' && /^\s*\[TAREFA EM SEGUNDO PLANO:/.test(u.rawOutput.output);
       if (detached) this.flushCodexAgentEvents();
@@ -5315,6 +5328,9 @@ class ApotheosysProvider {
           if (sub.status === 'cancelled') entry.status = 'stopped';
         }
       }
+      const limited = (u.list || []).filter(sub => sub.status === 'failed' && sub.limit);
+      if (limited.length) this.onSubagentLimit(limited.map(sub => ({ ...sub,
+        id: `codex:${sub.id}`, role: sub.name, quotaKey: 'gpt' })));
     }
     // Resposta que uma IA começou sozinha enquanto o pedido do usuário roda (no modo unificado, outra
     // IA pode estar respondendo): guarda e mostra depois do pedido, como resposta separada, em vez
@@ -5395,9 +5411,10 @@ class ApotheosysProvider {
       return;
     }
     if (u.sessionUpdate === 'subagents_status') {
-      this.recordSubagents(u.list || []);
-      this.onSubagents(u.list || []);
+      this.onSubagents(u.list || [], u.engine);
       if (engine !== this.engine) return;
+      u = { ...u, list: this.agySubs };
+      this.recordSubagents(u.list);
     }
     if (u.sessionUpdate === 'rate_limits') {
       this.liveLimits = { ...this.liveLimits, ...(u.windows || {}) };
@@ -5413,7 +5430,11 @@ class ApotheosysProvider {
           this.output.appendLine(`[limite] Claude: limite só de um modelo (${pool.map(([k]) => k).join(', ')}); os outros modelos seguem`);
         } else {
           const until = general.length ? Math.max(...general.map(([, w]) => Number(w.resetsAt) || 0)) : Date.now() / 1000 + 3600;
-          this.forceExhausted('claude', 'o Claude recusou por limite', until || Date.now() / 1000 + 3600);
+          const native = (engine?.kind === 'claude' || u.engine === 'claude') ? [...(this.agentLog?.values() || [])].filter(agent =>
+            agent.status === 'running' && !agent.engine && !agent.id.startsWith('sub:') && this.turnAgentIds?.has(agent.id)) : [];
+          if (native.length) {
+            this.onSubagentLimit(native.map(agent => ({ ...agent, quotaKey: 'claude', status: 'failed', limit: true, resetAt: until })));
+          } else this.forceExhausted('claude', 'o Claude recusou por limite', until || Date.now() / 1000 + 3600);
         }
       }
     }
@@ -5426,6 +5447,10 @@ class ApotheosysProvider {
       if (u.failoverFrom) this.unifiedFailover = true;
     }
     this.post({ type: 'update', update: u });
+    if (quotaKey && u.toolCallId) {
+      this.onSubagentLimit([{ id: tracked?.bridgeJob ? `bridge:${tracked.bridgeJob}` : u.toolCallId,
+        role: tracked?.role || u.title || QUOTA_NAME[quotaKey], quotaKey, status: 'failed', limit: true }]);
+    }
   }
 
   // ids dos agentes em segundo plano que a IA de agora ainda está rodando (para o desenho do chat)
@@ -5987,9 +6012,11 @@ class ApotheosysProvider {
     };
   }
 
-  onSubagents(list) {
+  onSubagents(list, engineId) {
     this.agySubs = list;
-    if (this.onSubagentLimit(list)) return;
+    const limited = this.onSubagentLimit(list, engineId);
+    this.agySubs = list.map(sub => sub.status === 'running' && this.subsHalted?.has(sub.id) ? { ...sub, status: 'killed' } : sub);
+    if (limited) return;
     this.checkAgentHold();
     for (const [id, isAsync] of this.runningAgents) if (isAsync) this.runningAgents.delete(id);
     const lim = this.subLimits();
@@ -6014,47 +6041,141 @@ class ApotheosysProvider {
     this.hub.schedule();
   }
 
-  // Subagente caiu por falta de cota: a conta é a mesma do orquestrador e dos irmãos, então nada mais
-  // anda. Para tudo na hora em vez de esperar: marca a IA sem cota (o próximo pedido vai para outra),
-  // larga a espera pelos agentes sem chamar o orquestrador de volta, cancela o turno e libera o chat.
-  onSubagentLimit(list) {
+  onSubagentLimit(list, engineId) {
     this.subLimitSeen = this.subLimitSeen || new Set();
-    const hit = list.filter((s) => s.status === 'failed' && s.limit && !this.subLimitSeen.has(s.id));
+    const occurrence = sub => `${sub.id}:${sub.failedAt || sub.resetAt || 0}`;
+    const hit = list.filter(sub => sub.status === 'failed' && sub.limit && !this.subLimitSeen.has(occurrence(sub)) &&
+      (!this.turnRunning || !sub.failedAt || !this.turnAgentStarted || sub.failedAt >= this.turnAgentStarted));
     if (!hit.length) return false;
-    hit.forEach((s) => this.subLimitSeen.add(s.id));
-    const resets = hit.map((s) => s.resetAt).filter(Boolean);
-    const until = resets.length ? Math.max(...resets) : null;
-    const key = hit.some((s) => /claude|gpt/i.test(s.model || '')) ? 'agy3p' : 'gemini';
-    this.forceExhausted(key, 'subagente parou por falta de cota', until);
+    hit.forEach(sub => this.subLimitSeen.add(occurrence(sub)));
+    const windows = new Map();
+    for (const sub of hit) {
+      const key = sub.quotaKey || (/claude|gpt/i.test(sub.model || '') ? 'agy3p' : /gemini/i.test(sub.model || '') ? 'gemini' : QUOTA_OF[engineId] || 'gemini');
+      windows.set(key, Math.max(windows.get(key) || 0, Number(sub.resetAt) || 0) || null);
+    }
+    for (const [key, until] of windows) this.forceExhausted(key, 'subagente parou por falta de cota', until);
     const others = list.filter((s) => s.status === 'running');
     // os irmãos usam a mesma conta: param no próximo passo; não segura o chat por eles
     this.subsHalted = new Set([...(this.subsHalted || []), ...others.map((s) => s.id)]);
-    const when = until ? untilText(until) : '';
-    const names = hit.map((s) => `"${s.role}"`).join(', ');
-    this.output.appendLine(`[agentes] cota acabou em ${names}; parando tudo`);
-    const wasHolding = !!this.agentHold;
-    if (wasHolding && this.turnRunning) this.cancelAgentHold();
-    else this.clearAgentHold();
-    if (!wasHolding && this.turnRunning && this.engine && this.engine.cancel) {
-      this.cancelPending = true;
-      try {
-        this.engine.cancel();
-      } catch {}
+    const names = hit.map(sub => `"${sub.role || 'Subagente'}"`).join(', ');
+    const quotas = [...windows].map(([key, until]) => `${QUOTA_NAME[key]}${until ? ` (volta ${untilText(until)})` : ''}`).join(', ');
+    const notice = `A cota de ${quotas} acabou. ${hit.length === 1 ? `O agente ${names} parou.` : `Os agentes ${names} pararam.`}`;
+    this.output.appendLine(`[agentes] cota acabou em ${names}`);
+    const canResume = this.turnRunning && this.activeRequest && !this.cancelPending;
+    if (canResume && this.limitsConfig().autoSwitch) {
+      const pending = this.subagentQuotaInterrupt;
+      this.subagentQuotaInterrupt = { keys: [...new Set([...(pending?.keys || []), ...windows.keys()])], notice: [pending?.notice, notice].filter(Boolean).join(' ') };
+      if (!pending) this.stopAgentQuotaWait();
+      this.hub.schedule();
+      return true;
     }
+    const wasHolding = !!this.agentHold;
+    if (this.turnRunning || this.autoTurn) this.cancelPending = true;
+    this.stopAgentQuotaWait();
     this.post({
       type: 'note',
       text:
-        `A cota do ${QUOTA_NAME[key]} acabou${when ? ` (volta ${when})` : ''} e ${hit.length === 1 ? `o agente ${names} parou` : `os agentes ${names} pararam`}. ` +
-        `Parei tudo aqui${others.length ? `; ${others.map((s) => `"${s.role}"`).join(', ')} também ${others.length === 1 ? 'para' : 'param'} no próximo passo` : ''}. ` +
-        'O que eles já escreveram ficou nos arquivos. Mande a próxima mensagem para continuar com outra IA, ou espere a cota voltar.',
+        `${notice} O progresso nos arquivos foi preservado. ` +
+        (canResume ? 'A troca automática está desativada.' : 'O trabalho pode ser retomado em outro pedido.'),
     });
-    if (wasHolding && !this.turnRunning) {
+    if (wasHolding && !this.turnRunning && !this.autoTurn) {
       this.busy = false;
       this.post({ type: 'busy', busy: false });
       this.drainNext();
     }
     this.hub.schedule();
     return true;
+  }
+
+  stopAgentQuotaWait() {
+    const engine = this.engine;
+    if (!this.agentHold && this.synthesizingAgents) this.post({ type: 'update', update: { sessionUpdate: 'agent_wait', pending: 0 } });
+    if (engine && (this.turnRunning || this.autoTurn)) {
+      queueMicrotask(() => {
+        if (this.engine !== engine) return;
+        const autonomous = !this.turnRunning && this.autoTurn && !this.autoTurn.finishing;
+        this.stopAfterDelegation();
+        if (autonomous) {
+          this.post({ type: 'busy', busy: false });
+          this.drainNext({ wasCancelled: true });
+        }
+      });
+      if (!this.agentHold) {
+        try { engine.cancel(); } catch {}
+      }
+    }
+    this.clearAgentHold('quota');
+  }
+
+  async finishTurnAfterSubagentQuota(engine, result, blocks, text) {
+    try {
+      if (!this.subagentQuotaInterrupt) result = await this.finishDelegatedTurn(engine, result);
+    } catch (error) {
+      if (!this.subagentQuotaInterrupt) throw error;
+    }
+    const quota = this.subagentQuotaInterrupt;
+    if (!quota) return result;
+    this.subagentQuotaInterrupt = null;
+    if (this.cancelPending) {
+      this.stopAfterDelegation();
+      return { ...result, stopReason: 'cancelled' };
+    }
+
+    const unified = engine.kind === 'unified';
+    const member = unified ? engine.plan(text).order.find(step => !quota.keys.includes(QUOTA_OF[step.engine]))?.engine : null;
+    const choices = unified ? [] : this.orchestratorChoices();
+    const currentQuota = quotaOf(this.orchestrator);
+    const currentAllowed = choices.some(choice => choice.value === this.orchestrator) && !quota.keys.includes(currentQuota) && !this.quota(currentQuota).exhausted;
+    const model = unified ? null : currentAllowed ? this.orchestrator : pickFallback(this.orchestrator, choices, key => this.quota(key), quota.keys);
+    if (!member && !model) {
+      this.stopAfterDelegation();
+      this.post({ type: 'note', text: `${quota.notice} Nenhuma IA permitida com cota está disponível para retomar. O progresso nos arquivos foi preservado.` });
+      return { ...result, stopReason: 'error' };
+    }
+
+    const files = [...this.turnFiles].slice(0, 20);
+    const partial = this.turnText.trim().slice(0, 1500);
+    const context = !unified && this.transcript.length ? this.handoffText(text, { intro: 'você está assumindo esta conversa após o limite de cota de um agente' }) : '';
+    const note = `[Apotheosys: retome o pedido original abaixo. ${quota.notice} ` +
+      `Neste pedido, evite rotas que usam a cota de ${quota.keys.map(key => QUOTA_NAME[key]).join(', ')}. ` +
+      'Confira o estado atual do projeto, inclusive o que os agentes já salvaram. Termine apenas o que ficou pendente e verifique o resultado. Preserve operações e alterações já concluídas.]' +
+      (files.length ? `\nArquivos que apareceram no turno: ${files.join(', ')}` : '') +
+      (partial ? `\nTrecho do que já foi dito: ${partial}` : '') + (context ? `\n\n${context}` : '');
+    const previous = this.orchestrator;
+    if (model) this.orchestrator = model;
+    try {
+      await this.swapEngine(() => this.start(null, true));
+      const reserve = this.engine;
+      if (this.cancelPending) return { ...result, stopReason: 'cancelled' };
+      if (!reserve || !this.engineUsesModelPolicy(reserve) || (member && reserve.kind !== 'unified') || (model && this.orchestrator !== model)) {
+        throw new Error('A IA escolhida para retomar ficou indisponível.');
+      }
+      if (model && model !== previous) {
+        this.fallback = { from: quota.keys.map(key => QUOTA_NAME[key]).join(', '), reason: 'cota de um agente', until: this.quota(quota.keys[0]).until };
+        this.postSession();
+      } else if (unified) this.unifiedFailover = true;
+      this.agentAutonomousUsage = null;
+      this.post({ type: 'note', text: `${quota.notice} Retomando automaticamente com ${member ? ENGINE_NAME[member] : this.orchestratorName()}.` });
+      const options = member ? { onlyEngine: member } : undefined;
+      result = await reserve.prompt([{ type: 'text', text: note }, ...blocks], options);
+      if (!this.subagentQuotaInterrupt) result = await this.finishDelegatedTurn(reserve, result, options);
+      if (!this.subagentQuotaInterrupt) {
+        this.handoff = null;
+        this.resumedFrom = null;
+        this.steerNote = null;
+        return result;
+      }
+    } catch (error) {
+      if (!this.subagentQuotaInterrupt && !this.cancelPending) {
+        if (model && !this.engine) this.orchestrator = previous;
+        throw error;
+      }
+    }
+    const stopped = this.subagentQuotaInterrupt;
+    this.stopAfterDelegation();
+    if (this.cancelPending) return { ...result, stopReason: 'cancelled' };
+    this.post({ type: 'note', text: `${stopped.notice} A retomada parou. O progresso nos arquivos foi preservado.` });
+    return { ...result, stopReason: 'error' };
   }
 
   backgroundNote() {
@@ -6584,7 +6705,7 @@ class ApotheosysProvider {
     if (host._limitNotified[key] === stamp) return;
     host._limitNotified[key] = stamp;
     const others = this.orchestratorChoices().map((c) => quotaOf(c.value)).filter((k, i, a) => k && k !== key && k !== 'unified' && a.indexOf(k) === i && !this.quota(k).exhausted);
-    const next = others.length ? `O Apotheosys seguiu com ${others.map((k) => QUOTA_NAME[k]).join(' / ')}.` : 'Nenhuma outra IA conectada tem cota agora.';
+    const next = others.length ? `Cota disponível em ${others.map((k) => QUOTA_NAME[k]).join(' / ')}.` : 'Nenhuma outra IA conectada tem cota agora.';
     const when = untilText(until);
     vscode.window.showInformationMessage(`${QUOTA_NAME[key]} sem cota${when ? `, volta ${when}` : ''}. ${next}`, 'Ver uso').then((pick) => {
       if (pick === 'Ver uso') vscode.commands.executeCommand('apotheosys.usage');
@@ -6637,11 +6758,11 @@ class ApotheosysProvider {
     return true;
   }
 
-  handoffText(userText) {
-    if (!this.handoff) return '';
+  handoffText(userText, handoff = this.handoff) {
+    if (!handoff) return '';
     // sessão renovada: o pacote é montado agora, com o Estado vivo já atualizado e a busca no
     // Livro feita com o pedido atual
-    if (this.handoff.rotate) {
+    if (handoff.rotate) {
       const led = this.ledger();
       let pack = '';
       try {
@@ -6651,15 +6772,15 @@ class ApotheosysProvider {
       }
       if (pack) {
         return (
-          `[Apotheosys: ${this.handoff.intro}. O histórico completo desta conversa está no Livro da conversa: ` +
+          `[Apotheosys: ${handoff.intro}. O histórico completo desta conversa está no Livro da conversa: ` +
           'use conversa_buscar, conversa_ler e conversa_arquivo só se o pedido depender de algo que não está abaixo. ' +
           'Não peça ao usuário para repetir o que está no Livro.]\n\n' +
           `${pack}\n\n[Mensagem atual do usuário:]`
         );
       }
     }
-    if (this.handoff.summary) {
-      return `[Apotheosys: ${this.handoff.intro}.]\n\n${this.handoff.summary}\n\n[Mensagem atual do usuário:]`;
+    if (handoff.summary) {
+      return `[Apotheosys: ${handoff.intro}.]\n\n${handoff.summary}\n\n[Mensagem atual do usuário:]`;
     }
     if (!this.transcript.length) return '';
     const MAX = 12000;
@@ -6672,7 +6793,7 @@ class ApotheosysProvider {
       size += s.length;
     }
     return (
-      `[Apotheosys: ${this.handoff.intro}. ` +
+      `[Apotheosys: ${handoff.intro}. ` +
       `Abaixo está o que foi conversado até agora. Continue de onde parou, sem repetir o que já foi feito.]\n\n${lines.join('\n\n')}\n\n[Mensagem atual do usuário:]`
     );
   }
@@ -7064,16 +7185,19 @@ class ApotheosysProvider {
   }
 
   onDelegatedAgent(event) {
-    if ((!this.turnRunning && !this.autoTurn) || (this.turnAgentStarted && event.startedAt < this.turnAgentStarted)) return;
+    const active = this.turnRunning || this.autoTurn;
+    if (active && this.turnAgentStarted && event.startedAt < this.turnAgentStarted) return;
     const matching = [...this.agentLog.values()].reverse().find((agent) =>
       agent.bridgeJob === event.id || (!agent.bridgeJob && this.turnAgentIds?.has(agent.id) &&
         agent.nativePromptKey === event.promptKey && agent.engine === event.kind));
+    if (!active && (!matching || event.status === 'in_progress')) return;
     const id = matching?.id || `bridge:${event.id}`;
     if (event.status === 'delivered') {
       if (matching) matching.bridgeDelivered = true;
       return;
     }
     const heartbeat = event.status === 'in_progress';
+    if (heartbeat && matching && matching.status !== 'running') return;
     if (matching && heartbeat) {
       matching.bridgeHeartbeat = event.at;
       if (matching.bridgeJob && !event.activity) return;
@@ -7090,6 +7214,10 @@ class ApotheosysProvider {
       entry.bridgeJob = event.id;
       entry.bridgeHeartbeat = heartbeat ? event.at : 0;
       if (event.result) entry.bridgeResult = event.result;
+    }
+    if (event.status === 'failed' && event.quota && /^(claude|gemini|gpt|agy3p)$/.test(event.quota.key)) {
+      this.onSubagentLimit([{ id: `bridge:${event.id}`, role: entry?.role || event.title || event.kind,
+        status: 'failed', limit: true, quotaKey: event.quota.key, resetAt: event.quota.resetAt, failedAt: event.at }]);
     }
   }
 
@@ -7293,6 +7421,7 @@ class ApotheosysProvider {
     this.turnRunning = true;
     this.activeRequest = request;
     this.cancelPending = false;
+    this.subagentQuotaInterrupt = null;
     this.gateHint = null;
     this.gateEngine = null;
     this.turnFiles = new Set();
@@ -7393,6 +7522,7 @@ class ApotheosysProvider {
       const focusedDir = relative && relative !== '.' && !/^[a-z]+:/i.test(relative) ? verificationRoots(cwd, [{ path: relative }])[0] : null;
       const focusedMap = focusedDir && focusedDir !== cwd ? buildRepoMap(focusedDir) : null;
       this.lastRepoMap = kbCwd ? focusedMap || buildRepoMap(kbCwd) : null;
+      const environment = await projectEnvironmentNote(focusedDir || cwd, { project: Boolean(kbCwd), projectRoot: kbCwd });
       const matchedMemories = this.memoryMatches(text);
       const repoMapSummary = this.lastRepoMap ? `${this.lastRepoMap.name} (${this.lastRepoMap.sizeTier}, ~${this.lastRepoMap.approxFiles} arquivos)` : '';
       this.turnAudit = {
@@ -7405,6 +7535,8 @@ class ApotheosysProvider {
       this.postContextStats();
 
       let res;
+      let turnBlocks;
+      let turnRunner;
       let resumedOnce = false;
       let failovers = 0;
       let accountRotations = 0;
@@ -7430,10 +7562,11 @@ class ApotheosysProvider {
           engine = this.engine;
         }
         if (!engine) throw new Error('Nenhuma IA disponível agora.');
+        turnRunner = engine;
         if (!this.engineUsesModelPolicy(engine)) throw new Error('A trava de modelos mudou durante a preparação. Envie o pedido novamente para aplicar as permissões atuais.');
         const blocks = [...this.buildPrompt(text, false, images), ...request.editorBlocks.map((block) =>
           block.type === 'resource' ? { ...block, resource: { ...block.resource } } : block)];
-        const notes = [];
+        const notes = [environment];
         if (this._activeChannelNote) {
           notes.push(this._activeChannelNote);
         }
@@ -7474,6 +7607,8 @@ class ApotheosysProvider {
             if (b.type === 'resource' && !/^[a-z]+:/i.test(b.resource.uri)) b.resource.uri = vscode.Uri.file(path.join(workspaceCwd(), b.resource.uri)).toString();
           });
         }
+        turnBlocks = blocks;
+        if (this.subagentQuotaInterrupt) break;
         this.turnText = '';
         try {
           const stickTo = engine.kind !== 'unified' ? null : opts && opts.agentFollowUp ? engine.lastEngine : this.gateEngine;
@@ -7484,6 +7619,7 @@ class ApotheosysProvider {
           this.steerNote = null;
           break;
         } catch (e) {
+          if (this.subagentQuotaInterrupt) break;
           if (engine.kind === 'unified') throw e;
           if (!resumedOnce && this.resumedFrom && /(conversation|session).*(not found|no longer|invalid|exist)|no conversation found|encerrou \((?!fechado)/i.test(e.message)) {
             resumedOnce = true;
@@ -7536,7 +7672,7 @@ class ApotheosysProvider {
           }
         }
       }
-      res = await this.finishDelegatedTurn(this.engine, res);
+      res = await this.finishTurnAfterSubagentQuota(turnRunner || this.engine, res, turnBlocks, text);
       wasCancelled = !!(res && res.stopReason === 'cancelled');
       hadError = res?.stopReason === 'error';
       this.lastTurnStop = (res && res.stopReason) || null;
@@ -7660,6 +7796,7 @@ class ApotheosysProvider {
       clearInterval(agentWatch);
       this.turnRunning = false;
       this.activeRequest = null;
+      this.subagentQuotaInterrupt = null;
       this.cancelPending = false;
       if (this.session && this.session.paused && this.engine) {
         // After the interrupted turn has settled, stop its MCP/process tree too.

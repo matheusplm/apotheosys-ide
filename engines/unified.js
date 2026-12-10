@@ -427,7 +427,7 @@ class UnifiedEngine {
   }
 
   async prompt(blocks, opts) {
-    const r = await this.run({ prompt: blocks, stickTo: opts && opts.stickTo });
+    const r = await this.run({ prompt: blocks, stickTo: opts?.stickTo, onlyEngine: opts?.onlyEngine });
     return { stopReason: r.stopReason, usage: r.usage, engine: r.engine };
   }
 
@@ -438,7 +438,9 @@ class UnifiedEngine {
     const blocks = Array.isArray(r.prompt) ? r.prompt : [{ type: 'text', text: String(r.prompt == null ? '' : r.prompt) }];
     const userText = routingText(blocks);
     const plan = this.plan(userText, r.stickTo || null);
-    if (!plan.order.length) {
+    const order = r.onlyEngine ? plan.order.filter(step => step.engine === r.onlyEngine) : plan.order;
+    if (r.onlyEngine && !order.length) throw new Error('A IA escolhida para retomar ficou indisponível.');
+    if (!order.length) {
       const allLimit = plan.available.length > 0 && plan.available.every(id => this.unavailableReason(id) === 'limite de uso');
       const err = new Error(allLimit ? 'Todas as IAs conectadas atingiram o limite de uso agora.' :
         plan.available.length ? 'As IAs conectadas estão temporariamente indisponíveis. Tente novamente em instantes.' : 'Nenhuma IA conectada para o modo unificado.');
@@ -457,7 +459,7 @@ class UnifiedEngine {
     let lastErr = null;
     this.lastTier = plan.tier;
     try {
-      for (const step of plan.order) {
+      for (const step of order) {
         if (ctrl.signal.aborted || turn.tried.length >= 2) break;
         const id = step.engine;
         const prev = turn.tried[turn.tried.length - 1];

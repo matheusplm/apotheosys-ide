@@ -9,7 +9,7 @@ import routing from '../engines/unified.js';
 const { policy: modelLimits, catalog: modelCatalog } = modelPolicy.fromEnv();
 const geminiCatalog = modelCatalog.filter(c => /^gemini:gemini/i.test(c.value));
 const allowedTiers = routing.modelsFromChoices(modelPolicy.filterChoices(geminiCatalog, modelLimits, 'gemini')).agy;
-import { serve, runChild, resolveCwd, safeOption, delegationTimeout, delegationTimeLeft, MAX_TIMEOUT_S, accessLevel, validAddDirs, proc, text, conversationContext, CONTEXT_PARAM, ESCALATE_TAIL, ESCALATE_PARAM, escalationRequest, escalatedPrompt, prefixed, commitContext, capReply, recordUsage, contextWanted, CLI_RESTRICT } from "./lib/server.mjs";
+import { serve, runChild, resolveCwd, safeOption, delegationTimeout, delegationTimeLeft, MAX_TIMEOUT_S, accessLevel, validAddDirs, proc, text, quotaError, conversationContext, executionEnvironment, CONTEXT_PARAM, ESCALATE_TAIL, ESCALATE_PARAM, escalationRequest, escalatedPrompt, prefixed, commitContext, capReply, recordUsage, contextWanted, CLI_RESTRICT } from "./lib/server.mjs";
 
 const AGY =
   process.env.AGY_PATH ||
@@ -177,7 +177,7 @@ function writeSettingsFile(denyRules, allowRules) {
 
 async function askGemini(a, ctx) {
   if (!a.prompt || typeof a.prompt !== "string") return text("Falta o 'prompt'.", true);
-  if (limitUntil > Date.now()) return text(limitMessage(), true);
+  if (limitUntil > Date.now()) return quotaError(limitMessage(), 'gemini', limitUntil);
   const cwd = resolveCwd(a.cwd);
   let model = safeOption(a.model, "model");
   let effort = safeOption(a.effort, "effort");
@@ -241,6 +241,7 @@ async function askGemini(a, ctx) {
     else if (restrictedModels) settingsFile = writeSettingsFile(['invoke_subagent(*)'], []);
     const convKey = conversationKey(cwd, mode, model);
     const prev = reusable(convKey, a.nova_conversa === true);
+    const environment = await executionEnvironment(cwd);
     // montado a cada tentativa: numa conversa nova (ou que não reabriu) o contexto vai inteiro
     const bodyFor = (conversation) => {
       const context = conversationContext(convKey, { fresh: !conversation, enabled: contextWanted(a) });
@@ -249,6 +250,7 @@ async function askGemini(a, ctx) {
         guard +
         context +
         a.prompt +
+        environment +
         (downgraded ? "\n\n[O usuario nao liberou edicao agora: so leia e proponha.]" : "") +
         (nextUp ? ESCALATE_TAIL : "") +
         "\n\nNo final, responda de forma enxuta: RESUMO (ate 8 linhas, com caminhos e linhas quando citar codigo) · ARQUIVOS alterados · PENDENCIAS.";
@@ -298,7 +300,7 @@ async function askGemini(a, ctx) {
     if (LIMIT.test(limitSource)) {
       limitUntil = Date.now() + LIMIT_COOLDOWN_MS;
       limitDetail = limitLine(limitSource);
-      return text(`${limitMessage()}${out ? `\n\nO que veio antes do limite:\n${out}` : ""}`, true);
+      return quotaError(`${limitMessage()}${out ? `\n\nO que veio antes do limite:\n${out}` : ""}`, 'gemini', limitUntil);
     }
     const modeOff = all.match(MODE_UNAVAILABLE);
     const modeNote = modeOff ? `[O agy avisou que o modo "${modeOff[1]}" não existe nesta conta e rodou no modo padrão.]\n\n` : "";
