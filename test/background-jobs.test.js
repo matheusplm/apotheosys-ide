@@ -80,13 +80,15 @@ function session(env) {
 function setup() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'apo-bg-'));
   const log = path.join(dir, 'log.txt');
+  const events = path.join(dir, 'agents.jsonl');
   fs.writeFileSync(log, '');
-  const env = { CLAUDE_PATH: fakeClaude(dir), APO_CWD: dir, APO_ACCESS: 'full', FAKE_LOG: log, APO_CONTEXT_FILE: '', APO_CALL_DEADLINE_S: '5' };
-  return { dir, log, env };
+  const env = { CLAUDE_PATH: fakeClaude(dir), APO_CWD: dir, APO_ACCESS: 'full', FAKE_LOG: log, APO_CONTEXT_FILE: '', APO_CALL_DEADLINE_S: '5', APO_DELEGATION_EVENTS_FILE: events };
+  return { dir, log, env, events };
 }
 
 test('ask_*: passou do prazo de quem chama, segue em segundo plano e ask_status entrega o resultado', async () => {
-  const { dir, log, env } = setup();
+  const { dir, env, events } = setup();
+  const timeline = () => fs.readFileSync(events, 'utf8').trim().split('\n').map((event) => JSON.parse(event));
   const s = session(env);
   try {
     assert.ok((await s.tools()).includes('ask_status'));
@@ -100,6 +102,7 @@ test('ask_*: passou do prazo de quem chama, segue em segundo plano e ask_status 
     assert.equal(slow.isError, false);
     const id = /TAREFA EM SEGUNDO PLANO: (\S+)\]/.exec(slow.text)[1];
     assert.match(slow.text, /NÃO foi interrompido/);
+    assert.deepEqual(timeline().map((e) => e.status), ['in_progress']);
 
     let r;
     for (let i = 0; i < 10; i++) {
@@ -108,6 +111,10 @@ test('ask_*: passou do prazo de quem chama, segue em segundo plano e ask_status 
     }
     assert.match(r.text, new RegExp(`^\\[tarefa ${id} terminou em \\d+s\\]`));
     assert.match(r.text, /RESUMO: pronto depois de 9000/);
+    const history = timeline();
+    assert.deepEqual(history.map((e) => e.status), ['in_progress', 'completed', 'delivered']);
+    assert.equal(new Set(history.map((e) => e.id)).size, 1);
+    assert.match(history[1].result, /RESUMO: pronto depois de 9000/);
     // entregue uma vez só
     assert.equal((await s.call('ask_status', { tarefa: id })).isError, true);
   } finally {

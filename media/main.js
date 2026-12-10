@@ -117,7 +117,6 @@
   let replaying = false;
   let subLimits = null;
   let pendingTurn = null;
-  let pendingTimer = null;
   let bgRunning = 0;
   let queue = [];
   let worktrees = [];
@@ -370,8 +369,6 @@
   function reset(isLoading, opts) {
     const keepDraft = !!(opts && opts.keepDraft);
     finalizeCur();
-    clearTimeout(pendingTimer);
-    pendingTimer = null;
     pendingTurn = null;
     dirty.clear();
     flowMgr.reset();
@@ -503,7 +500,7 @@
     if (file) b.appendChild(el('div', 'user-file', ICON_FILE + esc(file)));
     if (typeof images === 'number' && images) b.appendChild(el('div', 'user-file', `${images} ${images === 1 ? 'imagem' : 'imagens'}`));
     b._text = text;
-    finalizePending();
+    finalizePending('interrupted');
     finalizeCur();
     turn = cur = null;
     turnStartedAt = Date.now();
@@ -514,10 +511,7 @@
   }
 
   function ensureTurn() {
-    if (!turn && pendingTurn && !busy) {
-      turn = pendingTurn;
-      flowMgr.subagentsReturned(turn._flow);
-    }
+    if (!turn && pendingTurn && !busy) turn = pendingTurn;
     if (!turn) {
       turn = add(el('div', 'turn'));
       lastTurnEl = turn;
@@ -550,7 +544,7 @@
   }
 
   const KIND = { read: 'Ler', edit: 'Editar', delete: 'Apagar', move: 'Mover', search: 'Buscar', execute: 'Terminal', think: 'Pensar', fetch: 'Web', switch_mode: 'Modo', agent: 'Agente', gemini: 'Gemini', claude: 'Claude', gpt: 'GPT', other: 'Ferramenta' };
-  const STATUS = { pending: 'aguardando', in_progress: 'rodando', completed: 'feito', failed: 'falhou', interrupted: 'interrompido' };
+  const STATUS = { pending: 'aguardando', in_progress: 'rodando', completed: 'feito', failed: 'falhou', interrupted: 'interrompido', stopped: 'encerrado', cancelled: 'encerrado' };
 
   function fileLink(p, line) {
     const a = el('a', 'loc', ICON_FILE + esc(basename(p)) + (line ? ':' + esc(line) : ''));
@@ -623,7 +617,16 @@
         sub = el('div', 'sub');
         n.insertBefore(sub, n.querySelector('.tool-body'));
       }
-      sub.textContent = `${t.sub.count} ${t.sub.count === 1 ? 'ação' : 'ações'} · ${KIND[t.sub.kind] || 'Ferramenta'}: ${cleanTitle(t.sub.title)}`;
+      const count = t.sub.count ? `${t.sub.count} ${t.sub.count === 1 ? 'ação' : 'ações'} · ` : '';
+      sub.textContent = `${count}${KIND[t.sub.kind] || 'Ferramenta'} · ${cleanTitle(t.sub.title)}`;
+      let steps = n.querySelector('.agent-steps');
+      if (!steps) {
+        steps = el('ol', 'agent-steps');
+        sub.after(steps);
+      }
+      steps.replaceChildren(...t.sub.history.map((step) =>
+        el('li', '', esc(`${KIND[step.kind] || 'Ferramenta'} · ${cleanTitle(step.title)}`)),
+      ));
     }
     const body = n.querySelector('.tool-body');
     const cmd = commandOf(d);
@@ -807,12 +810,19 @@
       tools.set(u.toolCallId, t);
       if (!AGENT_KINDS[u.kind]) appendTool(node, u.kind || 'other');
     }
+    const activity = u.subActivity || (u.agentStats?.activity && { kind: u.kind || t.data.kind || 'agent', title: u.agentStats.activity });
+    if (activity?.title) {
+      const { kind, title } = activity;
+      const history = t.sub?.history || [];
+      const last = history[history.length - 1];
+      if (!last || last.kind !== kind || last.title !== title) history.push({ kind, title });
+      t.sub = { count: (t.sub?.count || 0) + Number(!!u.subActivity), kind, title,
+        lastAt: u.agentStats?.lastProgressAt || u.at || Date.now(), history: history.slice(-15) };
+    }
     Object.keys(u).forEach((k) => {
-      if (k === 'subActivity') {
-        t.sub = { count: ((t.sub && t.sub.count) || 0) + 1, kind: u.subActivity.kind, title: u.subActivity.title };
-      } else if (k === 'agentStats') {
+      if (k === 'agentStats') {
         t.data.agentStats = { ...(t.data.agentStats || {}), ...u.agentStats };
-      } else if (u[k] !== undefined && u[k] !== null && k !== 'sessionUpdate') {
+      } else if (u[k] !== undefined && u[k] !== null && k !== 'sessionUpdate' && k !== 'subActivity') {
         t.data[k] = u[k];
       }
     });
@@ -826,26 +836,22 @@
     }
     renderTool(t);
     if (AGENT_KINDS[t.data.kind]) flowMgr.agentNode(t, u.toolCallId);
+    finalizePending();
     const grp = t.node.parentElement && t.node.parentElement.classList.contains('tg-body') ? t.node.parentElement.parentElement : null;
     if (grp) updateToolGroup(grp);
     scroll();
   }
 
-  function bumpPending() {
-    clearTimeout(pendingTimer);
-    pendingTimer = setTimeout(finalizePending, 6000);
-  }
-
-  function finalizePending() {
-    clearTimeout(pendingTimer);
-    pendingTimer = null;
+  function finalizePending(reason) {
     if (!pendingTurn) return;
     const t = pendingTurn;
-    pendingTurn = null;
-    if (t._flow) {
-      flowMgr.subagentsReturned(t._flow);
-      flowMgr.finishFlow(t._flow, 'end_turn');
+    const running = flowMgr.runningCount(t._flow);
+    if (!reason && running) {
+      flowMgr.setWaiting(t._flow, running);
+      return;
     }
+    pendingTurn = null;
+    flowMgr.finishFlow(t._flow, reason || 'end_turn');
     if (turn === t) {
       finalizeCur();
       turn = cur = null;
@@ -1247,11 +1253,9 @@
       if (!flowMgr.agentCount(f) && !f.gated) {
         flowMgr.removeFlow(f);
         turn._flow = null;
-      } else if (flowMgr.hasAsyncRunning(f) && stopReason !== 'cancelled' && stopReason !== 'error') {
-        f.waiting = true;
-        flowMgr.rootPhase(f);
+      } else if (flowMgr.runningCount(f) && (!stopReason || stopReason === 'end_turn')) {
+        flowMgr.setWaiting(f, flowMgr.runningCount(f));
         pendingTurn = turn;
-        bumpPending();
       } else {
         flowMgr.finishFlow(f, stopReason, m.usage && m.usage.durationMs);
       }
@@ -2012,7 +2016,6 @@
       return;
     }
     markEngine(u);
-    if (pendingTurn && !busy && !/usage_update|available_commands_update|config_option_update|current_mode_update/.test(u.sessionUpdate)) bumpPending();
     switch (u.sessionUpdate) {
       case 'agent_message_chunk':
         return chunk('text', u.content);
@@ -2031,6 +2034,12 @@
       case 'tool_call':
       case 'tool_call_update':
         return toolCall(u);
+      case 'agent_wait': {
+        const t = ensureTurn();
+        flowMgr.setWaiting(t._flow || flowMgr.createFlow(), u.pending || 0, !!u.synthesizing);
+        renderWorking();
+        return;
+      }
       case 'gate_status': {
         const t = ensureTurn();
         flowMgr.gate(t._flow || flowMgr.createFlow(), u);
@@ -2067,6 +2076,7 @@
         return;
       case 'subagents_status':
         flowMgr.applySubagents(u.list);
+        finalizePending();
         return;
       case 'rate_limits':
         usage.limits = { ...(usage.limits || {}), ...(u.windows || {}) };
@@ -2104,7 +2114,8 @@
     }
     timeEl.textContent = busy && busySince ? fmtDur(Date.now() - busySince) : '';
     const waitingPerm = busy && !!msgs.querySelector('.perm:not(.done)');
-    const stalled = !waitingPerm && !verificationActive && stalledFor();
+    const flow = turn?._flow;
+    const stalled = !waitingPerm && !verificationActive && !flow?.waiting && stalledFor();
     const state = busy ? (waitingPerm ? 'waiting' : stalled ? 'stalled' : 'working') : bgRunning ? 'bg' : doneInfo ? doneInfo.state : '';
     working.dataset.state = state;
     working.classList.remove('done', 'stopped', 'error');
@@ -2127,6 +2138,10 @@
         ? 'Esperando você: aprovar permissão'
         : verificationActive
         ? 'Executando verificações'
+        : flow?.waiting
+        ? `Aguardando ${flow.waiting} ${flow.waiting === 1 ? 'agente' : 'agentes'}`
+        : flow?.synthesizing
+        ? 'Sintetizando os resultados'
         : stalled
         ? `Sem sinal da IA há ${Math.floor(stalled / 60000)} min`
         : 'Trabalhando';
@@ -3480,7 +3495,7 @@
         restoreScrollForActive();
         return;
       }
-      finalizePending();
+      finalizePending('interrupted');
       // o último pedido não chegou ao fim (sem turnEnd): a conversa foi fechada no meio. Nada continua
       // rodando; o que estava "rodando" fica como interrompido e o chat diz por quê.
       if (turn) markUnfinished(turn);

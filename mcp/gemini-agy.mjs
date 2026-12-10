@@ -9,12 +9,12 @@ import routing from '../engines/unified.js';
 const { policy: modelLimits, catalog: modelCatalog } = modelPolicy.fromEnv();
 const geminiCatalog = modelCatalog.filter(c => /^gemini:gemini/i.test(c.value));
 const allowedTiers = routing.modelsFromChoices(modelPolicy.filterChoices(geminiCatalog, modelLimits, 'gemini')).agy;
-import { serve, runChild, resolveCwd, safeOption, clampTimeout, accessLevel, validAddDirs, proc, text, conversationContext, CONTEXT_PARAM, ESCALATE_TAIL, ESCALATE_PARAM, escalationRequest, escalatedPrompt, prefixed, commitContext, capReply, recordUsage, contextWanted, CLI_RESTRICT } from "./lib/server.mjs";
+import { serve, runChild, resolveCwd, safeOption, delegationTimeout, delegationTimeLeft, MAX_TIMEOUT_S, accessLevel, validAddDirs, proc, text, conversationContext, CONTEXT_PARAM, ESCALATE_TAIL, ESCALATE_PARAM, escalationRequest, escalatedPrompt, prefixed, commitContext, capReply, recordUsage, contextWanted, CLI_RESTRICT } from "./lib/server.mjs";
 
 const AGY =
   process.env.AGY_PATH ||
   (process.env.LOCALAPPDATA && existsSync(join(process.env.LOCALAPPDATA, "agy", "bin", "agy.exe")) ? join(process.env.LOCALAPPDATA, "agy", "bin", "agy.exe") : "agy");
-const DEFAULT_TIMEOUT_S = clampTimeout(process.env.AGY_TIMEOUT_S, CLI_RESTRICT ? 600 : 3600);
+const DEFAULT_TIMEOUT_S = delegationTimeout(process.env.AGY_TIMEOUT_S, 600);
 const MAX_ARG = 4000;
 const LIMIT = /usage limit|rate.?limit|limit (reached|exceeded)|reached your|hit your (usage |rate )?limit|quota (exceeded|exhausted|reached)|exceeded (your |the )?(current )?quota|(usage|credits?) exhausted|resource_exhausted|(status|http|error|code)\W{0,3}429|429 too many|too many requests|out of (credits|usage)/i;
 // "auto" pula todas as permissões do agy (inclusive terminal), então só com acesso total:
@@ -126,7 +126,7 @@ const TOOLS = [
         },
         ...CONTEXT_PARAM,
         ...ESCALATE_PARAM,
-        timeout_seconds: { type: "number", description: `Limite de tempo (maximo 3600). Padrao: ${DEFAULT_TIMEOUT_S}.` },
+        timeout_seconds: { type: "number", description: `Limite em segundos. Padrão: ${DEFAULT_TIMEOUT_S}. Máximo: ${MAX_TIMEOUT_S}, sujeito ao orçamento do chat.` },
       },
       required: ["prompt"],
     },
@@ -209,7 +209,9 @@ async function askGemini(a, ctx) {
       nextUp = selected.model === model && selected.effort === effort ? null : { ...nextUp, ...selected };
     } catch { nextUp = null; }
   }
-  const timeout = clampTimeout(a.timeout_seconds, DEFAULT_TIMEOUT_S);
+  const timeout = delegationTimeout(a.timeout_seconds, DEFAULT_TIMEOUT_S);
+  const timeLeft = delegationTimeLeft(ctx, timeout);
+  if (!timeLeft()) return text(`Tempo esgotado (${timeout}s).`, true);
   const access = accessLevel();
   const allowed = ALLOWED_MODES[access] || ["plan"];
   const rawMode = a.mode || "plan";
@@ -261,22 +263,22 @@ async function askGemini(a, ctx) {
       return body;
     };
     const run = (conversation) =>
-      runChild(AGY, agyArgs({ mode, access, sandboxCommands: sandboxed, body: bodyFor(conversation), timeout, model, effort, addDirs: validAddDirs(), settingsFile, cwd, conversation }), {
+      runChild(AGY, agyArgs({ mode, access, sandboxCommands: sandboxed, body: bodyFor(conversation), timeout: Math.max(1, Math.ceil(timeLeft() / 1000)), model, effort, addDirs: validAddDirs(), settingsFile, cwd, conversation }), {
         cwd,
-        timeoutMs: (timeout + 30) * 1000,
+        timeoutMs: Math.max(1, timeLeft()),
         ctx,
       });
     ctx.progress(prev ? "Gemini trabalhando (continuando a conversa)" : "Gemini trabalhando");
     let r = await run(prev && prev.id);
     let resumed = !!prev;
     // conversa antiga sumiu ou não abre: recomeça uma vez do zero em vez de falhar
-    if (prev && !r.cancelled && !r.timedOut && !r.spawnError && (r.code !== 0 || !parseJsonResult(r.out)) && !LIMIT.test(`${r.out}\n${r.err}`)) {
+    if (prev && timeLeft() >= 1000 && !r.cancelled && !r.timedOut && !r.spawnError && (r.code !== 0 || !parseJsonResult(r.out)) && !LIMIT.test(`${r.out}\n${r.err}`)) {
       conversations.delete(convKey);
       resumed = false;
       r = await run(null);
     }
     if (r.cancelled) return text("Cancelado.", true);
-    if (r.timedOut) return text(`Tempo esgotado (${timeout + 30}s).\n${r.out}\n${r.err}`.trim(), true);
+    if (r.timedOut) return text(`Tempo esgotado (${timeout}s).\n${r.out}\n${r.err}`.trim(), true);
     if (r.spawnError) return text(`Falha ao iniciar o agy (${AGY}): ${r.err}`, true);
     const json = parseJsonResult(r.out);
     if (json && json.usage) {

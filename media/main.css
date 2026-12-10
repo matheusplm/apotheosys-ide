@@ -360,6 +360,17 @@ th {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.agent-steps {
+  max-height: 180px;
+  margin: 2px 12px 8px 22px;
+  padding-left: 18px;
+  overflow: auto;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.tool:not(.open) .agent-steps {
+  display: none;
+}
 .opt-orchestrator,
 .opt-autonomy {
   color: var(--fg);
@@ -1609,6 +1620,9 @@ a.loc {
 }
 .flow-detail .tool {
   margin-top: 8px;
+}
+.fnode.st-partial {
+  border-color: var(--vscode-editorWarning-foreground, #d7ba7d);
 }
 .flow-detail .tool[hidden] {
   display: none;

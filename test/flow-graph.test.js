@@ -35,7 +35,8 @@ function fakeEl() {
 
 function loadFlow() {
   const win = {};
-  const ctx = { window: win, ResizeObserver: class { observe() {} disconnect() {} unobserve() {} }, document: { createElement: fakeEl, createElementNS: fakeEl }, requestAnimationFrame: () => 0, cancelAnimationFrame() {}, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {}, console };
+  const frames = [];
+  const ctx = { window: win, ResizeObserver: class { observe() {} disconnect() {} unobserve() {} }, document: { createElement: fakeEl, createElementNS: fakeEl }, requestAnimationFrame: (fn) => frames.push(fn), cancelAnimationFrame() {}, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {}, console };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'media', 'chat', 'flow-graph.js'), 'utf8'), ctx);
   const turn = fakeEl();
   const mgr = win.ApoFlow.createFlowManager({
@@ -54,7 +55,7 @@ function loadFlow() {
     post() {},
   });
   turn._flow = mgr.createFlow('pedido');
-  return { mgr, f: turn._flow };
+  return { mgr, f: turn._flow, draw: () => { while (frames.length) frames.shift()(); } };
 }
 
 // como o chat junta as atualizações de uma ferramenta (main.js toolCall)
@@ -94,6 +95,24 @@ test('árvore reconhece root como orquestrador e agrupa agentes com pai desconhe
   assert.ok(f.rows.some(row=>['a','b','c','d'].every(id=>row.nodes.some(n=>n.id===id))));
 });
 
+test('arestas seguem os pais reais, inclusive quando o descendente chega primeiro', () => {
+  const { mgr, f, draw } = loadFlow();
+  const add = (id, parent, status = 'completed') => mgr.agentNode({
+    data: { kind: 'gpt', nativeAgent: true, nativeParentId: parent, status },
+    node: fakeEl(),
+  }, id);
+  add('neto', 'pai');
+  add('irmão', 'root', 'failed');
+  add('pai', 'root');
+  mgr.finishFlow(f, 'end_turn');
+  draw();
+  assert.deepEqual(Array.from(f.edges.keys()).sort(), [
+    'request>root', 'root>irmão', 'root>pai', 'pai>neto', 'neto>final', 'irmão>final',
+  ].sort());
+  assert.ok(f.nodes.get('neto').level > f.nodes.get('pai').level);
+  assert.equal(f.nodes.get('final').title, 'Resposta parcial');
+});
+
 test('desenho: agente em segundo plano do Claude segue rodando depois do fim da resposta até avisar que terminou', () => {
   const { mgr, f } = loadFlow();
   const t = { data: {}, node: fakeEl() };
@@ -105,15 +124,17 @@ test('desenho: agente em segundo plano do Claude segue rodando depois do fim da 
   const node = f.nodes.get('bg1');
   assert.equal(node.status, 'running');
   // fim da resposta do orquestrador: o chat espera e depois fecha o fluxo (finalizePending)
-  assert.equal(mgr.hasAsyncRunning(f), true);
-  mgr.subagentsReturned(f);
+  assert.equal(mgr.runningCount(f), 1);
   mgr.finishFlow(f, 'end_turn');
   assert.equal(node.status, 'running', 'não pode virar "concluído" com o agente rodando');
-  assert.equal(f.nodes.get('root').status, 'done');
+  assert.equal(f.nodes.get('root').status, 'running');
+  assert.equal(f.nodes.has('final'), false);
   // o aviso de conclusão do Claude Code (task_notification) fecha o nó
   update(t, { status: 'completed', agentStats: { toolUses: 12, durationMs: 90000 } });
   mgr.agentNode(t, 'bg1');
   assert.equal(node.status, 'done');
+  mgr.finishFlow(f, 'end_turn');
+  assert.equal(f.nodes.get('final').status, 'done');
 });
 
 test('desenho: subagente do Gemini (invoke_subagent) continua rodando até o leitor do agy dizer que voltou', () => {
@@ -124,7 +145,9 @@ test('desenho: subagente do Gemini (invoke_subagent) continua rodando até o lei
   update(t, { status: 'completed', asyncAgent: true });
   mgr.agentNode(t, 'g1');
   assert.equal(f.nodes.get('g1').status, 'running');
-  mgr.subagentsReturned(f);
+  mgr.finishFlow(f, 'end_turn');
+  assert.equal(f.nodes.has('final'), false);
+  mgr.applySubagents([{ id: 'native-1', role: '', status: 'done' }]);
   assert.equal(f.nodes.get('g1').status, 'done');
 });
 

@@ -29,6 +29,24 @@ function git(...a) {
 	return r.status === 0 ? r.stdout.trim() : '';
 }
 
+function smokeLinux(archive) {
+	const script = path.join(root, 'ide', 'scripts', 'smoke-linux.sh');
+	let executable = 'bash';
+	let args = [script, archive];
+	if (process.platform === 'win32') {
+		const toWslPath = (localPath) => {
+			const r = spawnSync('wsl.exe', ['--exec', 'wslpath', '-a', localPath.replace(/\\/g, '/')], { encoding: 'utf8' });
+			if (r.status !== 0 || !r.stdout?.trim()) fail('O teste da release Linux precisa de uma distribuição WSL disponível no Windows.');
+			return r.stdout.trim();
+		};
+		executable = 'wsl.exe';
+		args = ['--exec', 'bash', toWslPath(script), toWslPath(archive)];
+	}
+	console.log('\nTestando a Central e a extensão embutida no tarball Linux...');
+	const result = spawnSync(executable, args, { cwd: root, stdio: 'inherit' });
+	if (result.status !== 0) fail('O teste de interface do tarball Linux falhou. Confira a saída acima.');
+}
+
 function repoFromRemote() {
 	const url = git('remote', 'get-url', 'origin');
 	const m = /github\.com[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?$/.exec(url);
@@ -104,6 +122,7 @@ const auth = token();
 if (!auth) {
 	fail('Sem token do GitHub. Crie um token fine-grained com "Contents: Read and write" neste repositório e rode com GITHUB_TOKEN=... (ver docs/RELEASE.md).');
 }
+smokeLinux(path.join(dist, names.linux));
 const headers = { Authorization: `Bearer ${auth}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'apotheosys-release' };
 
 async function api(method, url, body) {

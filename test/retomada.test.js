@@ -25,7 +25,7 @@ test('diário: passos e agentes vão para o disco e a retomada diz o que não re
     st.agent('s1', { id: 'a2', activity: 'Edit assets/levels/02.json', files: ['assets/levels/02.json'] });
     st.flushDiary('s1', true);
     // outra "janela" (processo que já morreu) lê o que ficou no disco
-    const all = JSON.parse(fs.readFileSync(path.join(dir, 'inflight.json'), 'utf8'));
+    const all = new InflightStore(dir).read();
     const e = all.s1;
     assert.equal(e.cpId, 'cp-123');
     assert.deepEqual(e.steps, ['read: Read lib/levels.dart']);
@@ -39,7 +39,7 @@ test('diário: passos e agentes vão para o disco e a retomada diz o que não re
     st.start('s1', { text: 'outra coisa', cwd: dir });
     st.step('s1', 'execute: npm test');
     st.flushDiary('s1', true);
-    const again = JSON.parse(fs.readFileSync(path.join(dir, 'inflight.json'), 'utf8')).s1;
+    const again = new InflightStore(dir).read().s1;
     assert.deepEqual(again.steps, ['execute: npm test']);
     assert.deepEqual(again.agents, {});
     st.clear('s1');

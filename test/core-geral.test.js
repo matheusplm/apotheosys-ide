@@ -843,11 +843,12 @@ test('painel de agentes: invoke_subagent do Gemini não fica "rodando" para semp
   p.recordAgent({ ...call, status: 'in_progress' });
   assert.equal(p.agentLog.get('tc1').status, 'running');
   assert.equal(p.agentLog.get('tc1').model, 'flash');
-  // a chamada termina na hora ("subagente criado"): o registro dela sai, o subagente real assume
+  // A confirmação de criação mantém o registro até chegar a telemetria do subagente.
   p.recordAgent({ ...call, status: 'completed' });
-  assert.equal(p.agentLog.has('tc1'), false);
+  assert.equal(p.agentLog.get('tc1').status, 'running');
   // antes do transcript dizer o modelo, mostra o que o orquestrador pediu
   p.recordSubagents([{ id: 'conv-1', role: 'Icon Designer', type: 'image-generator', status: 'running', steps: 1 }]);
+  assert.equal(p.agentLog.has('tc1'), false);
   assert.equal(p.agentLog.get('sub:conv-1').model, 'pediu flash');
   p.recordSubagents([{ id: 'conv-1', role: 'Icon Designer', type: 'image-generator', status: 'done', steps: 6, model: 'Gemini 4 Hydrogen (High)' }]);
   const sub = p.agentLog.get('sub:conv-1');
@@ -1357,71 +1358,112 @@ test('atropelo: "enviar" com a IA ainda respondendo vai para a fila, não entra 
   assert.ok(posts.some((m) => m.type === 'busy' && m.busy === true));
 });
 
-test('regra: resposta que acaba com agente rodando segura o chat; quando eles terminam, a IA é chamada para juntar', async () => {
+function providerWithRunningAgents() {
   const p = Object.create(ApotheosysProvider.prototype);
   const posts = [];
   const prompts = [];
+  const engine = { prompt: async (blocks) => {
+    prompts.push(blocks[0].text);
+    return { stopReason: 'end_turn', usage: { input: 5 } };
+  } };
   Object.assign(p, {
-    busy: true,
-    turnRunning: false,
-    autoTurn: null,
-    agySubs: [{ id: 's1', role: 'Canais e Campanhas', status: 'running' }],
-    agentLog: new Map(),
+    busy: true, turnRunning: true, engine,
+    turnAgentIds: new Set(['bg1']),
+    agySubs: [{ id: 's1', role: 'Canais', status: 'running' }],
+    agentLog: new Map([['bg1', { id: 'bg1', role: 'Relatórios', background: true, status: 'running' }]]),
     runningAgents: new Map(),
     output: { appendLine() {} },
     post: (m) => posts.push(m),
     hub: { schedule() {} },
     subLimits: () => ({}),
     subWarned: new Set(),
-    prompt: async (text, a, l, i, opts) => prompts.push({ text, opts }),
+    saveSession() {},
+    stop() {
+      this.engine = null;
+      this.clearAgentHold();
+    },
   });
-  assert.equal(p.holdForAgents(), true);
-  assert.equal(p.busy, true, 'o chat tem que continuar ocupado');
-  assert.match(posts.pop().text, /Esperando o agente terminar/);
-  // subagente ainda rodando: nada acontece
-  p.onSubagents([{ id: 's1', role: 'Canais e Campanhas', status: 'running' }]);
-  assert.equal(p.agentHold.timer, null);
-  // terminou: espera uns segundos para a IA continuar sozinha; não continuou, a IDE chama
-  p.onSubagents([{ id: 's1', role: 'Canais e Campanhas', status: 'done' }]);
-  assert.ok(p.agentHold.timer);
-  p.releaseAgentHold();
-  assert.equal(prompts.length, 1);
-  assert.match(prompts[0].text, /todos os agentes que você lançou terminaram/);
-  assert.equal(p.agentHold, null);
+  return { p, engine, posts, prompts };
+}
 
-  // Claude: a IA continuou sozinha antes do tempo: a espera só é solta, sem chamar de novo
-  prompts.length = 0;
-  p.agySubs = [];
-  p.agentLog.set('bg1', { id: 'bg1', background: true, status: 'running' });
-  assert.equal(p.holdForAgents(), true);
-  p.agentLog.get('bg1').status = 'done';
-  p.checkAgentHold();
-  Object.assign(p, { turnText: '', clearIdleCompact() {}, clearPostTurnCompact() {} });
-  p.onAutonomousTurn({ sessionUpdate: 'autonomous_turn', phase: 'start' });
+test('síntese aguarda todos os agentes, agrega uso e conserva um único turno ativo', async () => {
+  const { p, engine, posts, prompts } = providerWithRunningAgents();
+  const finishing = p.finishDelegatedTurn(engine, { stopReason: 'end_turn', usage: { input: 10 } });
+  await Promise.resolve();
+  assert.equal(posts.at(-1).update.pending, 2);
+  assert.equal(p.busy, true);
+  assert.equal(p.turnRunning, true);
+
+  p.onSubagents([{ id: 's1', role: 'Canais', status: 'done' }]);
+  await Promise.resolve();
+  assert.equal(posts.at(-1).update.pending, 1);
+  assert.equal(prompts.length, 0);
+
+  p.recordAgent({ toolCallId: 'bg1', kind: 'agent', status: 'failed' });
+  const result = await finishing;
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /chegaram a um estado final/);
+  assert.equal(result.usage.input, 15);
+  assert.ok(posts.some((m) => m.update.synthesizing));
   assert.equal(p.agentHold, null);
-  p.releaseAgentHold();
+});
+
+test('Parar durante a espera encerra o transporte e não chama a síntese', async () => {
+  const { p, engine, prompts } = providerWithRunningAgents();
+  const finishing = p.finishDelegatedTurn(engine, { stopReason: 'end_turn' });
+  await Promise.resolve();
+  p.cancelLocalEngine();
+  assert.equal((await finishing).stopReason, 'cancelled');
+  assert.equal(p.engine, null);
+  assert.equal(p.agentHold, null);
   assert.equal(prompts.length, 0);
 });
 
-test('regra: Parar durante a espera encerra os agentes e libera o chat', () => {
-  const p = Object.create(ApotheosysProvider.prototype);
-  const killed = [];
-  const posts = [];
-  Object.assign(p, {
-    busy: true,
-    agySubs: [{ id: 's1', status: 'running' }, { id: 's2', status: 'done' }],
-    agentLog: new Map(),
-    output: { appendLine() {} },
-    post: (m) => posts.push(m),
-    killSubagent: async (id) => killed.push(id),
-    drainNext() {},
-  });
-  p.holdForAgents();
-  p.cancelLocalEngine();
-  assert.deepEqual(killed, ['s1']);
-  assert.equal(p.busy, false);
-  assert.equal(p.agentHold, null);
-  assert.ok(posts.some((m) => m.type === 'busy' && m.busy === false));
+test('cancelamentos de agentes já enfileirados são enviados durante a espera do próprio turno', async () => {
+  const { p, engine, prompts } = providerWithRunningAgents();
+  p.agentLog.clear();
+  p.agySubs.push({ id: 's2', role: 'Catálogo', status: 'running' });
+  p.pendingKills = new Set(['s1', 's2']);
+  let sent;
+  engine.killSubagent = async (subs) => {
+    sent = subs.map((sub) => sub.id);
+    p.onSubagents(subs.map((sub) => ({ ...sub, status: 'killed' })));
+    assert.deepEqual(prompts, []);
+    return { usage: { output: 2 } };
+  };
+  const finishing = p.finishDelegatedTurn(engine, { stopReason: 'end_turn' });
+  assert.deepEqual(sent, ['s1', 's2']);
+  const result = await finishing;
+  assert.equal(prompts.length, 1);
+  assert.equal(result.usage.output, 2);
+});
+
+test('perda do sinal de uma ponte termina o turno com erro, sem inventar conclusão', async () => {
+  const { p, engine, prompts } = providerWithRunningAgents();
+  p.agySubs = [];
+  p.agentLog.get('bg1').bridgeHeartbeat = Date.now() - 110000;
+  const finishing = p.finishDelegatedTurn(engine, { stopReason: 'end_turn' });
+  p.auditAgentProgress();
+  assert.equal((await finishing).stopReason, 'error');
+  assert.equal(p.agentLog.get('bg1').status, 'unconfirmed');
+  assert.deepEqual(prompts, []);
+});
+
+test('resultado em segundo plano que o líder não buscou chega à síntese', async () => {
+  const { p, engine, prompts } = providerWithRunningAgents();
+  p.agySubs = [];
+  p.agentLog.clear();
+  p.onUpdate = (source, update) => p.recordAgent(update);
+  const now = Date.now();
+  const event = { id: 'claude-job', kind: 'claude', title: 'Revisar caso de teste', at: now, startedAt: now - 1000 };
+  p.onDelegatedAgent({ ...event, status: 'in_progress' });
+  const finishing = p.finishDelegatedTurn(engine, { stopReason: 'end_turn' });
+  assert.equal(p.agentsRunning(), 1);
+  assert.deepEqual(prompts, []);
+  p.onDelegatedAgent({ ...event, status: 'completed', result: 'O caso de teste passou.' });
+  assert.equal((await finishing).stopReason, 'end_turn');
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /O caso de teste passou\./);
 });
 
 test('cota: subagente que cai sem cota para tudo na hora, sem chamar o orquestrador e sem segurar o chat', () => {
@@ -1445,12 +1487,13 @@ test('cota: subagente que cai sem cota para tudo na hora, sem chamar o orquestra
     subWarned: new Set(),
     engine: { cancel: () => cancelled++ },
     forceExhausted: (k, r, u) => forced.push({ k, u }),
+    saveSession() {},
     prompt: async (text) => prompts.push(text),
     drainNext: () => drained++,
   });
   const running = (id) => ({ id, role: id, status: 'running', steps: 90, startedAt: Date.now() - 11 * 60000 });
   p.agySubs = [running('Admin'), running('Tags'), running('Loja')];
-  assert.equal(p.holdForAgents(), true);
+  void p.holdForAgents();
   const resetAt = Math.floor(Date.now() / 1000) + 4 * 3600;
   p.onSubagents([
     { id: 'Admin', role: 'Admin', status: 'failed', limit: true, resetAt, model: 'Gemini 4 Carbon (High)' },

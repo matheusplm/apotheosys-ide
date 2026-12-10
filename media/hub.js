@@ -23,11 +23,13 @@
 
   const ST = { connected: 'conectado', disconnected: 'desconectado', missing: 'não instalado', checking: 'verificando…' };
   let lastHtml = '';
+  let reported = false;
 
   function render(s) {
     if (!s || typeof s !== 'object') return;
     const providers = Array.isArray(s.providers) ? s.providers : [];
     const recent = Array.isArray(s.recent) ? s.recent : [];
+    const count = (value) => s.overviewPending ? '…' : Number(value) || 0;
 
     let h = `<div class="hub-top"><img class="hub-logo" src="${esc(logo)}" alt="Logo do Apotheosys"><div class="hub-name"><b>Apotheosys</b><span>central de IAs</span></div></div>`;
     h += '<div class="hub-open-row"><button type="button" class="btn primary big" data-key="openChat" data-a="openChat">Abrir na lateral</button><button type="button" class="btn big" data-key="openEditor" data-a="openEditor" title="Abrir o chat como uma aba no meio do VS Code">Abrir no editor</button></div>';
@@ -86,17 +88,18 @@
     h +=
       '<div class="sec"><div class="sec-h">Atalhos</div><div class="shortcuts">' +
       `<button type="button" class="sc" data-key="newChat" data-a="newChat"><b>Nova conversa</b></button>` +
-      `<button type="button" class="sc" data-key="rules" data-a="rules"><b>Regras</b><span>${Number(s.rulesActive) || 0} ativas</span></button>` +
-      `<button type="button" class="sc" data-key="settings-memoria" data-a="settings" data-tab="memoria"><b>Memória e skills</b><span>${Number(s.memories) || 0} memórias · ${Number(s.skills) || 0} skills</span></button>` +
+      `<button type="button" class="sc" data-key="rules" data-a="rules"><b>Regras</b><span>${count(s.rulesActive)} ativas</span></button>` +
+      `<button type="button" class="sc" data-key="settings-memoria" data-a="settings" data-tab="memoria"><b>Memória e skills</b><span>${count(s.memories)} memórias · ${count(s.skills)} skills</span></button>` +
       `<button type="button" class="sc" data-key="settings-acesso" data-a="settings" data-tab="acesso"><b>Configurações</b><span>acesso, limites</span></button>` +
       '</div></div>';
 
     h += '<div class="sec"><div class="sec-h">Conversas<span class="grow"></span><button type="button" class="linkbtn" data-key="history" data-a="history">ver todas</button></div>';
-    if (!recent.length) h += '<div class="muted-line">As conversas aparecem aqui depois da primeira resposta.</div>';
+    if (s.overviewPending) h += '<div class="muted-line" role="status">Carregando conversas…</div>';
+    else if (!recent.length) h += '<div class="muted-line">As conversas aparecem aqui depois da primeira resposta.</div>';
     recent.forEach((r) => {
       const rid = esc(r.id);
       const turns = Number(r.turns) || 0;
-      h += `<button type="button" class="conv${r.current ? ' cur' : ''}" data-drag="session:${rid}" data-drag-label="${esc(r.title)}" data-key="conv-${rid}" data-a="openSession" data-id="${rid}"><span class="conv-t">${esc(r.title)}</span><span class="conv-m">${esc(r.when)} · ${turns} ${turns === 1 ? 'msg' : 'msgs'}${r.current ? ' · atual' : ''}</span></button>`;
+      h += `<button type="button" class="conv${r.current ? ' cur' : ''}" data-drag="session:${rid}" data-drag-label="${esc(r.title)}" data-key="conv-${rid}" data-a="openSession" data-id="${rid}"><span class="conv-t">${esc(r.title)}</span><span class="conv-m">${r.when ? esc(r.when) + ' · ' : ''}${turns} ${turns === 1 ? 'msg' : 'msgs'}${r.current ? ' · atual' : ''}</span></button>`;
     });
     h += '</div>';
 
@@ -184,7 +187,13 @@
   window.addEventListener('message', (ev) => {
     if (!ev.data || typeof ev.data !== 'object') return;
     // estado com "kind" é de uma seção (side.js), não da Central
-    if (ev.data.type === 'state' && !ev.data.kind) render(ev.data.state);
+    if (ev.data.type === 'state' && !ev.data.kind) {
+      render(ev.data.state);
+      if (!reported && ev.data.state && !ev.data.state.overviewPending) {
+        reported = true;
+        post({ type: 'stateRendered' });
+      }
+    }
   });
 
   post({ type: 'ready' });

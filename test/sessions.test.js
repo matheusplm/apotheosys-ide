@@ -76,3 +76,48 @@ test('respeita o teto de tamanho', () => {
   assert.ok(size <= 3 * 1024 * 1024, `ficou com ${size} bytes`);
   assert.ok(store.load(s.id).events.some((e) => e.type === 'user'));
 });
+
+test('48 turnos sobrevivem à compactação e registram qual versão participou da sessão', () => {
+  const dir = tmpDir();
+  const a = new SessionStore(dir, { version: '2.19.0' });
+  let s = a.create({ cwd: dir });
+  const fill = (store, start, end) => {
+    for (let i = start; i < end; i++) {
+      store.record(s, { type: 'user', text: `Pedido ${i}` });
+      store.record(s, { type: 'update', update: { sessionUpdate: 'tool_call', toolCallId: `t${i}`, title: 'ação'.repeat(41000) } });
+      store.record(s, { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Resposta ${i}` } } });
+      store.record(s, { type: 'turnEnd', stopReason: 'end_turn' });
+    }
+    store.save(s);
+  };
+  fill(a, 0, 24);
+  const b = new SessionStore(dir, { version: '2.20.0' });
+  s = b.load(s.id);
+  fill(b, 24, 48);
+  const saved = b.load(s.id);
+  const anchors = saved.events.filter((event) => event.type === 'user' || event.type === 'turnEnd');
+  assert.equal(anchors.length, 96);
+  assert.equal(saved.createdWithVersion, '2.19.0');
+  assert.deepEqual(anchors.map((e) => e.type), Array.from({ length: 48 }, () => ['user', 'turnEnd']).flat());
+  assert.deepEqual(anchors.map((e) => e.appVersion), [...Array(48).fill('2.19.0'), ...Array(48).fill('2.20.0')]);
+  assert.equal(saved.events.filter((event) => event.update?.sessionUpdate === 'agent_message_chunk').length, 48);
+});
+
+test('duas janelas com o índice aquecido enxergam as inclusões e exclusões da outra', () => {
+  const dir = tmpDir();
+  const a = new SessionStore(dir);
+  const b = new SessionStore(dir);
+  a.list();
+  b.list();
+  const add = (store, title) => {
+    const s = store.create({ cwd: dir, title });
+    store.record(s, { type: 'user', text: title });
+    store.save(s);
+    return s.id;
+  };
+  const first = add(a, 'primeira');
+  const second = add(b, 'segunda');
+  for (const store of [a, b]) assert.deepEqual(store.list().map((s) => s.id).sort(), [first, second].sort());
+  b.remove(first);
+  assert.deepEqual(a.list().map((s) => s.id), [second]);
+});

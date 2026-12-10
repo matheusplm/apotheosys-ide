@@ -80,6 +80,8 @@ node ide/scripts/publish-release.mjs --publish    # sobe e publica
 
 Sem `--publish`, os arquivos ficam no rascunho para você conferir no GitHub e publicar pelo botão **Publish release**.
 
+Antes de enviar o tarball Linux, o script extrai o pacote e testa a extensão embutida. O teste abre a Central, confirma que ela recebeu o estado e repete a checagem após reabri-la. No Windows, roda pela distribuição WSL padrão. No Linux, usa a sessão gráfica ou o `xvfb-run` se a máquina estiver sem tela. Para conferir o pacote localmente, execute `bash ide/scripts/smoke-linux.sh caminho-do-tarball` no Linux ou WSL.
+
 ### 6. Conferir
 
 - Uma versão estável aparece como **Latest** com os três arquivos. Quem usa a versão anterior recebe o aviso de atualização.

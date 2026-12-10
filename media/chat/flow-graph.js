@@ -120,7 +120,7 @@
       let subLabel = n.sub || '';
       if (n.tool) {
         if (n.status === 'running') {
-          subLabel = (n.subId && n.activity) ? n.activity : n.sub || 'em andamento';
+          subLabel = n.activity || n.sub || 'em andamento';
         } else if (n.status === 'done') {
           subLabel = n.sub && !n.subId ? `concluído · ${n.sub}` : 'concluído';
         } else if (n.status === 'stopped') {
@@ -142,10 +142,13 @@
       if (n.actions) parts.push(`${n.actions} ${n.subId ? (n.actions === 1 ? 'passo' : 'passos') : n.actions === 1 ? 'ação' : 'ações'}`);
       if (n.tokens) parts.push(`${deps.fmt(n.tokens)} ${n.subId ? 'de contexto' : 'tokens'}`);
       if (!n.final && !n.request && n.status !== 'idle' && n.status !== 'skipped') parts.push(fmtDuration((n.end || Date.now()) - n.start));
+      if (n.tool && n.status === 'running' && Date.now() - (n.lastProgress || n.start) >= 120000) {
+        parts.push(`sem atualização há ${fmtDuration(Date.now() - (n.lastProgress || n.start))}`);
+      }
       n.statsEl.textContent = parts.join(' · ');
       n.el.title =
         n.status === 'running' && n.activity
-          ? `Agora: ${n.activity}`
+          ? [n.sub, `Agora: ${n.activity}`].filter(Boolean).join('\n')
           : n.status === 'done' && n.tool
           ? `Concluído${n.sub ? ': ' + n.sub : ''}`
           : n.status === 'stopped' && n.tool
@@ -261,10 +264,12 @@
       const root = f.nodes.get('root');
       if (!root || root.status !== 'running') return;
       const agents = [...f.nodes.values()].filter((x) => x.tool);
-      root.sub = !agents.length
-        ? 'analisando o pedido'
+      root.sub = f.synthesizing
+        ? 'sintetizando os resultados'
         : f.waiting
-        ? 'esperando os subagentes voltarem'
+        ? `aguardando ${f.waiting} ${f.waiting === 1 ? 'agente' : 'agentes'}`
+        : !agents.length
+        ? 'analisando o pedido'
         : agents.some((x) => x.status === 'running')
         ? 'distribuindo e acompanhando'
         : 'juntando as respostas';
@@ -348,6 +353,8 @@
       const failed = agents.filter((n) => n.status === 'failed').length;
       const tokens = agents.reduce((a, n) => a + (n.tokens || 0), 0);
       const parts = [`${agents.length} ${agents.length === 1 ? 'agente' : 'agentes'}`];
+      if (f.synthesizing) parts.push('sintetizando');
+      else if (f.waiting) parts.push(`aguardando ${f.waiting}`);
       if (f.gated) parts.unshift('porta de entrada');
       if (running) parts.push(`${running} rodando`);
       if (done) parts.push(`${done} ${done === 1 ? 'concluído' : 'concluídos'}`);
@@ -446,26 +453,17 @@
       if (!t.fnode) {
         const curTurn = deps.getTurn();
         const f = (curTurn && curTurn._flow) || createFlow();
-        const last = f.rows[f.rows.length - 1];
-        const parallel = last && last.agents && last.nodes.some((n) => n.status === 'running');
-        const parentId = d.nativeParentId && f.nodes.has(d.nativeParentId) ? d.nativeParentId : null;
-        const node = makeNode(f, id, { status: 'running', eng: d.kind === 'agent' ? 'claude' : d.kind, tool: t, parentId });
-        const parentRow = parentId ? f.rows.findIndex(r => r.nodes.some(n => n.id === parentId)) : -1;
-        if (parentRow >= 0 && f.rows[parentRow + 1] && f.rows[parentRow + 1].agents) {
-          const row = f.rows[parentRow + 1];
-          row.el.appendChild(node.el); row.nodes.push(node); scheduleDraw(f);
-        } else if (parallel && !parentId) {
-          last.el.appendChild(node.el);
-          last.nodes.push(node);
-          scheduleDraw(f);
-        } else {
-          addRow(f, [node], true);
+        const node = makeNode(f, id, { status: 'running', eng: d.kind === 'agent' ? 'claude' : d.kind, tool: t });
+        placeAgent(f, node, d.nativeParentId);
+        for (const child of f.nodes.values()) {
+          if (child !== node && child.tool?.data.nativeParentId === id) placeAgent(f, child, id);
         }
         t.node.hidden = true;
         f.detail.appendChild(t.node);
         t.fnode = node;
       }
       const n = t.fnode;
+      if (d.nativeParentId && n.parentId !== d.nativeParentId && n.f.nodes.has(d.nativeParentId)) placeAgent(n.f, n, d.nativeParentId);
       if (n.subId) {
         paintNode(n);
         syncTimer();
@@ -475,8 +473,9 @@
       const s = d.agentStats || {};
       if (typeof ri.motivo === 'string' && ri.motivo.trim()) n.why = ri.motivo.trim().slice(0, 80);
       if (d.kind === 'agent') {
-        n.title = s.agentType || ri.subagent_type || 'agente';
-        n.sub = ri.description || deps.cleanTitle(d.title || '');
+        const role = s.agentType || ri.subagent_type || 'Agente';
+        n.title = d.asyncAgent ? role : ri.description || role;
+        n.sub = deps.cleanTitle((d.asyncAgent ? ri.description : ri.prompt) || d.title || '');
       } else if (d.kind === 'gemini') {
         n.title = 'Gemini';
         n.model = ri.model ? String(ri.model).replace(/^gemini-/, '') : '';
@@ -493,14 +492,15 @@
       n.actions = s.toolUses != null ? s.toolUses : (t.sub && t.sub.count) || 0;
       if (s.startedAt) n.start = s.startedAt;
       n.tokens = s.tokens || 0;
-      if (s.activity) n.activity = s.activity;
+      n.activity = s.activity || t.sub?.title || n.activity;
+      n.lastProgress = s.lastProgressAt || t.sub?.lastAt || n.lastProgress;
       if (s.model) n.model = prettyModel(s.model);
       else if (!n.model && ri.model && d.kind === 'agent') n.model = prettyModel(ri.model);
       if (s.durationMs) {
         if (d.status === 'completed' || d.status === 'failed') n.end = n.start + s.durationMs;
         else if (!n.end) n.start = Math.min(n.start, Date.now() - s.durationMs);
       }
-      let st = d.nativeStopped ? 'stopped' : d.status === 'completed' ? 'done' : d.status === 'failed' ? 'failed' : 'running';
+      let st = d.nativeStopped || ['stopped', 'cancelled'].includes(d.status) ? 'stopped' : d.status === 'completed' ? 'done' : d.status === 'failed' ? 'failed' : 'running';
       // Gemini (invoke_subagent): a chamada "conclui" na hora e o subagente segue; o fim vem pelo leitor
       // do agy. Agente em segundo plano do Claude: o fim vem pelo próprio aviso de conclusão (vale)
       if (d.asyncAgent && !d.background && st === 'done' && !t.returned) st = 'running';
@@ -511,6 +511,42 @@
       flowSummary(n.f);
       scheduleDraw(n.f);
       syncTimer();
+    }
+
+    function placeAgent(f, node, parentId) {
+      const parent = f.nodes.get(parentId);
+      let ancestor = parent;
+      while (ancestor && ancestor !== node) ancestor = f.nodes.get(ancestor.parentId);
+      if (ancestor === node) return;
+      node.parentId = parent ? parent.id : null;
+      const level = (parent?.level || 0) + 1;
+      if (node.level === level) return;
+      const before = f.rows.find((row) => row.nodes.includes(node));
+      if (before) {
+        before.nodes = before.nodes.filter((n) => n !== node);
+        if (!before.nodes.length) {
+          before.el.remove();
+          f.rows.splice(f.rows.indexOf(before), 1);
+        }
+      }
+      node.level = level;
+      let row = f.rows.find((item) => item.level === level);
+      if (!row) {
+        row = { el: el('div', 'flow-row agents'), nodes: [], agents: true, level };
+        const after = f.rows.findIndex((item) => item.level > level || item.nodes.some((n) => n.final));
+        if (after === -1) {
+          f.rowsEl.appendChild(row.el);
+          f.rows.push(row);
+        } else {
+          f.rowsEl.insertBefore(row.el, f.rows[after].el);
+          f.rows.splice(after, 0, row);
+        }
+      }
+      row.el.appendChild(node.el);
+      row.nodes.push(node);
+      for (const child of f.nodes.values()) {
+        if (child.parentId === node.id) placeAgent(f, child, node.id);
+      }
     }
 
     function applySubagents(list) {
@@ -535,6 +571,7 @@
         n.actions = sub.steps || 0;
         n.tokens = sub.context || 0;
         n.activity = sub.activity || '';
+        n.lastProgress = sub.lastAt || n.lastProgress;
         n.killed = sub.status === 'killed';
         n.status =
           sub.status === 'running'
@@ -554,22 +591,16 @@
       syncTimer();
     }
 
-    function hasAsyncRunning(f) {
-      if (!f) return false;
-      return [...f.nodes.values()].some((n) => n.tool && n.tool.data.asyncAgent && n.status === 'running' && (n.subId || !n.tool.returned));
+    function runningCount(f) {
+      return f ? [...f.nodes.values()].filter((n) => n.tool && n.status === 'running').length : 0;
     }
 
-    function subagentsReturned(f) {
+    function setWaiting(f, count, synthesizing = false) {
       if (!f) return;
-      f.nodes.forEach((n) => {
-        // agente em segundo plano do Claude não "volta" junto com o turno: termina quando avisar
-        if (n.tool && n.tool.data.asyncAgent && !n.tool.data.background && !n.tool.returned && !n.subId) {
-          n.tool.returned = true;
-          agentNode(n.tool, n.id);
-        }
-      });
-      f.waiting = false;
+      f.waiting = count;
+      f.synthesizing = synthesizing;
       rootPhase(f);
+      flowSummary(f);
       syncTimer();
     }
 
@@ -586,6 +617,13 @@
         syncTimer();
         return;
       }
+      const running = runningCount(f);
+      if ((!stopReason || stopReason === 'end_turn') && running) {
+        setWaiting(f, running);
+        return;
+      }
+      f.waiting = 0;
+      f.synthesizing = false;
       // parado enquanto a porta ainda lia o pedido: o orquestrador nunca começou
       const door = f.nodes.get('gate');
       if (door && door.status === 'running') {
@@ -595,27 +633,30 @@
       }
       const never = root.status === 'idle';
       f.nodes.forEach((n) => {
-        if (n.status === 'running' && !n.root && !n.subId && !(n.tool && n.tool.data.background)) {
-          n.status = stopReason === 'error' ? 'failed' : stopReason === 'cancelled' ? 'stopped' : 'done';
+        if (n.status === 'running' && n.tool) {
+          n.status = stopReason === 'error' ? 'failed' : 'stopped';
           n.end = n.end || Date.now();
           paintNode(n);
         }
       });
+      const failedAgents = [...f.nodes.values()].some((n) => n.tool && (n.status === 'failed' || n.status === 'stopped'));
+      const partial = failedAgents || (!!stopReason && stopReason !== 'end_turn');
       root.status = never ? 'skipped' : stopReason === 'error' ? 'failed' : stopReason === 'cancelled' ? 'stopped' : 'done';
       if (never) root.sub = 'não chegou a ser chamado';
       else if (f.gated && !agentCount(f) && root.status === 'done') root.sub = 'respondeu o pedido';
       root.end = durationMs ? root.start + durationMs : Date.now();
       paintNode(root);
       const existingFinal = f.nodes.get('final');
-      const finalSt = stopReason === 'error' ? 'failed' : stopReason === 'cancelled' ? 'stopped' : 'done';
+      const finalSt = stopReason === 'error' ? 'failed' : stopReason === 'cancelled' ? 'stopped' : partial ? 'partial' : 'done';
+      const title = stopReason === 'cancelled' ? 'Interrompido' : stopReason === 'error' ? 'Turno com erro' : partial ? 'Resposta parcial' : 'Resposta';
       if (existingFinal) {
-        existingFinal.title = stopReason === 'cancelled' ? 'Interrompido' : 'Resposta';
+        existingFinal.title = title;
         if (interrupted) existingFinal.sub = 'a conversa foi fechada antes de terminar';
         existingFinal.status = finalSt;
         paintNode(existingFinal);
       } else {
         const finalNode = makeNode(f, 'final', {
-          title: stopReason === 'cancelled' ? 'Interrompido' : 'Resposta',
+          title,
           sub: interrupted ? 'a conversa foi fechada antes de terminar' : stopReason === 'cancelled' ? 'interrompido a pedido seu' : agentCount(f) ? 'síntese do orquestrador' : 'resposta do orquestrador',
           eng: deps.getEngineKind(),
           status: finalSt,
@@ -677,32 +718,32 @@
 
       const edgeSpecs = [];
       const want = new Set();
-      for (let r = 1; r < f.rows.length; r++) {
-        const curr = f.rows[r].nodes;
-        const prev = [...new Set([...f.rows[r - 1].nodes, ...curr.map(n => f.nodes.get(n.parentId)).filter(Boolean)])];
-        for (let i = 0; i < prev.length; i++) {
-          const a = prev[i];
-          const ra = rects.get(a.id);
-          if (!ra) continue;
-          for (let j = 0; j < curr.length; j++) {
-            const b = curr[j];
-            if (!b.parentId && !f.rows[r - 1].nodes.includes(a)) continue;
-            if (b.parentId && b.parentId !== a.id) continue;
-            const rb = rects.get(b.id);
-            if (!rb) continue;
-            const key = a.id + '>' + b.id;
-            want.add(key);
-            const x1 = ra.left + ra.width / 2 - box.left;
-            const y1 = ra.bottom - box.top;
-            const x2 = rb.left + rb.width / 2 - box.left;
-            const y2 = rb.top - box.top;
-            const dy = Math.max(6, (y2 - y1) / 2);
-            const d = `M${x1},${y1} C${x1},${y1 + dy} ${x2},${y2 - dy} ${x2},${y2}`;
-            const target = b.final ? a : b;
-            edgeSpecs.push({ key, d, target, b });
-          }
-        }
+      const agents = [...f.nodes.values()].filter((n) => n.tool);
+      const parents = new Set(agents.map((n) => n.parentId || 'root'));
+      function connect(from, to) {
+        const a = f.nodes.get(from);
+        const b = f.nodes.get(to);
+        const ra = rects.get(from);
+        const rb = rects.get(to);
+        if (!ra || !rb) return;
+        const key = from + '>' + to;
+        want.add(key);
+        const x1 = ra.left + ra.width / 2 - box.left;
+        const y1 = ra.bottom - box.top;
+        const x2 = rb.left + rb.width / 2 - box.left;
+        const y2 = rb.top - box.top;
+        const dy = Math.max(6, (y2 - y1) / 2);
+        const d = `M${x1},${y1} C${x1},${y1 + dy} ${x2},${y2 - dy} ${x2},${y2}`;
+        edgeSpecs.push({ key, d, target: b.final ? a : b, b });
       }
+      const gate = f.nodes.has('gate');
+      connect('request', gate ? 'gate' : 'root');
+      if (gate && f.gateState !== 'answered') connect('gate', 'root');
+      for (const n of agents) {
+        connect(n.parentId || 'root', n.id);
+        if (!parents.has(n.id)) connect(n.id, 'final');
+      }
+      if (!agents.length) connect(f.gateState === 'answered' ? 'gate' : 'root', 'final');
 
       if (f.svgW !== box.width || f.svgH !== box.height) {
         f.svgW = box.width;
@@ -731,8 +772,8 @@
           `edge eng-${spec.target.eng || 'x'}` +
             (p.drawn ? '' : ' drawing') +
             (active ? ' flowing' : '') +
-            (spec.b.status === 'stopped' ? ' stopped' : '') +
-            (spec.b.status === 'failed' ? ' failed' : '') +
+            (spec.b.status === 'stopped' || spec.target.status === 'stopped' ? ' stopped' : '') +
+            (spec.b.status === 'failed' || spec.target.status === 'failed' ? ' failed' : '') +
             (spec.b.status === 'skipped' || spec.b.status === 'idle' ? ' off' : '')
         );
       }
@@ -802,8 +843,8 @@
       applySubagents,
       agentCount,
       rootPhase,
-      hasAsyncRunning,
-      subagentsReturned,
+      runningCount,
+      setWaiting,
       stopBackground,
       finishFlow,
       removeFlow,

@@ -65,6 +65,17 @@ const alive = (pid) => {
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
+test('retry e escalada de uma delegação compartilham o prazo da execução inicial', async () => {
+  const { delegationTimeLeft } = await import('../mcp/lib/server.mjs');
+  const ctx = {};
+  const original = delegationTimeLeft(ctx, 10);
+  const fastRetry = delegationTimeLeft(ctx, 6000);
+  assert.ok(original() <= 10000);
+  assert.ok(fastRetry() <= 10000);
+  ctx.delegationDeadline = Date.now() - 1;
+  assert.equal(delegationTimeLeft(ctx, 6000)(), 0);
+});
+
 test('servidor responde initialize, tools/list e erros de protocolo', async () => {
   const s = start('claude-bridge.mjs', { CLAUDE_PATH: 'nao-existe' });
   const init = await s.request('initialize', { protocolVersion: '2025-06-18' });

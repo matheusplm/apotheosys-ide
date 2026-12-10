@@ -7,6 +7,15 @@ const MAX_EVENTS_BYTES = 3 * 1024 * 1024;
 const SKIP_UPDATES = /^(available_commands_update|config_option_update|current_mode_update|rate_limits|session_info_update)$/;
 const INDEX = 'index.json';
 
+function fileStamp(file) {
+  try {
+    const stat = fs.statSync(file, { bigint: true });
+    return [stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+  } catch {
+    return '';
+  }
+}
+
 function metaOf(s) {
   return {
     id: s.id,
@@ -71,8 +80,9 @@ function atomicWrite(file, data) {
 }
 
 class SessionStore {
-  constructor(dir) {
+  constructor(dir, { version } = {}) {
     this.dir = dir;
+    this.version = version;
     this.index = null;
     fs.mkdirSync(dir, { recursive: true });
     this.cleanOrphanTmp();
@@ -109,6 +119,7 @@ class SessionStore {
       engines: {},
       transcript: [],
       events: [],
+      ...(this.version ? { createdWithVersion: this.version } : {}),
       ...meta,
     };
   }
@@ -119,7 +130,12 @@ class SessionStore {
       const u = ev.update || {};
       if (SKIP_UPDATES.test(u.sessionUpdate || '')) return;
       if (u.sessionUpdate === 'usage_update' || u.sessionUpdate === 'subagents_status') {
-        const i = s.events.findIndex((e) => e.type === 'update' && e.update.sessionUpdate === u.sessionUpdate);
+        let i = s.events.length - 1;
+        for (; i >= 0; i--) {
+          const previous = s.events[i];
+          if (previous.type === 'user' || (previous.type === 'turnEnd' && u.sessionUpdate === 'subagents_status')) { i = -1; break; }
+          if (previous.type === 'update' && previous.update.sessionUpdate === u.sessionUpdate) break;
+        }
         if (i >= 0) s.events.splice(i, 1);
       }
       const last = s.events[s.events.length - 1];
@@ -134,14 +150,18 @@ class SessionStore {
         u.content.type === 'text'
       ) {
         last.update = { ...last.update, content: { type: 'text', text: last.update.content.text + u.content.text } };
+        s.updated = Date.now();
         return;
       }
       s.events.push({ type: 'update', update: u });
     } else {
-      if (ev.type === 'turnEnd') {
-        addSpend(s, ev);
-        // hora do turno, para o relatório de gasto comparar antes e depois de uma data
-        if (ev.at == null) ev = { ...ev, at: Date.now() };
+      if (ev.type === 'turnEnd' || ev.type === 'user') {
+        if (ev.type === 'turnEnd') addSpend(s, ev);
+        ev = {
+          ...ev,
+          at: ev.at ?? Date.now(),
+          ...(this.version && !ev.appVersion ? { appVersion: this.version } : {}),
+        };
       }
       s.events.push(ev);
     }
@@ -150,32 +170,50 @@ class SessionStore {
 
   shrink(s) {
     let json = JSON.stringify(s);
-    if (json.length <= MAX_EVENTS_BYTES) return json;
+    if (Buffer.byteLength(json) <= MAX_EVENTS_BYTES) return json;
     s.events = s.events.filter((e) => !(e.type === 'update' && e.update.sessionUpdate === 'agent_thought_chunk'));
     s.events.forEach((e) => {
       if (e.type === 'update' && e.update.rawOutput) e.update = { ...e.update, rawOutput: { output: String(e.update.rawOutput.output || '').slice(0, 2000) } };
       if (e.type === 'update' && Array.isArray(e.update.content)) e.update = { ...e.update, content: undefined };
     });
     json = JSON.stringify(s);
-    // Estima o tamanho subtraindo o que sai, em vez de re-serializar a sessão inteira a cada
-    // fatia (antes era O(n²) em MB e travava o host de extensão em conversas longas).
-    for (let round = 0; round < 5 && json.length > MAX_EVENTS_BYTES; round++) {
-      let size = json.length;
-      while (size > MAX_EVENTS_BYTES) {
-        const i = s.events.findIndex((e) => e.type === 'update' && !/^agent_message_chunk$/.test(e.update.sessionUpdate));
-        const j = i >= 0 ? i : s.events.findIndex((e) => e.type === 'update');
-        if (j < 0) break;
-        const removed = s.events.splice(j, Math.max(1, Math.ceil(s.events.length / 20)));
-        removed.forEach((e) => (size -= JSON.stringify(e).length + 1));
+    let size = Buffer.byteLength(json);
+    if (size <= MAX_EVENTS_BYTES) return json;
+
+    // Mantém os marcos da árvore e tira primeiro a telemetria repetida das ferramentas.
+    const agents = new Map();
+    for (const event of s.events) {
+      const u = event.type === 'update' && event.update;
+      if (!u?.toolCallId) continue;
+      if (/^(agent|claude|gemini|gpt)$/.test(u.kind || '') && !agents.has(u.toolCallId)) {
+        agents.set(u.toolCallId, { first: event });
       }
-      json = JSON.stringify(s);
-      if (!s.events.some((e) => e.type === 'update')) break;
+      if (agents.has(u.toolCallId)) agents.get(u.toolCallId).last = event;
     }
-    if (json.length > MAX_EVENTS_BYTES && Array.isArray(s.transcript)) {
+    const milestones = new Set([...agents.values()].flatMap(({ first, last }) => [first, last]));
+    s.events = s.events.filter((event) => {
+      if (size <= MAX_EVENTS_BYTES || event.type !== 'update' || milestones.has(event) ||
+          /^(agent_message_chunk|engine_selected|gate_status|subagents_status|codex_agents)$/.test(event.update.sessionUpdate)) return true;
+      size -= Buffer.byteLength(JSON.stringify(event)) + 1;
+      return false;
+    });
+    if (size > MAX_EVENTS_BYTES && Array.isArray(s.transcript)) {
+      const before = Buffer.byteLength(JSON.stringify(s.transcript));
       s.transcript = s.transcript.slice(-20);
-      json = JSON.stringify(s);
+      size -= before - Buffer.byteLength(JSON.stringify(s.transcript));
     }
-    return json;
+    // Se os próprios pedidos e respostas ocuparem o arquivo, encurta respostas antigas
+    // sem retirar os pedidos, os encerramentos nem a posição da resposta na conversa.
+    for (const event of s.events) {
+      if (size <= MAX_EVENTS_BYTES) break;
+      const u = event.type === 'update' && event.update;
+      const text = u?.sessionUpdate === 'agent_message_chunk' && u.content?.text;
+      if (typeof text !== 'string' || text.length <= 680) continue;
+      const shortened = text.slice(0, 350) + '\n[…resposta longa abreviada no histórico…]\n' + text.slice(-250);
+      size -= Buffer.byteLength(JSON.stringify(text)) - Buffer.byteLength(JSON.stringify(shortened));
+      event.update = { ...u, content: { ...u.content, text: shortened } };
+    }
+    return JSON.stringify(s);
   }
 
   // impressão barata do que muda numa sessão; saveSession é chamado de muitos pontos
@@ -183,7 +221,8 @@ class SessionStore {
   fingerprint(s) {
     const tr = Array.isArray(s.transcript) ? s.transcript : [];
     const lastTr = tr.length ? String((tr[tr.length - 1] && tr[tr.length - 1].text) || '').length : 0;
-    return [s.updated, s.events.length, s.title, s.orchestrator, s.orchestratorName, tr.length, lastTr, JSON.stringify(s.engines || {})].join('|');
+    const lastChunk = s.events[s.events.length - 1]?.update?.content?.text?.length || 0;
+    return [s.updated, s.events.length, lastChunk, s.title, s.orchestrator, s.orchestratorName, s.paused?.at, tr.length, lastTr, JSON.stringify(s.engines || {})].join('|');
   }
 
   save(s) {
@@ -193,9 +232,7 @@ class SessionStore {
     if (this.savedPrints.get(s.id) === fp && fs.existsSync(this.file(s.id))) return;
     atomicWrite(this.file(s.id), this.shrink(s));
     this.savedPrints.set(s.id, this.fingerprint(s));
-    const idx = this.loadIndex();
-    idx[s.id] = metaOf(s);
-    this.writeIndex();
+    this.loadIndex(s);
   }
 
   load(id) {
@@ -210,11 +247,8 @@ class SessionStore {
     try {
       fs.unlinkSync(this.file(id));
     } catch {}
-    const idx = this.loadIndex();
-    if (idx[id]) {
-      delete idx[id];
-      this.writeIndex();
-    }
+    this.indexStamp = null;
+    this.loadIndex();
   }
 
   sessionFiles() {
@@ -225,36 +259,40 @@ class SessionStore {
     }
   }
 
-  loadIndex() {
-    if (this.index) return this.index;
-    let idx = null;
+  loadIndex(saved) {
+    const stamp = fileStamp(this.dir);
+    if (!saved && this.index && stamp && stamp === this.indexStamp) return this.index;
+    let disk = null;
     try {
-      idx = JSON.parse(fs.readFileSync(path.join(this.dir, INDEX), 'utf8'));
-    } catch {
-      idx = null;
-    }
-    if (!idx || typeof idx !== 'object' || Array.isArray(idx)) idx = {};
+      disk = JSON.parse(fs.readFileSync(path.join(this.dir, INDEX), 'utf8'));
+    } catch {}
+    if (!disk || typeof disk !== 'object' || Array.isArray(disk)) disk = {};
+    const idx = Object.create(null);
     const files = this.sessionFiles();
-    const ids = new Set(files.map((n) => n.slice(0, -5)));
-    // Só reprocessa o que diverge: entradas de arquivos que sumiram saem, e só os arquivos sem
-    // entrada são abertos (antes uma única divergência fazia parsear todas as sessões, MBs cada).
-    let changed = false;
-    for (const id of Object.keys(idx)) {
-      if (!ids.has(id) || !idx[id] || typeof idx[id] !== 'object') {
-        delete idx[id];
-        changed = true;
+    let changed = Object.keys(disk).length !== files.length;
+    for (const name of files) {
+      const id = name.slice(0, -5);
+      const file = path.join(this.dir, name);
+      const current = fileStamp(file);
+      if (!current) continue;
+      if (disk[id]?._stamp === current && saved?.id !== id) {
+        idx[id] = disk[id];
+        continue;
+      }
+      try {
+        const s = saved?.id === id ? saved : JSON.parse(fs.readFileSync(file, 'utf8'));
+        if (s && s.id) {
+          idx[id] = { ...metaOf(s), id, _stamp: current };
+          changed = true;
+        }
+      } catch {
+        // Uma escrita externa incompleta não derruba o histórico da janela.
+        if (disk[id] && typeof disk[id] === 'object') idx[id] = disk[id];
       }
     }
-    for (const id of ids) {
-      if (idx[id]) continue;
-      changed = true;
-      try {
-        const s = JSON.parse(fs.readFileSync(path.join(this.dir, `${id}.json`), 'utf8'));
-        // a chave é o nome do arquivo, que é o que load(id) abre
-        if (s && s.id) idx[id] = { ...metaOf(s), id };
-      } catch {}
-    }
     this.index = idx;
+    // A fotografia é a de antes da leitura. Uma escrita concorrente invalida o cache.
+    this.indexStamp = stamp;
     if (changed) this.writeIndex();
     return idx;
   }

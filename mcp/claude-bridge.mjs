@@ -1,4 +1,4 @@
-import { serve, runChild, resolveCwd, safeOption, clampTimeout, accessLevel, validAddDirs, text, conversationContext, CONTEXT_PARAM, ESCALATE_TAIL, ESCALATE_PARAM, escalationRequest, nextRung, escalatedPrompt, prefixed, commitContext, capReply, recordUsage, contextWanted, CLI_RESTRICT } from "./lib/server.mjs";
+import { serve, runChild, resolveCwd, safeOption, delegationTimeout, delegationTimeLeft, MAX_TIMEOUT_S, accessLevel, validAddDirs, text, conversationContext, CONTEXT_PARAM, ESCALATE_TAIL, ESCALATE_PARAM, escalationRequest, nextRung, escalatedPrompt, prefixed, commitContext, capReply, recordUsage, contextWanted, CLI_RESTRICT } from "./lib/server.mjs";
 
 import modelPolicy from '../lib/model-policy.js';
 const { policy: modelLimits, catalog: modelCatalog } = modelPolicy.fromEnv();
@@ -8,7 +8,7 @@ const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const CLAUDE_LADDER = ["haiku", "sonnet", "opus"].filter(m => !modelPolicy.restricted(modelLimits, 'claude') || allowedModels.some(c => c.value === 'claude:' + m));
 
 const CLAUDE = process.env.CLAUDE_PATH || "claude";
-const DEFAULT_TIMEOUT_S = clampTimeout(process.env.CLAUDE_TIMEOUT_S, CLI_RESTRICT ? 900 : 3600);
+const DEFAULT_TIMEOUT_S = delegationTimeout(process.env.CLAUDE_TIMEOUT_S, 900);
 const MODELS = /^(opus|sonnet|haiku|fable|claude-[\w.-]+)$/i;
 // depois de bater o limite, não tenta de novo até a hora de voltar (evita turnos perdidos)
 const LIMIT_LOCK_MS = 30 * 60 * 1000;
@@ -68,7 +68,7 @@ const TOOLS = [
         },
         ...CONTEXT_PARAM,
         ...ESCALATE_PARAM,
-        timeout_seconds: { type: "number", description: `Limite de tempo (máximo 3600). Padrão: ${DEFAULT_TIMEOUT_S}.` },
+        timeout_seconds: { type: "number", description: `Limite em segundos. Padrão: ${DEFAULT_TIMEOUT_S}. Máximo: ${MAX_TIMEOUT_S}, sujeito ao orçamento do chat.` },
       },
       required: ["prompt"],
     },
@@ -92,7 +92,9 @@ async function askClaude(a, ctx) {
   if (!MODELS.test(model)) return text(`Modelo desconhecido: ${model}. Use opus, sonnet ou haiku.`, true);
   const agent = safeOption(a.agent, "agent");
   if (agent && modelPolicy.restricted(modelLimits, 'claude')) return text('Com limites de modelos ativos, envie o pacote no prompt sem escolher um agente nativo com configuração própria.', true);
-  const timeout = clampTimeout(a.timeout_seconds, DEFAULT_TIMEOUT_S);
+  const timeout = delegationTimeout(a.timeout_seconds, DEFAULT_TIMEOUT_S);
+  const timeLeft = delegationTimeLeft(ctx, timeout);
+  if (!timeLeft()) return text(`Tempo esgotado (${timeout}s).`, true);
   const access = accessLevel();
   const editing = a.mode === "edit" && access !== "plan" && access !== "ask";
   let permission = "plan";
@@ -130,13 +132,13 @@ async function askClaude(a, ctx) {
       cwd,
       env: modelPolicy.restricted(modelLimits, 'claude') ? { CLAUDE_CODE_EFFORT_LEVEL: effort || '' } : undefined,
       input: (a._resumeId ? "" : conversationContext(key, { fresh: !resume, enabled: contextWanted(a) })) + a.prompt + note + tail,
-      timeoutMs: timeout * 1000,
+      timeoutMs: Math.max(1, timeLeft()),
       ctx,
     });
   let r = await run(prev && prev.id);
   let resumed = !!prev;
   // sessão antiga sumiu ("No conversation found"): recomeça uma vez do zero em vez de falhar
-  if (prev && !r.cancelled && !r.timedOut && !r.spawnError && r.code !== 0 && !LIMIT.test(r.err + r.out)) {
+  if (prev && timeLeft() >= 1000 && !r.cancelled && !r.timedOut && !r.spawnError && r.code !== 0 && !LIMIT.test(r.err + r.out)) {
     sessions.delete(key);
     resumed = false;
     r = await run(null);

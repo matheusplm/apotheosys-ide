@@ -7,12 +7,13 @@ class HubView {
     this.p = provider;
     this.view = null;
     this.timer = null;
+    this.rendered = 0;
     this.openSections = new Set();
   }
 
   resolveWebviewView(view) {
     this.view = view;
-    this.lastState = '';
+    this.lastState = null;
     // a página nova manda "sideSections" ao carregar
     this.openSections = new Set();
     const media = vscode.Uri.joinPath(this.p.context.extensionUri, 'media');
@@ -21,8 +22,8 @@ class HubView {
     view.webview.onDidReceiveMessage((m) => this.onMessage(m).catch((e) => this.p.output.appendLine('[central] ' + e.message)));
     view.onDidChangeVisibility(() => {
       if (!view.visible) return;
-      this.refresh();
-      if (typeof this.p.scheduleSideViews === 'function') this.p.scheduleSideViews();
+      this.refresh(true);
+      this.schedule();
     });
     view.onDidDispose(() => {
       clearTimeout(this.timer);
@@ -40,20 +41,27 @@ class HubView {
 
   schedule() {
     if (typeof this.p.scheduleSideViews === 'function') this.p.scheduleSideViews();
-    if (!this.view || this.timer) return;
+    if (!this.view?.visible || this.timer) return;
     this.timer = setTimeout(() => {
       this.timer = null;
       this.refresh();
     }, 250);
   }
 
-  refresh() {
-    if (!this.view?.visible) return;
-    const state = this.p.hubState();
-    const serialized = JSON.stringify(state);
-    if (this.lastState === serialized) return;
-    this.lastState = serialized;
-    this.view.webview.postMessage({ type: 'state', state });
+  async refresh(cachedOverview = false) {
+    const view = this.view;
+    if (!view?.visible) return;
+    let delivery;
+    try {
+      const state = this.p.hubState({ cachedOverview });
+      const serialized = JSON.stringify(state);
+      if (this.lastState?.serialized === serialized) return;
+      delivery = this.lastState = { serialized };
+      if (await view.webview.postMessage({ type: 'state', state })) return;
+    } catch (error) {
+      this.p.output.appendLine('[central] ' + error.message);
+    }
+    if (this.lastState === delivery) this.lastState = null;
   }
 
   // seções abertas na própria Central (Agentes, IAs, Configuração...): só elas recebem estado
@@ -95,11 +103,19 @@ class HubView {
     }
     const focusChat = () => vscode.commands.executeCommand('apotheosys.chat.focus');
     switch (m.type) {
+      case 'stateRendered':
+        this.rendered++;
+        return;
+
       case 'ready':
-        this.refresh();
+        // A webview pode recriar a página sem resolver a view novamente.
+        this.lastState = null;
+        this.openSections.clear();
+        await this.refresh(true);
+        this.schedule();
         await p.ensureProviders();
         p.refreshUsage();
-        return this.refresh();
+        return this.schedule();
       case 'openChat':
         return (p.activeDock || p).focusChatSurface();
       case 'openEditor':

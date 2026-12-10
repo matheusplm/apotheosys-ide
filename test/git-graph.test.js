@@ -102,11 +102,21 @@ test('getGraphData, detalhes, comparacao e acoes git funcionam em repositorio re
     fs.writeFileSync(path.join(dir, 'app.js'), 'console.log("v1");\n', 'utf8');
     await gitData.stageFile(dir, 'app.js');
     await gitData.createCommit(dir, 'feat: adicionar app.js');
+    const featureHash = await runGit(dir, ['rev-parse', 'HEAD']);
 
     await gitData.checkoutRef(dir, 'main');
     fs.writeFileSync(path.join(dir, 'notes.txt'), 'anotacao\n', 'utf8');
     await gitData.stageFile(dir, 'notes.txt');
     await gitData.createCommit(dir, 'docs: adicionar notas');
+
+    const byHash = await gitData.getGraphData(dir, { search: featureHash });
+    assert.deepEqual(byHash.commits.map((commit) => commit.hash), [featureHash]);
+    assert.equal(byHash.nextSkip, 1);
+    assert.equal(byHash.hasMore, false);
+    const onMain = await gitData.getGraphData(dir, { branch: '__CURRENT__', search: featureHash });
+    assert.equal(onMain.commits.length, 0);
+    const onFile = await gitData.getGraphData(dir, { fileFilter: 'notes.txt', search: featureHash });
+    assert.equal(onFile.commits.length, 0);
 
     await gitData.mergeRef(dir, 'feat/demo', true);
     await gitData.createTag(dir, 'v0.1.0', '', 'primeira tag');
@@ -139,6 +149,8 @@ test('getGraphData, detalhes, comparacao e acoes git funcionam em repositorio re
     assert.equal(firstParentMerge.parents.length, 2);
     assert.equal(firstParentMerge.graph.outgoing.length, 1);
     assert.equal(firstParentGraph.maxCols, 1);
+    const firstParentSearch = await gitData.getGraphData(dir, { branch: '__CURRENT__', firstParent: true, search: featureHash });
+    assert.equal(firstParentSearch.commits.length, 0);
     const mergeDet = await gitData.getCommitDetails(dir, mergeCommit.hash);
     assert.ok(mergeDet.files.some((f) => f.path === 'app.js'));
 

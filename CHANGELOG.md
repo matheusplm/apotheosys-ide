@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.21.0
+
+- A síntese aparece depois que todos os agentes do turno chegam a um estado final. A árvore mostra quem delegou cada tarefa, quanto tempo ela levou, quais ações foram executadas e onde houve falha ou interrupção.
+- O chat indica quando está aguardando agentes ou sintetizando o resultado. É possível encerrar subagentes do Gemini durante a espera. As delegações têm prazos padrão de 10 minutos no Gemini e 15 no Claude e no GPT, ajustáveis para tarefas maiores.
+- O histórico preserva pedidos e encerramentos ao compactar conversas grandes. O diário de retomada é salvo por sessão, com a versão da IDE e o estado de cada agente. Janelas diferentes também enxergam as conversas adicionadas ao histórico.
+- A Central volta a carregar ao reabrir no Linux. Consultas automáticas de uso passam a espaçar novas tentativas quando há falha e mostram o motivo quando o provedor responde com erro.
+- O Git Graph carrega históricos grandes sob demanda. A busca encontra commits fora das páginas já carregadas, e a atualização mantém o ponto de leitura e os vínculos entre as linhas.
+
 ## 2.20.0
 
 - Trocar de branch no Git Graph mantém o HEAD ligado à branch local. Ao escolher uma remota, a IDE usa a branch local que já a acompanha ou cria uma com o upstream configurado.

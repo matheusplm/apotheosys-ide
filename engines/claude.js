@@ -47,8 +47,8 @@ const KIND = {
 
 function kindOf(name) {
   if (KIND[name]) return KIND[name];
-  if (/^mcp__gemini__/.test(name)) return 'gemini';
-  if (/^mcp__gpt__/.test(name)) return 'gpt';
+  if (/^mcp__gemini__ask_gemini$/.test(name)) return 'gemini';
+  if (/^mcp__gpt__ask_gpt$/.test(name)) return 'gpt';
   return 'other';
 }
 
@@ -168,6 +168,7 @@ class ClaudeEngine {
     this.reqSeq = 0;
     this.hidden = new Set();
     this.subModels = new Map();
+    this.nestedAgents = new Set();
     this.ctxSize = 200000;
     this.autonomy = opts.autonomy;
     this.lastSentAutonomy = null;
@@ -364,6 +365,11 @@ class ClaudeEngine {
         if (b.name === 'SubagentHandback') continue;
         const subKind = kindOf(b.name);
         const subIn = b.input || {};
+        if (subKind === 'agent' || /^mcp__(gemini|gpt)__ask_/.test(b.name)) {
+          this.nestedAgents.add(b.id);
+          this.emit({ sessionUpdate: 'tool_call', toolCallId: b.id, name: b.name, title: titleOf(b.name, subIn),
+            kind: subKind, status: 'in_progress', rawInput: subIn, nativeParentId: parent });
+        }
         const upd = { sessionUpdate: 'tool_call_update', toolCallId: parent, subActivity: { kind: subKind, title: titleOf(b.name, subIn) } };
         // o tool_use do subagente chega antes de a edição rodar: o checkpoint guarda o "antes" do arquivo
         if (subKind === 'edit') {
@@ -412,12 +418,12 @@ class ClaudeEngine {
   }
 
   onToolResults(m) {
-    if (m.parent_tool_use_id) return;
     const content = (m.message && m.message.content) || [];
     if (!Array.isArray(content)) return;
     const meta = m.tool_use_result || {};
     for (const b of content) {
       if (b.type !== 'tool_result' || this.hidden.has(b.tool_use_id)) continue;
+      if (m.parent_tool_use_id && !this.nestedAgents.has(b.tool_use_id)) continue;
       const report = meta.handbackReport && meta.handbackReport.text;
       const text = report || resultText(b.content);
       // Agente em segundo plano: a chamada volta na hora com "Async agent launched" e o agente segue
@@ -432,6 +438,7 @@ class ClaudeEngine {
         status: b.is_error ? 'failed' : 'completed',
         rawOutput: { output: text },
       });
+      this.nestedAgents?.delete(b.tool_use_id);
     }
   }
 

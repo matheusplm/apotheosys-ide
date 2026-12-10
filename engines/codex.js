@@ -154,7 +154,8 @@ function itemUpdate(item, phase) {
       const kind = mcpKind(it.server, it.tool);
       const title = kind !== 'other' && args.prompt ? String(args.prompt).replace(/\s+/g, ' ').slice(0, 100) : `${it.server || 'mcp'} · ${it.tool || ''}`;
       const out = it.result && Array.isArray(it.result.content) ? it.result.content.map((c) => c.text || '').join('\n') : it.error && it.error.message;
-      return [{ ...base, name: `mcp__${it.server}__${it.tool}`, kind, title, rawInput: args, rawOutput: done && out ? { output: out } : undefined }];
+      const toolFailed = it.result?.is_error || it.result?.isError;
+      return [{ ...base, ...(done && toolFailed ? { status: 'failed' } : {}), name: `mcp__${it.server}__${it.tool}`, kind, title, rawInput: args, rawOutput: done && out ? { output: out } : undefined }];
     }
     case 'web_search':
       return [{ ...base, name: 'WebSearch', kind: 'fetch', title: it.query || 'busca na web' }];

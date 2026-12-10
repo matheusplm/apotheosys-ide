@@ -7,10 +7,11 @@ const require = createRequire(import.meta.url);
 const proc = require("../../lib/proc.js");
 const { credentialGuidance } = require("../../lib/credential-policy.js");
 const modelPolicy = require('../../lib/model-policy.js');
+const { promptKey } = require('../../lib/codex-agents.js');
 
 const MAX_LINE = 4 * 1024 * 1024;
 export const CLI_RESTRICT = process.env.APO_CLI_RESTRICT === "1";
-const MAX_TIMEOUT_S = CLI_RESTRICT ? 3600 : 14400;
+export const MAX_TIMEOUT_S = CLI_RESTRICT ? 3600 : 14400;
 
 export { proc };
 
@@ -186,6 +187,17 @@ export function clampTimeout(value, fallback) {
   const n = Number(value);
   const base = Number.isFinite(n) && n > 0 ? n : fallback;
   return Math.max(10, Math.min(MAX_TIMEOUT_S, Math.round(base)));
+}
+
+export function delegationTimeout(requested, fallback) {
+  const timeout = clampTimeout(requested, fallback);
+  const minutes = Number(process.env.APO_AGENT_MIN);
+  return Number.isFinite(minutes) && minutes > 0 ? Math.min(timeout, minutes * 60) : timeout;
+}
+
+export function delegationTimeLeft(ctx, seconds) {
+  ctx.delegationDeadline ??= Date.now() + seconds * 1000;
+  return () => Math.max(0, ctx.delegationDeadline - Date.now());
 }
 
 export function safeOption(value, name) {
@@ -613,10 +625,23 @@ export function serve({ name, version, tools, call, maxConcurrent, core, deadlin
   function startJob(toolName, args, progressToken) {
     const { ctx, cancel, silence } = makeCtx(progressToken);
     const job = { id: `t${++jobSeq}-${Date.now().toString(36)}`, tool: toolName, started: Date.now(), done: false, result: null, cancel, silence };
+    job.agentKey = `${process.pid}-${job.id}`;
+    job.promptKey = promptKey(args.prompt);
+    job.title = String(args.prompt || '').replace(/\s+/g, ' ').slice(0, 150);
+    const sendProgress = ctx.progress;
+    ctx.progress = (message, progress) => {
+      sendProgress(message, progress);
+      if (job.detached && Date.now() - (job.progressAt || 0) >= 2000) {
+        job.progressAt = Date.now();
+        agentEvent(job, 'in_progress', String(message || '').slice(0, 180));
+      }
+    };
     job.promise = execute(toolName, args, ctx).then((result) => {
+      clearInterval(job.heartbeat);
       job.done = true;
       job.finished = Date.now();
       job.result = result;
+      if (job.detached) agentEvent(job, job.cancelled ? 'cancelled' : result?.isError ? 'failed' : 'completed');
       // resultado nunca buscado: some depois de um tempo para não acumular
       const t = setTimeout(() => jobs.delete(job.id), JOB_KEEP_MS);
       if (t.unref) t.unref();
@@ -625,16 +650,27 @@ export function serve({ name, version, tools, call, maxConcurrent, core, deadlin
     return job;
   }
 
+  function agentEvent(job, status, activity) {
+    const file = process.env.APO_DELEGATION_EVENTS_FILE;
+    if (!file || !/^ask_(claude|gpt|gemini)$/.test(job.tool)) return;
+    const result = (job.result?.content || []).filter((entry) => entry.type === 'text').map((entry) => entry.text).join('\n').slice(0, 2400);
+    try {
+      appendFileSync(file, JSON.stringify({ sessionUpdate: 'bridge_agent', id: job.agentKey, kind: job.tool.slice(4),
+        promptKey: job.promptKey, title: job.title, startedAt: job.started, at: Date.now(), status, activity, result }) + '\n');
+    } catch {}
+  }
+
   function pendingNote(job) {
     const d = Math.round(deadlineMs / 1000);
     return text(
       `[TAREFA EM SEGUNDO PLANO: ${job.id}] ${job.tool} passou de ${d}s e continua rodando (o agente NÃO foi interrompido). ` +
-        `Chame ${STATUS_TOOL} com tarefa: "${job.id}" para esperar o resultado (até ${d}s por chamada; repita se ainda não acabou). ` +
+        `Use ${STATUS_TOOL} com tarefa: "${job.id}" se precisar do resultado para continuar (até ${d}s por chamada). ` +
         "Enquanto isso, você pode seguir com outras frentes que não dependem dela. Não refaça esta tarefa em outro agente."
     );
   }
 
   function deliver(job) {
+    agentEvent(job, 'delivered');
     jobs.delete(job.id);
     return prefixed(job.result || text("", false), `[tarefa ${job.id} terminou em ${secs(job.finished - job.started)}]\n\n`);
   }
@@ -656,7 +692,7 @@ export function serve({ name, version, tools, call, maxConcurrent, core, deadlin
     await waitForJob(job);
     if (job.cancelled) return text('A tarefa foi cancelada.');
     if (job.done) return deliver(job);
-    return text(`[TAREFA AINDA RODANDO: ${id}] há ${secs(Date.now() - job.started)}. Chame ${STATUS_TOOL} de novo com tarefa: "${id}".`);
+    return text(`[TAREFA AINDA RODANDO: ${id}] há ${secs(Date.now() - job.started)}. Avance nas frentes independentes antes de consultar de novo.`);
   }
 
   async function handleCall(id, params) {
@@ -705,6 +741,9 @@ export function serve({ name, version, tools, call, maxConcurrent, core, deadlin
         job.detached = true;
         job.silence();
         jobs.set(job.id, job);
+        agentEvent(job, 'in_progress');
+        job.heartbeat = setInterval(() => agentEvent(job, 'in_progress'), 20000);
+        job.heartbeat.unref?.();
         return reply(pendingNote(job));
       }
       const { ctx, cancel } = makeCtx(progressToken);

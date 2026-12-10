@@ -62,6 +62,46 @@ function makeGitUri(repo, ref, filePath) {
   });
 }
 
+function graphHistoryKey(status, refs) {
+  return JSON.stringify([status.head, status.branch, refs.branches, refs.remoteBranches, refs.tags, refs.extraRefs]);
+}
+
+function reusableHistoryTail(previous, status, refs, filters, firstPage) {
+  if (!previous.historyKey || filters.search || filters.fileFilter || !status.head || status.branch !== previous.data.status.branch) return null;
+  const oldHead = previous.data.status.head;
+  if (oldHead === status.head || previous.raw[0]?.hash !== oldHead || firstPage[0]?.hash !== status.head) return null;
+  const simpleHistory = filters.branch === '__ALL__' && refs.branches.length === 1 && !refs.tags.length
+    && (!filters.showRemotes || !refs.remoteBranches.length);
+  if (!simpleHistory && filters.branch !== '__CURRENT__') return null;
+  // Outros refs podem mudar a ordem e as etiquetas mesmo depois da primeira página.
+  const refsApartFromHead = (data) => JSON.stringify([
+    data.branches.filter((branch) => branch.name !== status.branch),
+    data.remoteBranches, data.tags, data.extraRefs,
+  ]);
+  if (refsApartFromHead(refs) !== refsApartFromHead(previous.data)) return null;
+  const added = firstPage.findIndex((commit) => commit.hash === oldHead);
+  if (added <= 0 || firstPage.slice(0, added).some((commit, index) =>
+    commit.parents[0] !== firstPage[index + 1].hash || (!filters.firstParent && commit.parents.length !== 1))) return null;
+  const overlap = Math.min(firstPage.length - added, previous.raw.length);
+  for (let index = 0; index < overlap; index++) {
+    if (firstPage[index + added].hash !== previous.raw[index].hash) return null;
+  }
+  return { raw: [...firstPage, ...previous.raw.slice(overlap)], added };
+}
+
+function graphRowsPatch(before, after) {
+  const same = (a, b) => a === b || (a.hash === b.hash && JSON.stringify(a) === JSON.stringify(b));
+  let start = 0;
+  while (start < before.length && start < after.length && same(before[start], after[start])) start++;
+  let oldEnd = before.length;
+  let newEnd = after.length;
+  while (oldEnd > start && newEnd > start && same(before[oldEnd - 1], after[newEnd - 1])) {
+    oldEnd--;
+    newEnd--;
+  }
+  return { start, remove: oldEnd - start, rows: after.slice(start, newEnd) };
+}
+
 class GitGraphPanel {
   constructor(provider) {
     this.p = provider;
@@ -128,8 +168,6 @@ class GitGraphPanel {
       this.detailsRequest++;
       this.graphPage = null;
       this.clearWatchers();
-      if (this.refreshTimer) clearTimeout(this.refreshTimer);
-      this.refreshTimer = null;
       this.refreshWhenVisible = false;
       this.panel = null;
     });
@@ -141,6 +179,8 @@ class GitGraphPanel {
 
   clearWatchers() {
     this.watchEpoch++;
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.refreshTimer = null;
     for (const w of this.watchers) {
       try {
         w.dispose();
@@ -153,20 +193,26 @@ class GitGraphPanel {
     this.clearWatchers();
     const epoch = this.watchEpoch;
     if (!repoPath || !fs.existsSync(repoPath)) return;
-    const trigger = () => {
+    const refreshWhenIdle = () => {
+      this.refreshTimer = null;
+      if (this.graphAbort) this.refreshTimer = setTimeout(refreshWhenIdle, 450);
+      else if (this.panel?.visible) this.refresh(true);
+      else if (this.panel) this.refreshWhenVisible = true;
+    };
+    const trigger = (uri) => {
+      if (epoch !== this.watchEpoch || repoPath !== this.currentRepo) return;
+      if (this.graphPage?.data.repo.path === repoPath && /^(shallow|grafts)$/.test(path.basename(uri.fsPath))) {
+        this.graphPage.historyKey = null;
+      }
       if (this.refreshTimer) clearTimeout(this.refreshTimer);
-      this.refreshTimer = setTimeout(() => {
-        this.refreshTimer = null;
-        if (this.panel?.visible) this.refresh(true);
-        else if (this.panel) this.refreshWhenVisible = true;
-      }, 450);
+      this.refreshTimer = setTimeout(refreshWhenIdle, 450);
     };
     try {
       const panel = this.panel;
       const locations = await gitData.gitWatchPaths(repoPath);
       if (!panel || this.panel !== panel || this.currentRepo !== repoPath || this.watchEpoch !== epoch) return;
       for (const location of locations) {
-        const gitPattern = new vscode.RelativePattern(location, '{HEAD,index,FETCH_HEAD,MERGE_HEAD,ORIG_HEAD,packed-refs,refs/**,logs/HEAD}');
+        const gitPattern = new vscode.RelativePattern(location, '{HEAD,index,FETCH_HEAD,MERGE_HEAD,ORIG_HEAD,packed-refs,shallow,info/grafts,refs/**,logs/HEAD}');
         const gitWatcher = vscode.workspace.createFileSystemWatcher(gitPattern);
         gitWatcher.onDidChange(trigger);
         gitWatcher.onDidCreate(trigger);
@@ -200,8 +246,40 @@ class GitGraphPanel {
     return this.repos;
   }
 
+  showGraphPage(key, filters, raw, page, refs, count, historyKey, searching = false) {
+    const previous = this.graphPage?.key === key ? this.graphPage : null;
+    const metadata = { ...page, ...refs };
+    const timestamp = previous?.data.commits[0]?.isUncommitted ? previous.data.commits[0].timestamp : undefined;
+    const decorated = gitData.decorateGraphCommits(raw, metadata, filters, timestamp);
+    const sameLayout = previous?.raw === raw
+      && Boolean(previous.data.commits[0]?.isUncommitted) === Boolean(decorated[0]?.isUncommitted)
+      && JSON.stringify(previous.data.stashes) === JSON.stringify(metadata.stashes);
+    const graph = sameLayout
+      ? {
+          rows: decorated[0]?.isUncommitted
+            ? [{ ...decorated[0], graph: previous.data.commits[0].graph }, ...previous.data.commits.slice(1)]
+            : previous.data.commits,
+          maxCols: previous.data.maxCols,
+        }
+      : gitData.computeGraphLayout([...new Map(decorated.map((row) => [row.hash, row])).values()], {
+          firstParent: filters.firstParent,
+          visibleOnly: Boolean(filters.search || filters.fileFilter),
+        });
+    const { commits: _raw, ...meta } = metadata;
+    const data = { ...meta, commits: graph.rows, maxCols: graph.maxCols, searching };
+    this.graphPage = { key, count, data, raw, historyKey };
+    const message = { type: 'graphData', repos: this.repos, filters };
+    if (previous) {
+      const { commits, ...dataMeta } = data;
+      this.post({ ...message, data: dataMeta, rowsPatch: graphRowsPatch(previous.data.commits, commits) });
+    } else {
+      this.post({ ...message, data });
+    }
+  }
+
   async refresh(silent, force, more = false) {
     if (!this.panel) return;
+    const pendingRefresh = Boolean(this.graphAbort || this.refreshTimer || this.refreshWhenVisible);
     this.refreshWhenVisible = false;
     this.graphAbort?.abort();
     const controller = new AbortController();
@@ -219,39 +297,67 @@ class GitGraphPanel {
       const filters = { ...this.filters };
       const key = JSON.stringify([repo, filters]);
       const previous = this.graphPage?.key === key ? this.graphPage : null;
+      const cached = this.graphPage?.data.repo.path === repo ? this.graphPage.data : null;
+      const append = more && Boolean(previous?.historyKey) && !pendingRefresh;
       const count = Math.max(filters.limit, previous?.count || 0) + (more && previous ? 150 : 0);
-      const page = async (limit, skip, metadata) => gitData.getGraphData(repo, {
-        ...filters, limit, skip, previous: metadata, layout: false, signal: controller.signal,
-      });
-      let data = more && previous ? previous.data : await page(Math.min(count, 1000), 0);
-      if (request !== this.graphRequest) return;
-      // Revalidate the displayed history on refresh and request only the next page on scroll.
-      let commits = [...data.commits];
-      let loaded = more && previous ? previous.count : Math.min(count, 1000);
-      while (data.hasMore && loaded < count) {
-        const size = Math.min(1000, count - loaded);
-        const next = await page(size, data.nextSkip, data);
-        if (request !== this.graphRequest) return;
-        if (next.nextSkip <= data.nextSkip) {
-          data = { ...data, hasMore: false };
-          break;
+      const opts = { ...filters, layout: false, decorations: false, signal: controller.signal };
+      let refs = null;
+      const metadata = append
+        ? Promise.resolve({ refs: previous.data })
+        : gitData.getGraphRefs(repo, opts).then((value) => ({ refs: value }), (error) => ({ error }));
+      const status = append ? previous.data.status : await gitData.getGraphStatus(repo, opts);
+      controller.signal.throwIfAborted();
+      // Já temos o histórico na tela. Mudanças só no índice ou na árvore de trabalho
+      // atualizam o status e as linhas locais sem repetir o log.
+      if (previous && !append) {
+        const fresh = await metadata;
+        if (fresh.error) throw fresh.error;
+        refs = fresh.refs;
+        const currentKey = graphHistoryKey(status, refs);
+        if (!force && !more && previous.historyKey === currentKey) {
+          this.showGraphPage(key, filters, previous.raw, { ...previous.data, status }, refs, previous.count, currentKey);
+          return;
         }
-        commits.push(...next.commits);
-        data = next;
-        loaded += size;
       }
-      const unique = [...new Map(commits.map((commit) => [commit.hash, commit])).values()];
-      const graph = gitData.computeGraphLayout(unique, { firstParent: filters.firstParent, visibleOnly: Boolean(filters.search || filters.fileFilter) });
-      data = { ...data, commits: graph.rows, maxCols: graph.maxCols };
-      this.graphPage = { key, count: loaded, data };
-      this.post({
-        type: 'graphData',
-        repos: this.repos,
-        filters,
-        data,
-      });
+
+      const seed = { status, branches: cached?.branches, remoteBranches: cached?.remoteBranches, tags: cached?.tags, remotes: cached?.remotes, worktrees: cached?.worktrees, stashes: cached?.stashes, extraRefs: cached?.extraRefs };
+      const read = (limit, skip) => gitData.getGraphData(repo, { ...opts, limit, skip, previous: { ...seed, ...refs } });
+      const raw = append ? [...previous.raw] : [];
+      let data = append ? previous.data : null;
+      let loaded = append ? previous.count : 0;
+      while (loaded < count && (!data || data.hasMore)) {
+        const checkingNewHead = previous && refs && !force && !more && loaded === 0
+          && status.head !== previous.data.status.head && !filters.search && !filters.fileFilter;
+        const size = Math.min(checkingNewHead ? filters.limit : 1000, count - loaded);
+        const next = await read(size, data?.nextSkip || 0);
+        controller.signal.throwIfAborted();
+        const reusable = checkingNewHead && reusableHistoryTail(previous, status, refs, filters, next.commits);
+        if (reusable) {
+          const { raw: history, added } = reusable;
+          data = { ...next, hasMore: previous.data.hasMore, nextSkip: previous.data.nextSkip + added };
+          this.showGraphPage(key, filters, history, data, refs, previous.count + added, graphHistoryKey(status, refs));
+          return;
+        }
+        raw.push(...next.commits);
+        data = next;
+        // A busca percorre blocos até preencher a página ou esgotar o histórico.
+        if (!filters.search || next.commits.length === size || !next.hasMore) loaded += size;
+        else loaded += next.commits.length;
+        if (!previous && (!filters.search || next.hasMore && loaded < count)) {
+          const searching = Boolean(filters.search && next.hasMore && loaded < count);
+          this.showGraphPage(key, filters, raw.slice(), data, refs || {}, loaded, null, searching);
+        }
+      }
+      const fresh = refs ? { refs } : await metadata;
+      if (fresh.error) throw fresh.error;
+      controller.signal.throwIfAborted();
+      // Metadados da paginação incluem a fotografia do grafo anterior. Só copiar as referências.
+      const { branches, remoteBranches, tags, remotes, worktrees, stashes, extraRefs } = fresh.refs;
+      refs = { branches, remoteBranches, tags, remotes, worktrees, stashes, extraRefs };
+      const historyKey = graphHistoryKey(status, refs);
+      this.showGraphPage(key, filters, raw, data, refs, loaded, historyKey);
     } catch (e) {
-      if (request === this.graphRequest) this.post({ type: 'graphError', message: e && e.message ? e.message : String(e) });
+      if (request === this.graphRequest && !controller.signal.aborted) this.post({ type: 'graphError', message: e && e.message ? e.message : String(e) });
     } finally {
       if (this.graphAbort === controller) this.graphAbort = null;
       if (request === this.graphRequest) this.post({ type: 'loading', loading: false });
@@ -289,6 +395,7 @@ class GitGraphPanel {
 
     switch (m.type) {
       case 'ready':
+        this.graphPage = null;
         await this.refresh();
         return;
 
@@ -314,6 +421,10 @@ class GitGraphPanel {
           limit: Math.max(50, Math.min(1000, Number((m.filters && m.filters.limit) || this.filters.limit) || 150)),
         };
         await this.refresh();
+        return;
+
+      case 'cancelSearch':
+        if (this.filters.search) this.graphAbort?.abort();
         return;
 
       case 'loadMore':

@@ -278,7 +278,7 @@
     }
   }
 
-  function renderRows() {
+  function renderRows(rowsPatch) {
     const d = state.data;
     if (!d || !d.commits || !d.commits.length) {
       el.rows.innerHTML = '';
@@ -286,16 +286,17 @@
       el.loadMoreWrap.hidden = !d?.hasMore;
       el.empty.hidden = false;
       el.empty.textContent = state.filters.search
-        ? d?.hasMore ? 'Ainda há commits antigos para buscar.' : `Nenhum commit encontrado para “${state.filters.search}”.`
+        ? d?.searching ? 'Buscando em commits mais antigos…' : `Nenhum commit encontrado para “${state.filters.search}”.`
         : 'Nenhum commit encontrado neste repositório.';
       return;
     }
     el.empty.hidden = true;
 
     const graphWidth = Math.max(62, PAD_X * 2 + (Math.max(1, d.maxCols || 1) - 1) * LANE_W);
+    const canPatch = rowsPatch && el.history.style.getPropertyValue('--gg-graph-w') === `${graphWidth}px`;
     el.history.style.setProperty('--gg-graph-w', `${graphWidth}px`);
 
-    const html = d.commits
+    const html = (canPatch ? rowsPatch.rows : d.commits)
       .map((c) => {
         const classes = ['gg-row'];
         if (c.hash === state.selectedHash) classes.push('selected');
@@ -325,8 +326,19 @@
       })
       .join('');
 
-    el.rows.innerHTML = html;
-    applyDataStyles(el.rows);
+    if (canPatch) {
+      const { start, remove } = rowsPatch;
+      for (let i = 0; i < remove; i++) el.rows.children[start]?.remove();
+      if (html) {
+        const template = document.createElement('template');
+        template.innerHTML = html;
+        applyDataStyles(template.content);
+        el.rows.insertBefore(template.content, el.rows.children[start] || null);
+      }
+    } else {
+      el.rows.innerHTML = html;
+      applyDataStyles(el.rows);
+    }
     syncActiveRow();
     el.loadMoreWrap.hidden = !d.hasMore;
   }
@@ -707,6 +719,7 @@
     const val = el.search.value;
     el.clearSearch.hidden = !val;
     if (searchTimer) clearTimeout(searchTimer);
+    vscode.postMessage({ type: 'cancelSearch' });
     searchTimer = setTimeout(() => applyFilterUpdate({ search: val, limit: 150 }), 260);
   });
 
@@ -732,8 +745,9 @@
   el.btnRefresh.addEventListener('click', () => vscode.postMessage({ type: 'refresh' }));
   // carrega mais sozinho ao chegar perto do fim da lista (o botão continua para quem preferir)
   let loadingMore = false;
+  let graphLoading = false;
   const requestMore = () => {
-    if (loadingMore || el.loadMoreWrap.hidden) return;
+    if (graphLoading || loadingMore || el.loadMoreWrap.hidden) return;
     loadingMore = true;
     el.loadMore.disabled = true;
     vscode.postMessage({ type: 'loadMore' });
@@ -958,6 +972,13 @@
     const m = ev.data;
     if (!m || typeof m !== 'object' || !m.type) return;
     switch (m.type) {
+      case 'loading':
+        graphLoading = Boolean(m.loading);
+        if (!graphLoading) loadingMore = false;
+        el.loadMore.disabled = graphLoading || loadingMore;
+        el.history.setAttribute('aria-busy', String(graphLoading));
+        return;
+
       case 'graphData': {
         const oldRepo = state.data?.repo?.path;
         const sameRepo = oldRepo && oldRepo === m.data?.repo?.path;
@@ -966,7 +987,15 @@
         const topHash = oldRows[Math.floor(top / ROW_H)]?.hash;
         state.repos = m.repos || [];
         state.filters = m.filters || state.filters;
-        state.data = m.data;
+        const patch = sameRepo ? m.rowsPatch : null;
+        if (patch) {
+          state.data = {
+            ...m.data,
+            commits: [...oldRows.slice(0, patch.start), ...patch.rows, ...oldRows.slice(patch.start + patch.remove)],
+          };
+        } else {
+          state.data = m.data;
+        }
         if ((oldRepo && !sameRepo) || (state.selectedHash === 'UNCOMMITTED' && !state.data?.status?.totalChanges)) {
           state.selectedHash = state.compareFrom = state.compareTo = state.details = null;
           state.detailsLoading = false;
@@ -975,9 +1004,9 @@
           renderDetails();
         }
         loadingMore = false;
-        el.loadMore.disabled = false;
+        el.loadMore.disabled = graphLoading;
         renderToolbarMeta();
-        renderRows();
+        renderRows(patch);
         const nextTop = sameRepo && topHash ? (state.data?.commits || []).findIndex((commit) => commit.hash === topHash) : -1;
         el.history.scrollTop = nextTop >= 0 ? nextTop * ROW_H + top % ROW_H : 0;
         return;

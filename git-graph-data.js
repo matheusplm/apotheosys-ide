@@ -149,6 +149,7 @@ async function discoverRepos(workspaceFolders, opts) {
     const found = [];
     scanGitDirs(folder, found, budget);
     for (const dir of found) {
+      if (seen.has(canonicalPath(dir))) continue;
       const top = await findGitRoot(dir);
       if (top && samePath(top, dir)) add(top, folder);
     }
@@ -255,15 +256,16 @@ function parseStatusV2(out) {
   return info;
 }
 
-async function getRefsAndRemotes(cwd) {
+async function getRefsAndRemotes(cwd, opts) {
   const [refsRes, remotesRes, wtRes] = await Promise.all([
-    git(cwd, ['for-each-ref', '--sort=-committerdate', '--format=%(refname)%09%(refname:short)%09%(objectname)%09%(HEAD)%09%(upstream:short)%09%(upstream:track)']),
-    git(cwd, ['remote']),
-    git(cwd, ['worktree', 'list', '--porcelain']),
+    git(cwd, ['for-each-ref', '--sort=-committerdate', '--format=%(refname)%09%(refname:short)%09%(objectname)%09%(HEAD)%09%(upstream:short)%09%(upstream:track)'], opts),
+    git(cwd, ['remote'], opts),
+    git(cwd, ['worktree', 'list', '--porcelain'], opts),
   ]);
   const branches = [];
   const remoteBranches = [];
   const tags = [];
+  const extraRefs = [];
   if (refsRes.code === 0) {
     for (const line of refsRes.out.split(/\r?\n/)) {
       if (!line) continue;
@@ -274,6 +276,8 @@ async function getRefsAndRemotes(cwd) {
         if (!short.endsWith('/HEAD')) remoteBranches.push({ name: short, hash });
       } else if (full.startsWith('refs/tags/')) {
         tags.push({ name: short, hash });
+      } else if (full.startsWith('refs/replace/')) {
+        extraRefs.push([full, hash]);
       }
     }
   }
@@ -293,11 +297,11 @@ async function getRefsAndRemotes(cwd) {
     }
     if (cur) worktrees.push(cur);
   }
-  return { branches, remoteBranches, tags, remotes, worktrees };
+  return { branches, remoteBranches, tags, remotes, worktrees, extraRefs };
 }
 
-async function getStashes(cwd) {
-  const r = await git(cwd, ['stash', 'list', '--format=%H%x1f%h%x1f%P%x1f%gd%x1f%at%x1f%s']);
+async function getStashes(cwd, opts) {
+  const r = await git(cwd, ['stash', 'list', '--format=%H%x1f%h%x1f%P%x1f%gd%x1f%at%x1f%s'], opts);
   if (r.code !== 0 || !r.out.trim()) return [];
   const list = [];
   for (const line of r.out.split(/\r?\n/)) {
@@ -421,6 +425,44 @@ function computeGraphLayout(commits, { firstParent = false, visibleOnly = false 
   return { rows, maxCols };
 }
 
+async function getGraphStatus(cwd, opts) {
+  const res = await git(cwd, ['status', '--porcelain=v2', '--branch'], opts);
+  opts?.signal?.throwIfAborted();
+  if (res.code !== 0) throw new Error((res.err || 'Não foi possível ler o estado do Git.').trim());
+  return parseStatusV2(res.out);
+}
+
+async function getGraphRefs(cwd, opts) {
+  const [refs, stashes] = await Promise.all([
+    getRefsAndRemotes(cwd, opts),
+    opts?.showStashes === false ? [] : getStashes(cwd, opts),
+  ]);
+  opts?.signal?.throwIfAborted();
+  return { ...refs, stashes };
+}
+
+async function findGraphCommit(cwd, hash, logArgs, status, opts) {
+  const branch = String(opts.branch || '').trim();
+  const target = branch === '__CURRENT__' ? 'HEAD' : branch && branch !== '__ALL__' && isValidRef(branch) ? branch : '';
+  const namespaces = ['refs/heads', 'refs/tags'];
+  if (opts.showRemotes !== false) namespaces.push('refs/remotes');
+  const [entry, contains] = await Promise.all([
+    git(cwd, ['log', '--no-walk', '--decorate=full', logArgs.find((arg) => arg.startsWith('--format=')), hash, '--'], opts),
+    target
+      ? git(cwd, ['merge-base', '--is-ancestor', hash, target], opts)
+      : git(cwd, ['for-each-ref', '--count=1', '--contains=' + hash, ...namespaces], opts),
+  ]);
+  opts.signal?.throwIfAborted();
+  if (entry.code !== 0 || !entry.out) return null;
+  if (contains.code === 0 && (target || contains.out.trim())) return entry;
+  if (target || !status.head) return null;
+  if (status.head === hash) return entry;
+  if (status.branch !== '(detached)') return null;
+  const head = await git(cwd, ['merge-base', '--is-ancestor', hash, 'HEAD'], opts);
+  opts.signal?.throwIfAborted();
+  return head.code === 0 ? entry : null;
+}
+
 async function getGraphData(cwd, options) {
   const opts = options || {};
   const limit = Math.max(20, Math.min(1000, Number(opts.limit) || 150));
@@ -432,14 +474,12 @@ async function getGraphData(cwd, options) {
   const firstParent = !!opts.firstParent;
   const fileFilter = String(opts.fileFilter || '').trim();
 
-  const [statusRes, meta, stashes] = opts.previous ? [null, opts.previous, opts.previous.stashes] : await Promise.all([
-    git(cwd, ['status', '--porcelain=v2', '--branch'], opts),
-    getRefsAndRemotes(cwd),
-    showStashes ? getStashes(cwd) : Promise.resolve([]),
+  const [status, meta] = opts.previous ? [opts.previous.status, opts.previous] : await Promise.all([
+    getGraphStatus(cwd, opts),
+    getGraphRefs(cwd, opts),
   ]);
   opts.signal?.throwIfAborted();
-  if (statusRes && statusRes.code !== 0) throw new Error((statusRes.err || 'Não foi possível ler o estado do Git.').trim());
-  const status = statusRes ? parseStatusV2(statusRes.out) : opts.previous.status;
+  const stashes = meta.stashes || [];
 
   // A pesquisa compara os campos juntos. O deslocamento é medido no log bruto,
   // assim os resultados esparsos ainda podem ser paginados sem pular commits.
@@ -472,10 +512,13 @@ async function getGraphData(cwd, options) {
   const page = [];
   let consumed = 0;
   let hasMore = false;
+  const exact = !skip && !firstParent && !fileFilter && /^[0-9a-f]{40}$/.test(query)
+    ? await findGraphCommit(cwd, query, logArgs, status, opts)
+    : null;
   const scanPages = search ? 5 : 1;
   scan: for (let round = 0; round < scanPages; round++) {
     opts.signal?.throwIfAborted();
-    const logRes = await git(cwd, [...logArgs.slice(0, 1), `--skip=${skip + consumed}`, ...logArgs.slice(1)], opts);
+    const logRes = exact || await git(cwd, [...logArgs.slice(0, 1), `--skip=${skip + consumed}`, ...logArgs.slice(1)], opts);
     opts.signal?.throwIfAborted();
     if (logRes.code !== 0 && status.head) throw new Error((logRes.err || 'Não foi possível ler os commits.').trim());
     const chunks = logRes.code === 0 ? logRes.out.split(RECORD_SEP).filter((chunk) => chunk.trim()) : [];
@@ -521,16 +564,43 @@ async function getGraphData(cwd, options) {
     if (!hasMore || page.length === limit) break;
   }
 
+  const combined = opts.decorations === false ? page : decorateGraphCommits(page, { status, stashes }, { skip, search, fileFilter, showStashes });
+  const { rows, maxCols } = opts.layout === false ? { rows: combined, maxCols: 1 } : computeGraphLayout(combined, {
+    firstParent,
+    visibleOnly: Boolean(search || fileFilter),
+  });
+
+  return {
+    repo: { path: cwd, name: path.basename(cwd) },
+    status,
+    branches: meta.branches || [],
+    remoteBranches: meta.remoteBranches || [],
+    tags: meta.tags || [],
+    remotes: meta.remotes || [],
+    worktrees: meta.worktrees || [],
+    extraRefs: meta.extraRefs || [],
+    stashes,
+    commits: rows,
+    maxCols,
+    hasMore,
+    nextSkip: skip + consumed,
+    skip,
+    limit,
+  };
+}
+
+function decorateGraphCommits(page, { status, stashes }, { skip = 0, search, fileFilter, showStashes }, pendingTimestamp) {
   const combined = [];
   if (skip === 0 && !search && !fileFilter && status.totalChanges > 0) {
+    const timestamp = pendingTimestamp ?? Math.floor(Date.now() / 1000);
     combined.push({
       hash: UNCOMMITTED_HASH,
       shortHash: '*',
       parents: status.head ? [status.head] : [],
       author: 'Você',
       email: '',
-      timestamp: Math.floor(Date.now() / 1000),
-      committerTimestamp: Math.floor(Date.now() / 1000),
+      timestamp,
+      committerTimestamp: timestamp,
       refs: [{ type: 'uncommitted', name: `${status.totalChanges} alteraç${status.totalChanges === 1 ? 'ão' : 'ões'}` }],
       subject: `Mudanças pendentes (${status.staged.length} preparadas, ${status.unstaged.length + status.untracked.length} alteradas${status.conflicted.length ? `, ${status.conflicted.length} conflitos` : ''})`,
       isUncommitted: true,
@@ -572,27 +642,7 @@ async function getGraphData(cwd, options) {
     combined.push(c);
   }
 
-  const { rows, maxCols } = opts.layout === false ? { rows: combined, maxCols: 1 } : computeGraphLayout(combined, {
-    firstParent,
-    visibleOnly: Boolean(search || fileFilter),
-  });
-
-  return {
-    repo: { path: cwd, name: path.basename(cwd) },
-    status,
-    branches: meta.branches,
-    remoteBranches: meta.remoteBranches,
-    tags: meta.tags,
-    remotes: meta.remotes,
-    worktrees: meta.worktrees,
-    stashes,
-    commits: rows,
-    maxCols,
-    hasMore,
-    nextSkip: skip + consumed,
-    skip,
-    limit,
-  };
+  return combined;
 }
 
 function parseNameStatusAndNumstat(nsOut, numOut) {
@@ -948,7 +998,10 @@ module.exports = {
   discoverRepos,
   findGitRoot,
   gitWatchPaths,
+  getGraphStatus,
+  getGraphRefs,
   getGraphData,
+  decorateGraphCommits,
   getCommitDetails,
   compareCommits,
   getFileAtCommit,

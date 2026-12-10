@@ -15,7 +15,8 @@ const DEFAULT_EXE = process.platform === 'linux'
   ? path.join(ROOT, 'ide', `VSCode-linux-${process.arch}`, 'apotheosys')
   : path.join(ROOT, 'ide', 'VSCode-win32-x64', 'Apotheosys.exe');
 const exe = process.env.APO_IDE_EXE || DEFAULT_EXE;
-const extensionPath = process.env.APO_UI_EXTENSION || ROOT;
+const testBuiltin = process.argv.includes('--builtin');
+let extensionPath = process.env.APO_UI_EXTENSION || ROOT;
 
 if (!fs.existsSync(exe)) {
   console.error(`Não achei a IDE em ${exe}. Rode node ide/scripts/refresh.mjs ou aponte APO_IDE_EXE para um Code.exe.`);
@@ -23,6 +24,17 @@ if (!fs.existsSync(exe)) {
 }
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'apo-ui-'));
+if (testBuiltin) {
+  // O driver roda a suíte sem sobrepor a extensão que veio dentro da IDE.
+  extensionPath = path.join(tmp, 'driver');
+  fs.mkdirSync(extensionPath);
+  fs.writeFileSync(path.join(extensionPath, 'package.json'), JSON.stringify({
+    name: 'apotheosys-test-driver',
+    publisher: 'local',
+    version: '0.0.1',
+    engines: { vscode: '^1.100.0' },
+  }));
+}
 const workspace = path.join(tmp, 'projeto');
 fs.mkdirSync(workspace, { recursive: true });
 fs.writeFileSync(path.join(workspace, 'README.md'), '# projeto de teste\n');
@@ -30,18 +42,19 @@ fs.writeFileSync(path.join(workspace, 'README.md'), '# projeto de teste\n');
 const gitEnv = { ...process.env, GIT_COMMITTER_NAME: 'Teste Apotheosys', GIT_COMMITTER_EMAIL: 'test@example.invalid' };
 const git = (args, input) => cp.execFileSync('git', args, { cwd: workspace, input, env: gitEnv, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
 git(['init', '-b', 'main']);
-const history = Array.from({ length: 1418 }, (_, index) => [
+const linearCommits = 6218;
+const history = Array.from({ length: linearCommits }, (_, index) => [
   'commit refs/heads/main',
-  ...(index >= 1416 ? [`mark :${index - 1415}`] : []),
+  ...(index >= linearCommits - 2 ? [`mark :${index - linearCommits + 3}`] : []),
   'committer Teste Apotheosys <test@example.invalid> ' + (1700000000 + index) + ' +0000',
   index === 0 ? 'data 13' : 'data 5', index === 0 ? 'marco-inicial' : 'teste', '',
 ]).flat();
 history.push(
   'commit refs/heads/feature/grafo', 'mark :3',
-  'committer Teste Apotheosys <test@example.invalid> 1700001418 +0000',
+  'committer Teste Apotheosys <test@example.invalid> 1700006218 +0000',
   'data 13', 'linha-lateral', 'from :1', '',
   'commit refs/heads/main',
-  'committer Teste Apotheosys <test@example.invalid> 1700001419 +0000',
+  'committer Teste Apotheosys <test@example.invalid> 1700006219 +0000',
   'data 11', 'merge-grafo', 'from :2', 'merge :3', '',
 );
 git(['fast-import', '--quiet'], history.join('\n') + '\n');
@@ -89,21 +102,24 @@ function extensionHostErrors(logsDir) {
 }
 
 const promptProvider = process.argv.find((arg) => arg.startsWith('--prompt='))?.slice('--prompt='.length);
+const withTeam = process.argv.includes('--team');
 const withPrompt = process.argv.includes('--prompt') || Boolean(promptProvider);
 // a ponte desta instância de teste vai para um arquivo próprio: o bridge.json padrão é o da IDE que
 // o usuário tem aberta, e sobrescrever (e apagar ao fechar) deixava os agentes dela sem navegador
 const env = { ...process.env, APO_UI_RESULT: result, APO_UI_WORKSPACE: workspace, APOTHEOSYS_BRIDGE_FILE: path.join(path.dirname(result), 'bridge.json') };
+if (testBuiltin) env.APO_UI_BUILTIN = '1';
 if (withPrompt) env.APO_UI_PROMPT = '1';
 if (promptProvider) env.APO_UI_PROVIDER = promptProvider;
+if (withTeam) env.APO_UI_TEAM = '1';
 delete env.ELECTRON_RUN_AS_NODE;
 delete env.VSCODE_IPC_HOOK_CLI;
 
 console.log(`Abrindo ${path.basename(exe)} para o teste de interface...`);
 const child = cp.spawn(exe, args, { env, stdio: 'inherit' });
 const killer = setTimeout(() => {
-  console.error(`Tempo esgotado (${withPrompt ? 8 : 3} min): fechando a IDE.`);
+  console.error(`Tempo esgotado (${withPrompt || withTeam ? 8 : 3} min): fechando a IDE.`);
   child.kill();
-}, (withPrompt ? 8 : 3) * 60000);
+}, (withPrompt || withTeam ? 8 : 3) * 60000);
 
 child.on('exit', (code) => {
   clearTimeout(killer);

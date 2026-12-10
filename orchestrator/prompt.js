@@ -319,6 +319,8 @@ function orchestratorPrompt({ cwd, lead: rawLead, member, helpers: rawHelpers = 
   } else {
     triageBody = [
       '- Regra de encapsulamento em agentes: buscar em vários arquivos, ler 3 ou mais para entender ou investigar e editar 2 ou mais: delegue a 1 agente, para a exploração ficar no contexto dele e só o resumo voltar.',
+      '- Ao dividir uma tarefa, dê a cada agente um nome que identifique a frente, arquivos ou área de responsabilidade, um resultado verificável e um ponto de parada. Abra as frentes independentes na mesma rodada e avance no que puder enquanto elas rodam. Deixe etapas dependentes para quando chegarem os resultados necessários.',
+      '- Se uma frente passar vários minutos sem progresso útil, peça um resumo do que foi confirmado, dos arquivos alterados e do bloqueio. Retome só a parte pendente quando houver uma próxima ação concreta. Confira o resultado de cada frente antes da resposta final e indique o que ficou incompleto.',
       sizeTier === 'small'
         ? '- Este projeto é pequeno: 1 agente basta; só paralelize (2 a 4 frentes) se houver partes claramente independentes.'
         : lead !== 'claude' && others.length <= 1

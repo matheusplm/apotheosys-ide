@@ -3,6 +3,7 @@
 // cai no meio de uma tarefa, a próxima ativação oferece continuar de onde parou.
 const fs = require('fs');
 const path = require('path');
+const { createHash } = require('crypto');
 
 const FILE = 'inflight.json';
 const MAX_AGE_MS = 24 * 3600 * 1000;
@@ -31,10 +32,11 @@ class InflightStore {
   constructor(dir) {
     this.dir = dir;
     this.file = path.join(dir, FILE);
+    this.turnDir = path.join(dir, 'inflight-turns');
     this.lastFilesWrite = new Map();
   }
 
-  read() {
+  readLegacy() {
     try {
       const j = JSON.parse(fs.readFileSync(this.file, 'utf8'));
       return j && typeof j === 'object' && !Array.isArray(j) ? j : {};
@@ -43,21 +45,52 @@ class InflightStore {
     }
   }
 
-  write(all) {
+  read() {
+    const all = this.readLegacy();
+    let files;
+    try { files = fs.readdirSync(this.turnDir); } catch { return all; }
+    for (const name of files) {
+      if (!/^[\da-f]{64}\.json$/.test(name)) continue;
+      try {
+        const e = JSON.parse(fs.readFileSync(path.join(this.turnDir, name), 'utf8'));
+        if (!e?.sessionId) continue;
+        if (e.cleared) delete all[e.sessionId];
+        else all[e.sessionId] = e;
+      } catch {}
+    }
+    return all;
+  }
+
+  write(data, file = this.file) {
     try {
-      fs.mkdirSync(this.dir, { recursive: true });
-      const tmp = `${this.file}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(all));
-      fs.renameSync(tmp, this.file);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const tmp = `${file}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(data));
+      fs.renameSync(tmp, file);
     } catch {}
+  }
+
+  entryFile(id) {
+    return path.join(this.turnDir, createHash('sha256').update(String(id)).digest('hex') + '.json');
+  }
+
+  readTurn(id) {
+    try {
+      const e = JSON.parse(fs.readFileSync(this.entryFile(id), 'utf8'));
+      return e.cleared ? null : e;
+    } catch {
+      return this.readLegacy()[id];
+    }
+  }
+
+  writeTurn(e) {
+    this.write({ ...e, updatedAt: Date.now() }, this.entryFile(e.sessionId));
   }
 
   start(sessionId, info) {
     if (!sessionId) return;
     if (this.diaries) this.diaries.delete(sessionId);
-    const all = this.read();
-    all[sessionId] = { sessionId, text: String((info && info.text) || '').slice(0, 4000), cwd: (info && info.cwd) || '', engine: (info && info.engine) || '', files: [], steps: [], agents: {}, cpId: '', startedAt: Date.now(), pid: process.pid };
-    this.write(all);
+    this.writeTurn({ sessionId, text: String(info?.text || '').slice(0, 4000), cwd: info?.cwd || '', engine: info?.engine || '', appVersion: info?.appVersion || '', files: [], steps: [], agents: {}, cpId: '', startedAt: Date.now(), pid: process.pid });
   }
 
   // chamado a cada edição; grava no máximo a cada FILES_THROTTLE_MS (force no fim da lista)
@@ -65,11 +98,11 @@ class InflightStore {
     if (!sessionId) return;
     const now = Date.now();
     if (!force && now - (this.lastFilesWrite.get(sessionId) || 0) < FILES_THROTTLE_MS) return;
-    const all = this.read();
-    if (!all[sessionId]) return;
+    const entry = this.readTurn(sessionId);
+    if (!entry) return;
     this.lastFilesWrite.set(sessionId, now);
-    all[sessionId].files = [...new Set(files || [])].slice(0, MAX_FILES);
-    this.write(all);
+    entry.files = [...new Set(files || [])].slice(0, MAX_FILES);
+    this.writeTurn(entry);
   }
 
   // Diário do turno: passos do orquestrador e o andamento de cada agente. Fica em memória e vai
@@ -131,12 +164,11 @@ class InflightStore {
       }
       return;
     }
-    const all = this.read();
-    if (!all[sessionId]) return;
+    const entry = this.readTurn(sessionId);
+    if (!entry) return;
     this.lastFilesWrite.set(key, now);
     const d = this.diary(sessionId);
-    Object.assign(all[sessionId], { steps: d.steps, agents: d.agents, cpId: d.cpId });
-    this.write(all);
+    this.writeTurn({ ...entry, steps: d.steps, agents: d.agents, cpId: d.cpId });
   }
 
   clear(sessionId) {
@@ -148,10 +180,10 @@ class InflightStore {
       clearTimeout(this.diaryTimers.get(`d:${sessionId}`));
       this.diaryTimers.delete(`d:${sessionId}`);
     }
-    const all = this.read();
-    if (!all[sessionId]) return;
-    delete all[sessionId];
-    this.write(all);
+    if (Object.hasOwn(this.readLegacy(), sessionId)) this.writeTurn({ sessionId, cleared: true });
+    else {
+      try { fs.unlinkSync(this.entryFile(sessionId)); } catch {}
+    }
   }
 
   // turnos interrompidos deste projeto, do mais recente para o mais antigo. Ignora os do próprio
@@ -159,19 +191,20 @@ class InflightStore {
   interrupted(cwd, now) {
     const t = now || Date.now();
     const all = this.read();
-    let changed = false;
     const out = [];
     for (const [id, e] of Object.entries(all)) {
-      if (!e || typeof e !== 'object' || t - (e.startedAt || 0) > MAX_AGE_MS) {
-        delete all[id];
-        changed = true;
+      if (!e || typeof e !== 'object') continue;
+      if (e.pid === process.pid || alive(e.pid)) continue;
+      if (t - (e.updatedAt || e.startedAt || 0) > MAX_AGE_MS) {
+        this.clear(id);
         continue;
       }
-      if (e.pid === process.pid || alive(e.pid)) continue;
-      if (cwd && e.cwd && path.resolve(e.cwd).toLowerCase() !== path.resolve(cwd).toLowerCase()) continue;
+      if (cwd && e.cwd) {
+        const key = (dir) => process.platform === 'win32' ? path.resolve(dir).toLowerCase() : path.resolve(dir);
+        if (key(e.cwd) !== key(cwd)) continue;
+      }
       out.push(e);
     }
-    if (changed) this.write(all);
     return out.sort((a, b) => b.startedAt - a.startedAt);
   }
 }
@@ -179,6 +212,7 @@ class InflightStore {
 function resumePrompt(e) {
   const L = [];
   L.push('A IDE fechou no meio do meu pedido anterior, antes de você terminar. Pedido original:', '', '"""', e.text, '"""', '');
+  if (e.appVersion) L.push(`Versão da IDE quando o turno começou: ${e.appVersion}.`);
   L.push((e.files || []).length ? `Arquivos que já tinham sido alterados: ${e.files.join(', ')}.` : 'Nenhum arquivo tinha sido alterado ainda.');
   if ((e.steps || []).length) {
     L.push('', 'Últimos passos que você deu (do diário do Apotheosys):');

@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { spawnSync } = require('node:child_process');
 const { InflightStore, resumePrompt, MAX_AGE_MS } = require('../inflight');
 
 function tmp() {
@@ -84,4 +85,37 @@ test('turno de outra janela ainda viva não é oferecido para retomar', () => {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
+});
+
+test('diários em sessões diferentes são atualizados sem regravar o mesmo arquivo', () => {
+  const dir = tmp();
+  const a = new InflightStore(dir);
+  const b = new InflightStore(dir);
+  a.start('a', { text: 'primeira', cwd: dir, appVersion: '2.20.0' });
+  b.start('b', { text: 'segunda', cwd: dir });
+  const otherFile = b.entryFile('b');
+  const before = fs.statSync(otherFile, { bigint: true });
+  a.step('a', 'Leu o arquivo');
+  a.clear('a');
+  assert.equal(fs.statSync(otherFile, { bigint: true }).ino, before.ino);
+  assert.equal(b.read().b.text, 'segunda');
+  assert.equal(b.read().a, undefined);
+});
+
+test('nova instância recupera o diário e a versão de um turno deixado em andamento', () => {
+  const dir = tmp();
+  const code = `
+    const { InflightStore } = require(process.argv[1]);
+    const store = new InflightStore(process.argv[2]);
+    store.start('interrompida', { text: 'implementar menu', cwd: process.argv[2], appVersion: '2.19.0' });
+    store.agent('interrompida', { id: 'ui', task: 'desenhar menu', status: 'done', result: 'Menu criado' });
+    store.agent('interrompida', { id: 'test', task: 'validar teclado', status: 'running' });
+  `;
+  const child = spawnSync(process.execPath, ['-e', code, require.resolve('../inflight'), dir], { encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  const [interrupted] = new InflightStore(dir).interrupted(dir);
+  const prompt = resumePrompt(interrupted);
+  assert.match(prompt, /2\.19\.0/);
+  assert.match(prompt, /Menu criado/);
+  assert.match(prompt, /INTERROMPIDOS[\s\S]*validar teclado/);
 });

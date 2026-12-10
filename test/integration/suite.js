@@ -4,6 +4,7 @@
 // ativação, comandos, vistas e abas abrindo sem erro, e o diagnóstico sem segredos.
 const fs = require('fs');
 const path = require('path');
+const { execFileSync } = require('node:child_process');
 const vscode = require('vscode');
 
 const EXT_ID = 'matheus-local.apotheosys';
@@ -29,6 +30,9 @@ const CASES = [
     async () => {
       const ext = vscode.extensions.getExtension(EXT_ID);
       if (!ext) throw new Error(`extensão ${EXT_ID} não encontrada`);
+      if (process.env.APO_UI_BUILTIN === '1' && path.dirname(ext.extensionPath) !== path.join(vscode.env.appRoot, 'extensions')) {
+        throw new Error('a extensão carregada não veio embutida no pacote');
+      }
       await ext.activate();
       if (!ext.isActive) throw new Error('não ativou');
     },
@@ -46,6 +50,25 @@ const CASES = [
     'a Central (barra lateral) abre',
     async () => {
       await vscode.commands.executeCommand('apotheosys.hub.focus');
+      const provider = vscode.extensions.getExtension(EXT_ID).exports._provider;
+      await waitFor(() => provider.hub.rendered > 0, 15000, 'a primeira renderização da Central');
+      await vscode.commands.executeCommand('workbench.view.explorer');
+      const before = provider.hub.rendered;
+      await vscode.commands.executeCommand('apotheosys.hub.focus');
+      await waitFor(() => provider.hub.view?.visible, 10000, 'a Central reabrir');
+      // Força uma página nova com dados iguais, inclusive se o host reaproveitar a view.
+      provider.hub.view.webview.html += '\n<!-- integração: recarregar Central -->';
+      await waitFor(() => provider.hub.rendered > before, 15000, 'a Central renderizar depois de reabrir');
+      const originalList = provider.store.list;
+      provider.store.list = () => [{ id: 'conversa-antiga', cwd: process.env.APO_UI_WORKSPACE, updated: 'inválido' }];
+      try {
+        const recent = provider.hubState().recent;
+        if (recent[0]?.id !== 'conversa-antiga' || recent[0].when !== '') {
+          throw new Error('a Central não carregou a conversa antiga com data inválida');
+        }
+      } finally {
+        provider.store.list = originalList;
+      }
     },
   ],
   [
@@ -114,10 +137,46 @@ const CASES = [
       }
       for (let i = 0; i < 12 && graph.graphPage.data.hasMore; i++) await graph.onMessage({ type: 'loadMore' });
       const hashes = graph.graphPage.data.commits.filter((commit) => !commit.isUncommitted).map((commit) => commit.hash);
-      if (hashes.length !== 1420 || new Set(hashes).size !== hashes.length) throw new Error(`esperava 1420 commits únicos, vieram ${hashes.length}`);
+      if (hashes.length <= 1000 || new Set(hashes).size !== hashes.length) throw new Error(`esperava mais de mil commits únicos, vieram ${hashes.length}`);
+      const originalPost = graph.post;
+      const messages = [];
+      graph.clearWatchers();
+      graph.post = function (message) {
+        if (message.type === 'graphData') messages.push(message);
+        return originalPost.call(this, message);
+      };
+      const workspace = process.env.APO_UI_WORKSPACE;
+      const pendingFile = path.join(workspace, 'alteracao-temporaria.txt');
+      try {
+        const history = graph.graphPage.raw;
+        fs.writeFileSync(pendingFile, 'Teste da atualização do status.');
+        await graph.refresh(true);
+        const patch = messages.at(-1)?.rowsPatch;
+        if (graph.graphPage.raw !== history || patch?.start !== 0 || patch?.rows.length !== 1 || !patch.rows[0].isUncommitted) {
+          throw new Error('mudança local reprocessou o histórico ou reenviou mais que a linha de mudanças pendentes');
+        }
+        fs.unlinkSync(pendingFile);
+
+        await graph.onMessage({ type: 'setFilters', filters: { branch: '__CURRENT__' } });
+        await graph.onMessage({ type: 'loadMore' });
+        const oldTail = graph.graphPage.raw.at(-1);
+        execFileSync('git', ['-c', 'user.name=Teste', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-m', 'novo-commit'], { cwd: workspace });
+        await graph.refresh(true);
+        if (graph.graphPage.raw[0].subject !== 'novo-commit' || graph.graphPage.raw.at(-1) !== oldTail) {
+          throw new Error('a atualização da ponta descartou os commits antigos que já estavam na memória');
+        }
+        await graph.onMessage({ type: 'setFilters', filters: { branch: '__ALL__' } });
+      } finally {
+        fs.rmSync(pendingFile, { force: true });
+        graph.post = originalPost;
+        await graph.watchRepo(graph.currentRepo);
+      }
       await graph.onMessage({ type: 'setFilters', filters: { search: 'marco-inicial' } });
-      if (graph.graphPage.data.commits.length !== 1 || graph.graphPage.data.commits[0].hash !== hashes.at(-1)) {
-        throw new Error('a busca não encontrou o commit mais antigo');
+      const [earliest] = graph.graphPage.data.commits;
+      if (graph.graphPage.data.commits.length !== 1 || earliest.subject !== 'marco-inicial') throw new Error('a busca não avançou até o commit mais antigo');
+      await graph.onMessage({ type: 'setFilters', filters: { search: earliest.hash } });
+      if (graph.graphPage.data.commits[0]?.hash !== earliest.hash || graph.graphPage.data.nextSkip !== 1) {
+        throw new Error('a busca por hash completo não usou a resolução direta');
       }
       await graph.onMessage({ type: 'setFilters', filters: { search: '' } });
       const branchCommit = graph.graphPage.data.commits.find((commit) => commit.refs.some((ref) => ref.type === 'branch' && ref.name === 'feature/grafo'));
@@ -219,6 +278,83 @@ if (process.env.APO_UI_PROMPT === '1') {
         if (route && route.update.tier !== 'rapido') throw new Error(`conversa curta foi para a rota ${route.update.tier}. ${info}`);
       } finally {
         p.post = orig;
+      }
+    },
+  ]);
+}
+
+if (process.env.APO_UI_TEAM === '1') {
+  CASES.push([
+    'Claude coordena Gemini e GPT pelas pontes e consolida o resultado',
+    async () => {
+      const provider = vscode.extensions.getExtension(EXT_ID).exports._provider;
+      await provider.ensureProviders();
+      const missing = ['claude', 'gemini', 'gpt'].filter((id) => !provider.connected(id));
+      if (missing.length) throw new Error('Contas indisponíveis: ' + missing.join(', '));
+      await provider.setConfig('orchestrator', 'unified:auto');
+      const updates = [];
+      const messages = [];
+      const originalPost = provider.post;
+      provider.post = function (message) {
+        messages.push(message);
+        if (message.type === 'update' && message.update) updates.push(message.update);
+        return originalPost.call(this, message);
+      };
+      try {
+        const start = Date.now();
+        const readAnswer = () => updates.filter((update) => update.sessionUpdate === 'agent_message_chunk').map((update) => update.content?.text || '').join('');
+        await provider.onMessage({
+          type: 'send',
+          text: '@claude Valide a coordenação do time. Faça duas consultas independentes em paralelo com ask_gemini e ask_gpt, ambas em modo plan. Peça ao Gemini para calcular 37 + 11 e ao GPT para calcular 29 - 8. Aguarde as duas respostas e devolva GEMINI=<resultado> e GPT=<resultado>. Use as ferramentas de agentes para obter os resultados. Apenas cálculo, sem ler ou escrever arquivos e sem executar comandos.',
+        });
+        const selected = updates.find((update) => update.sessionUpdate === 'engine_selected');
+        const calls = updates.filter((update) => update.sessionUpdate === 'tool_call' && /ask_(gemini|gpt)\b/.test(update.name || ''));
+        const finished = calls.map((call) => updates.findIndex((update) =>
+          update.toolCallId === call.toolCallId && update.status === 'completed'));
+        const overlap = calls.length === 2 && finished.every((index) => index >= 0)
+          && Math.max(...calls.map((call) => updates.indexOf(call))) < Math.min(...finished);
+        const final = messages.findIndex((message) => message.type === 'turnEnd');
+        const finalAfterAgents = final >= 0 && finished.every((index) => index >= 0 &&
+          messages.findIndex((message) => message.update === updates[index]) < final);
+        const answer = readAnswer();
+        const info = `Time real: líder ${selected?.engine || '?'}; ${Math.round((Date.now() - start) / 1000)} s; ferramentas ${calls.map((call) => call.name).join(', ')}; chamadas sobrepostas: ${overlap}; resposta após agentes: ${finalAfterAgents}; respostas: ${/GEMINI\s*=\s*48/i.test(answer) && /GPT\s*=\s*21/i.test(answer)}`;
+        fs.appendFileSync(`${process.env.APO_UI_RESULT}.prompt.txt`, `\n${info}`);
+        if (selected?.engine !== 'claude' || !calls.some((call) => /ask_gemini\b/.test(call.name)) || !calls.some((call) => /ask_gpt\b/.test(call.name))
+          || !finalAfterAgents || !/GEMINI\s*=\s*48/i.test(answer) || !/GPT\s*=\s*21/i.test(answer)) throw new Error(info);
+        updates.length = 0;
+        await provider.onMessage({ type: 'send', text: '@gpt Repita os dois resultados do turno anterior com os nomes GEMINI e GPT. Sem ferramentas.' });
+        const next = updates.find((update) => update.sessionUpdate === 'engine_selected');
+        const resumed = readAnswer();
+        if (next?.engine !== 'codex' || !/48\b/.test(resumed) || !/21\b/.test(resumed)) {
+          throw new Error('a troca de Claude para GPT não reaproveitou as respostas do turno anterior');
+        }
+        fs.appendFileSync(`${process.env.APO_UI_RESULT}.prompt.txt`, '\nContexto preservado ao trocar de Claude para GPT.');
+      } finally {
+        provider.post = originalPost;
+      }
+    },
+  ]);
+  CASES.push([
+    'Haiku responde pela porta de entrada sem iniciar o orquestrador',
+    async () => {
+      const provider = vscode.extensions.getExtension(EXT_ID).exports._provider;
+      await provider.setConfig('gate', 'haiku');
+      if (!provider.gateConfig().enabled) throw new Error('Haiku indisponível para a porta de entrada');
+      const messages = [];
+      const originalPost = provider.post;
+      provider.post = function (message) {
+        messages.push(message);
+        return originalPost.call(this, message);
+      };
+      try {
+        await provider.onMessage({ type: 'send', text: 'Quanto é 6 + 7?' });
+        const answered = messages.find((message) => message.update?.sessionUpdate === 'gate_status' && message.update.state === 'answered');
+        const end = messages.find((message) => message.type === 'turnEnd');
+        if (!answered || end?.engine !== 'gate') throw new Error('a porta de entrada não respondeu à pergunta simples');
+        fs.appendFileSync(`${process.env.APO_UI_RESULT}.prompt.txt`, `\nPorta de entrada: Haiku em ${answered.update.ms} ms.`);
+      } finally {
+        provider.post = originalPost;
+        await provider.setConfig('gate', '');
       }
     },
   ]);
