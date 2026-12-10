@@ -3,7 +3,7 @@
   "displayName": "Apotheosys",
   "description": "Central de IAs no VS Code: Claude, Gemini e GPT orquestrando agentes juntos, com regras, memória, skills e limites de uso.",
   "publisher": "matheus-local",
-  "version": "2.21.1",
+  "version": "2.21.2",
   "icon": "media/logo.png",
   "license": "MIT",
   "private": true,
@@ -130,6 +130,10 @@
       {
         "command": "apotheosys.checkForUpdate",
         "title": "Apotheosys: Procurar versão nova"
+      },
+      {
+        "command": "apotheosys.models",
+        "title": "Apotheosys: Modelos permitidos"
       },
       {
         "command": "apotheosys.openInEditor",
@@ -943,7 +947,7 @@
               }
             }
           },
-          "description": "Modelos e esforços permitidos por provedor. Configure pela aba Modelos do chat. Quando enabled=true, somente modelos cadastrados e níveis marcados podem ser usados; novos modelos ficam bloqueados. Aplica a orquestração, pontes e tarefas internas após o turno ativo."
+          "description": "Modelos e esforços permitidos por provedor. A aba Modelos gerencia a trava compartilhada com a IDE. Os valores existentes aqui são importados na primeira abertura, e edições feitas nestas configurações com o editor aberto são aplicadas à trava compartilhada."
         }
       }
     },

@@ -11,6 +11,7 @@ const { CodexEngine } = require('./engines/codex');
 const { orchestratorPrompt } = require('./orchestrator/prompt');
 const { credentialGuidance } = require('./lib/credential-policy');
 const modelPolicy = require('./lib/model-policy');
+const { ModelPolicyStore, legacyRules } = require('./lib/model-policy-store');
 const { JsonlTail, promptKey } = require('./lib/codex-agents');
 const { PROVIDERS, run, fetchClaudeUsage, fetchGeminiUsage, fetchGptUsage, groupGptModels, unifiedChoice, installSteps, NO_PERMISSION } = require('./providers');
 const { UnifiedEngine, classify } = require('./engines/unified');
@@ -617,7 +618,7 @@ class ApotheosysProvider {
       }),
       vscode.workspace.onDidCloseTextDocument(() => this.postActiveFile()),
       vscode.workspace.onDidChangeConfiguration((e) => {
-        if (e.affectsConfiguration('apotheosys.models.policy')) this.onModelPolicyChanged().catch((err) => this.postError(err));
+        if (!this.parent && e.affectsConfiguration('apotheosys.models.policy')) this.syncLegacyModelPolicy();
         if ((e.affectsConfiguration('apotheosys.access') || e.affectsConfiguration('apotheosys.security.allowChatCredentials')) && !this.applyingAccess) this.onAccessChanged().catch((err) => this.postError(err));
         if (e.affectsConfiguration('apotheosys.limits') || e.affectsConfiguration('apotheosys.subagents')) {
           this.postSettings();
@@ -640,6 +641,7 @@ class ApotheosysProvider {
       );
     }
     if (!this.parent) {
+      this.watchModelPolicy();
       detectElevated().then((v) => {
         this.isAdmin = v;
         this.postSettings();
@@ -658,6 +660,9 @@ class ApotheosysProvider {
     this.forcedLimits = {};
     this.liveLimits = {};
     this.storageDir = context.globalStorageUri.fsPath;
+    const modelPolicyHome = process.env.APO_UI_RESULT ? path.dirname(process.env.APO_UI_RESULT) : accountStore.home;
+    this.modelPolicyStore = new ModelPolicyStore(modelPolicyHome);
+    this.modelPolicySource = crypto.createHash('sha256').update(this.storageDir).digest('hex');
     this.store = new SessionStore(path.join(this.storageDir, 'sessions'), { version: context.extension?.packageJSON?.version });
     this.checkpoints = new CheckpointStore(this.storageDir);
     this.inflight = new InflightStore(this.storageDir);
@@ -1952,7 +1957,45 @@ class ApotheosysProvider {
     return ['claude', 'gpt', 'gemini'].filter((id) => !dis.has(id) && this.allowedModels(id).length && this.providers[id] && (this.providers[id].status === 'connected' || this.providers[id].loggedIn));
   }
 
-  modelPolicy() { return config().get('models.policy', {}) || {}; }
+  modelPolicy() {
+    const root = this.parent || this;
+    const legacy = config().get('models.policy', {}) || {};
+    return root.modelPolicyStore ? root.modelPolicyStore.policy(root.modelPolicySource, legacy) : legacy;
+  }
+
+  watchModelPolicy() {
+    const changed = () => {
+      const revision = JSON.stringify(this.modelPolicy());
+      if (revision === this.lastModelPolicy) return;
+      this.lastModelPolicy = revision;
+      for (const chat of [this, ...this.tabs]) chat.onModelPolicyChanged().catch(error => chat.postError(error));
+    };
+    this.notifyModelPolicyChanged = () => {
+      try { changed(); } catch (error) { this.postError(error); }
+    };
+    const file = this.modelPolicyStore.file;
+    fs.watchFile(file, { persistent: false, interval: 500 }, this.notifyModelPolicyChanged);
+    this.disposables.push({ dispose: () => fs.unwatchFile(file, this.notifyModelPolicyChanged) });
+    this.syncLegacyModelPolicy();
+  }
+
+  syncLegacyModelPolicy() {
+    const previous = this.legacyModelPolicy;
+    const legacy = config().get('models.policy', {}) || {};
+    this.legacyModelPolicy = legacy;
+    const save = () => this.modelPolicyStore.update(this.modelPolicySource, legacy, policy => {
+      if (!previous) return policy;
+      const next = { ...policy };
+      for (const id of modelPolicy.PROVIDERS) {
+        if (JSON.stringify(previous[id]) === JSON.stringify(legacy[id])) continue;
+        if (legacy[id]) next[id] = legacyRules(legacy[id]);
+        else delete next[id];
+      }
+      return next;
+    });
+    this._modelPolicyUpdate = (this._modelPolicyUpdate || Promise.resolve()).catch(() => {}).then(save);
+    this._modelPolicyUpdate.then(this.notifyModelPolicyChanged).catch(error => this.postError(error));
+  }
 
   modelCatalog() { return Object.values(this.providers || {}).flatMap(p => p.models || []); }
 
@@ -1965,10 +2008,12 @@ class ApotheosysProvider {
     const save = async () => {
       const actions = Array.isArray(action) ? action : [action];
       if (!actions.length || actions.length > 1000) throw new Error('Quantidade inválida de alterações de modelos.');
-      const next = actions.reduce((policy, item) => modelPolicy.patch(policy, this.modelCatalog(), item), this.modelPolicy());
-      await config().update('models.policy', next, vscode.ConfigurationTarget.Global);
+      const catalog = this.modelCatalog();
+      const legacy = config().get('models.policy', {}) || {};
+      const next = await root.modelPolicyStore.update(root.modelPolicySource, legacy, policy =>
+        actions.reduce((current, item) => modelPolicy.patch(current, catalog, item), policy));
       this.post({ type: 'modelPolicySaved', policy: next });
-      this.postSession();
+      root.notifyModelPolicyChanged();
     };
     root._modelPolicyUpdate = (root._modelPolicyUpdate || Promise.resolve()).catch(() => {}).then(save);
     try { await root._modelPolicyUpdate; }
@@ -1978,13 +2023,24 @@ class ApotheosysProvider {
   async onModelPolicyChanged() {
     this.postSession();
     this.postMentions();
-    if (!this.engine) return;
+    if (!this.engine || this.engineUsesModelPolicy(this.engine)) return;
     if (this.engineBusy()) {
       this.pendingAccessRestart = true;
       this.post({ type: 'note', text: 'Limites de modelos salvos. Serão aplicados após o turno ativo, sem interromper o trabalho.' });
       return;
     }
     await this.restartKeepingChat();
+  }
+
+  engineUsesModelPolicy(engine) {
+    return JSON.stringify(engine.opts?.modelPolicy || {}) === JSON.stringify(this.modelPolicy());
+  }
+
+  async ensureEngineModelPolicy() {
+    const engine = this.engine;
+    if (!engine || this.engineUsesModelPolicy(engine)) return this.ensureStarted(true);
+    const resume = engine.sessionId ? { sessionId: engine.sessionId, totals: engine.totals } : this.lastResumeFrom;
+    return this.start(resume, true);
   }
 
   orchestratorChoices() {
@@ -5601,6 +5657,7 @@ class ApotheosysProvider {
   }
 
   async quickAiExes() {
+    await (this.parent || this)._modelPolicyUpdate;
     await this.ensureProviders();
     const build = () => {
       const c = config();
@@ -7260,6 +7317,7 @@ class ApotheosysProvider {
         this.saveSession();
       }
       // porta de entrada: se ela mesma responde, o orquestrador (e o que ele custa) nem é chamado
+      await (this.parent || this)._modelPolicyUpdate;
       if (!isVerifyFix && !opts?.agentFollowUp && !opts?.resumePaused) {
         if (!attach && !(images || []).length && await this.tryLocalLookup(text)) return;
         if (!this.cancelPending && await this.tryGate(text, images, { ...opts, _fromOrchestrator: false, attach })) {
@@ -7274,7 +7332,7 @@ class ApotheosysProvider {
         return;
       }
       this.pickAutoEffort(text);
-      await this.swapEngine(() => this.ensureStarted(true));
+      await this.swapEngine(() => this.ensureEngineModelPolicy());
       await this.syncAutoEffort();
       if (!this.engine) {
         this.post({ type: 'turnEnd', stopReason: 'error' });
@@ -7364,6 +7422,7 @@ class ApotheosysProvider {
           engine = this.engine;
         }
         if (!engine) throw new Error('Nenhuma IA disponível agora.');
+        if (!this.engineUsesModelPolicy(engine)) throw new Error('A trava de modelos mudou durante a preparação. Envie o pedido novamente para aplicar as permissões atuais.');
         const blocks = [...this.buildPrompt(text, false, images), ...request.editorBlocks.map((block) =>
           block.type === 'resource' ? { ...block, resource: { ...block.resource } } : block)];
         const notes = [];
@@ -8360,6 +8419,7 @@ function activate(context) {
     vscode.commands.registerCommand('apotheosys.clearChat', onActive((p) => p.clearChat())),
     vscode.commands.registerCommand('apotheosys.restart', onActive((p) => p.restart())),
     vscode.commands.registerCommand('apotheosys.settings', onActive((p) => p.openOverlay('settings'))),
+    vscode.commands.registerCommand('apotheosys.models', onActive((p) => p.openOverlay('settings', 'modelos'))),
     vscode.commands.registerCommand('apotheosys.rules', () => provider.openRules()),
     vscode.commands.registerCommand('apotheosys.export', onActive((p) => p.exportSession())),
     vscode.commands.registerCommand('apotheosys.compact', onActive((p) => p.compactConversation())),

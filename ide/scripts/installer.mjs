@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveToolchain } from './toolchain.mjs';
 import { installerNames } from './artifact-names.mjs';
+import { recordInstaller, verifyExtension } from './artifact-extension.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -83,6 +84,7 @@ if (!skipApply) {
 
 syncBuiltInExtensions();
 syncProductAndChecksums();
+const extension = await verifyExtension(path.join(appDir, 'extensions', 'apotheosys'));
 
 const gulpTarget = `vscode-win32-${arch}-${setupKind}-setup`;
 console.log(`Compilando instalador Inno Setup (${gulpTarget})...`);
@@ -103,6 +105,7 @@ const { version } = JSON.parse(fs.readFileSync(path.join(appDir, 'extensions', '
 const outFileName = installerNames(version, arch)[setupKind];
 const destExe = path.join(distDir, outFileName);
 fs.copyFileSync(builtExe, destExe);
+await recordInstaller(destExe, extension);
 
 const sizeMb = (fs.statSync(destExe).size / (1024 * 1024)).toFixed(1);
 console.log(`Instalador atualizado em: ${destExe} (${sizeMb} MB)`);

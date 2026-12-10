@@ -69,7 +69,12 @@ jobs:
         run: node test/run.js
 
       - name: Empacotar a extensão (.vsix)
-        run: npx --yes @vscode/vsce package --no-dependencies --skip-license -o "apotheosys-$VERSION.vsix"
+        run: |
+          npx --yes @vscode/vsce package --no-dependencies --skip-license -o "apotheosys-$VERSION.vsix"
+          CHECK_DIR="$(mktemp -d)"
+          trap 'rm -rf -- "$CHECK_DIR"' EXIT
+          unzip -q "apotheosys-$VERSION.vsix" -d "$CHECK_DIR"
+          node ide/scripts/artifact-extension.mjs "$CHECK_DIR/extension"
 
       - name: Criar ou atualizar o rascunho
         run: |

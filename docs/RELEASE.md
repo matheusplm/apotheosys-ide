@@ -56,7 +56,7 @@ node ide/scripts/installer-linux.mjs # no Linux, com o checkout do Code-OSS e su
 
 No Linux, use `--skip-build` para reaproveitar um pacote já compilado com módulos nativos para o mesmo sistema e arquitetura. O empacotador valida os módulos do SQLite, do log e do terminal antes de gerar o tarball. Os arquivos de pré-lançamento levam a versão beta no nome.
 
-Os dois embutem a extensão do jeito que ela está no disco. Se você mudar código depois daqui, rode os dois de novo. O passo 5 confere a versão embutida e recusa arquivos compilados com outra.
+Os dois embutem a extensão do checkout e registram o SHA-256 do instalador e dos arquivos da trava de modelos em um arquivo `.build.json` ao lado de cada pacote. O passo 5 valida esse registro antes do envio. Se você mudar o código depois do build, gere os pacotes novamente.
 
 ### 4. Commit, tag e push
 
@@ -69,6 +69,7 @@ git push origin main vX.Y.Z
 Em **Actions → Release**, acompanhe a execução. Em uns 5 minutos ela:
 - confere a versão e o CHANGELOG;
 - roda os testes;
+- confere se o VSIX contém a versão e os arquivos da trava de modelos do checkout da tag;
 - cria o rascunho da release com as notas e o `apotheosys-X.Y.Z.vsix`.
 
 ### 5. Subir os instaladores e publicar

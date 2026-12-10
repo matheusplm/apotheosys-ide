@@ -6,6 +6,7 @@ const os = require('os');
 const path = require('path');
 const cp = require('child_process');
 const p = require('../lib/model-policy');
+const { ModelPolicyStore } = require('../lib/model-policy-store');
 const { UnifiedEngine } = require('../engines/unified');
 const { buildCodexArgs } = require('../engines/codex');
 const { buildClaudeArgs } = require('../engines/claude');
@@ -71,6 +72,39 @@ test('roteamento crítico respeita Astra/Opus desligados e limites nos esforços
   assert.deepEqual(engine.modelFor('codex','critico'),{model:'gpt-6.2-sol',effort:'medium'});
   assert.deepEqual(engine.modelFor('claude','critico'),{model:'haiku',effort:'low'});
   assert.deepEqual(engine.modelFor('agy','critico'),{model:'gemini-flash',effort:'low'});
+});
+
+test('IDE e VS Code compartilham a trava, importam configurações antigas sem liberar modelos e conservam salvamentos concorrentes', async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'apo-model-policy-store-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const ide = new ModelPolicyStore(home);
+  const code = new ModelPolicyStore(home);
+  const olderIde = { gpt: policy.gpt };
+  const olderCode = { ...policy, gpt: { ...policy.gpt, models: { 'gpt:gpt-6.2-sol': { enabled: true, efforts: ['low'] } } } };
+
+  await ide.update('ide', olderIde);
+  const imported = await code.update('code', olderCode);
+  assert.deepEqual(p.resolve('gpt', 'gpt-6.2-sol', null, catalog, imported), { model: 'gpt-6.2-sol', effort: 'low' });
+  assert.throws(() => p.resolve('gpt', 'gpt-6.2-astra', null, catalog, ide.policy('ide', olderIde), { explicitModel: true }), /bloqueado/);
+
+  await Promise.all([
+    ide.update('ide', olderIde, current => p.patch(current, catalog, { provider: 'claude', enabled: false })),
+    code.update('code', olderCode, current => p.patch(current, catalog, { provider: 'gpt', model: 'gpt:gpt-6.2-sol', effort: 'medium', allowed: true })),
+  ]);
+  const fromNewVersion = new ModelPolicyStore(home).policy('ide', {});
+  assert.equal(fromNewVersion.claude.enabled, false);
+  assert.deepEqual(fromNewVersion.gpt.models['gpt:gpt-6.2-sol'].efforts, ['low', 'medium']);
+  assert.throws(() => p.resolve('gpt', 'gpt-6.2-astra', null, catalog, fromNewVersion, { explicitModel: true }), /bloqueado/);
+
+  fs.writeFileSync(ide.file, '{ invalido');
+  assert.throws(() => code.policy('code', olderCode), /Não consegui ler a trava/);
+});
+
+test('ativar uma trava pela primeira vez exige marcar os modelos permitidos', () => {
+  const active = p.patch({}, catalog, { provider: 'gpt', enabled: true });
+  assert.deepEqual(p.filterChoices(catalog.filter(choice => choice.value.startsWith('gpt:')), active, 'gpt'), []);
+  const next = p.patch(active, catalog, { provider: 'gpt', model: 'gpt:gpt-6.2-sol', allowed: true });
+  assert.deepEqual(p.filterChoices(catalog.filter(choice => choice.value.startsWith('gpt:')), next, 'gpt').map(choice => choice.value), ['gpt:gpt-6.2-sol']);
 });
 
 test('execuções restritas bloqueiam delegação nativa e recusam combinações proibidas antes de iniciar', () => {

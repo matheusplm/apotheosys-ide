@@ -161,6 +161,7 @@
     h += '<div class="side-actions">';
     h += btn('Acesso e permissões', 'settings', { tab: 'acesso' }, 'big');
     h += btn('Limites', 'settings', { tab: 'limites' }, 'big');
+    h += btn('Modelos permitidos', 'settings', { tab: 'modelos' }, 'big');
     h += btn('Memória', 'settings', { tab: 'memoria' }, 'big');
     h += btn('Regras', 'rules', {}, 'big');
     h += btn('Configurações do VS Code', 'vscodeSettings', {}, 'big');

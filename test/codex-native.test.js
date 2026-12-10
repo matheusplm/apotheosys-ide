@@ -41,8 +41,13 @@ test('saída não zero sem turn.failed marca subagentes pendentes como falha', a
 
 test('cancelamento solicitado continua interrompendo subagentes sem marcar falha', {timeout:15000}, async t => {
   const {dir,exe}=fixture(t),updates=[];
+  const started = new Set();
   const engine=new CodexEngine({exe,cwd:dir,env:{FAKE_CODEX_AGENTS:'1',FAKE_CODEX_PENDING:'1'},log:()=>{},onUpdate:u=>{
-    updates.push(u);if(u.sessionUpdate==='codex_agents' && u.list.some(n=>n.status==='in_progress'))setImmediate(()=>engine.cancel());
+    updates.push(u);
+    if (u.sessionUpdate !== 'codex_agents') return;
+    const bothStarted = started.has('child-alpha') && started.has('child-beta');
+    for (const node of u.list) if (node.status === 'in_progress') started.add(node.id);
+    if (!bothStarted && started.has('child-alpha') && started.has('child-beta')) setImmediate(() => engine.cancel());
   },onExit:()=>{}});
   t.after(()=>engine.dispose());const result=await engine.prompt([{type:'text',text:'verifique'}]);
   assert.equal(result.stopReason,'cancelled');

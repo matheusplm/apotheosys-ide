@@ -3168,7 +3168,7 @@
   }
 
   function modelsTab() {
-    let h = '<div class="set-sec"><div class="set-title">Modelos e esforços permitidos</div><div class="set-hint">Escolha os modelos e níveis de raciocínio que o Apotheosys pode usar no chat, nos agentes, nas tarefas internas e nas trocas automáticas. Marque e salve; os limites entram em vigor após o turno ativo.</div><button type="button" class="seg-btn" data-refresh-models="true">Atualizar catálogo</button> <button type="button" class="seg-btn on" data-model-save="true"' + (!modelPolicyActions.length || modelPolicySaving ? ' disabled' : '') + '>' + (modelPolicySaving ? 'Salvando…' : 'Salvar limites') + '</button>' + (modelPolicyActions.length ? '<div class="set-hint">Há alterações não salvas.</div><button type="button" class="seg-btn" data-model-discard="true">Descartar alterações</button>' : '') + '<div class="set-hint">A lista vem do catálogo registrado na conexão. Provedores sem descoberta dinâmica usam os modelos conhecidos pela extensão.</div></div>';
+    let h = '<div class="set-sec"><div class="set-title">Modelos e esforços permitidos</div><div class="set-hint">A trava vale para a IDE e a extensão do VS Code neste computador, inclusive para agentes e trocas automáticas. Ative por provedor, marque o que pode rodar e salve. A mudança vale a partir do próximo turno.</div><button type="button" class="seg-btn" data-refresh-models="true">Atualizar catálogo</button> <button type="button" class="seg-btn on" data-model-save="true"' + (!modelPolicyActions.length || modelPolicySaving ? ' disabled' : '') + '>' + (modelPolicySaving ? 'Salvando…' : 'Salvar limites') + '</button>' + (modelPolicyActions.length ? '<div class="set-hint">Há alterações não salvas.</div><button type="button" class="seg-btn" data-model-discard="true">Descartar alterações</button>' : '') + '</div>';
     if (!modelCatalog.length) return h + '<div class="set-sec">Conecte uma IA para carregar os modelos.</div>';
     for (const p of modelCatalog) {
       const policy = (modelPolicyDraft || modelPolicy)[p.id] || {};
@@ -3309,14 +3309,15 @@
       if (!provider) return;
       const saved = modelPolicyDraft[action.provider] || {};
       if (!action.model) {
-        modelPolicyDraft[action.provider] = { enabled: action.enabled, models: saved.models || Object.fromEntries((provider.models || []).filter(c => !c.value.endsWith(':default')).map(c => [c.value, { enabled: true, efforts: c.efforts || [] }])) };
+        modelPolicyDraft[action.provider] = { enabled: action.enabled, models: saved.models || {} };
       } else {
         const c = (provider.models || []).find(c => c.value === action.model);
         if (!c || !saved.enabled) return;
-        const rule = saved.models[action.model] || { enabled: false, efforts: c.efforts || [] };
+        const models = (saved.models ||= {});
+        const rule = models[action.model] || { enabled: false, efforts: c.efforts || [] };
         if (action.effort) rule.efforts = action.allowed ? [...new Set([...(rule.efforts || []), action.effort])] : (rule.efforts || []).filter(e => e !== action.effort);
         else rule.enabled = action.allowed;
-        saved.models[action.model] = rule;
+        models[action.model] = rule;
       }
       modelPolicyActions.push(action);
       return renderSettings();

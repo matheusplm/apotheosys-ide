@@ -69,10 +69,25 @@ const tmp = (p) => fs.mkdtempSync(path.join(os.tmpdir(), p));
 
 test('limites de modelos aguardam o turno ativo sem interromper outros trabalhos', async () => {
   const messages=[];
-  const p=Object.assign(Object.create(ApotheosysProvider.prototype),{engine:{},postSession(){},postMentions(){},engineBusy:()=>true,post:m=>messages.push(m),restartKeepingChat(){throw Error('não deve reiniciar no meio do turno');}});
+  const p=Object.assign(Object.create(ApotheosysProvider.prototype),{engine:{},modelPolicy:()=>({gpt:{enabled:true,models:{}}}),postSession(){},postMentions(){},engineBusy:()=>true,post:m=>messages.push(m),restartKeepingChat(){throw Error('não deve reiniciar no meio do turno');}});
   await p.onModelPolicyChanged();
   assert.equal(p.pendingAccessRestart,true);
   assert.match(messages[0].text,/após o turno ativo/);
+});
+
+test('novo turno reabre a sessão com a trava atual antes que o monitor de arquivos seja chamado', async () => {
+  const policy = { gpt: { enabled: true, models: {} } };
+  const p = Object.assign(Object.create(ApotheosysProvider.prototype), {
+    engine: { sessionId: 'thread-preserved', totals: { input: 1 }, opts: { modelPolicy: {} } },
+    modelPolicy: () => policy,
+    start: async (resume, keepUi) => {
+      assert.deepEqual(resume, { sessionId: 'thread-preserved', totals: { input: 1 } });
+      assert.equal(keepUi, true);
+      p.engine.opts.modelPolicy = policy;
+    },
+  });
+  await p.ensureEngineModelPolicy();
+  assert.equal(p.engineUsesModelPolicy(p.engine), true);
 });
 
 test('sessão retomada recebe atualização e remoção dos limites de modelos uma única vez', () => {

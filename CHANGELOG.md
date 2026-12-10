@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.21.2
+
+- A Apotheosys IDE e a extensão do VS Code agora compartilham a trava de modelos e esforços. As regras antigas são importadas, e a primeira ativação de uma trava exige escolher quais modelos podem rodar.
+- A Central e a paleta de comandos ganharam o atalho **Modelos permitidos**. Modelos e esforços fora da lista ficam bloqueados também para agentes e trocas automáticas.
+- A publicação confere se o VSIX e os instaladores incluem a versão e os arquivos da trava do mesmo código-fonte.
+
 ## 2.21.1
 
 - A versão instalada aparece no canto inferior direito da barra de status. Clique na versão para procurar atualizações.

@@ -213,11 +213,11 @@ As IAs nunca recebem o valor de uma chave:
 
 ### Modelos e esforços permitidos
 
-Em **Configurações do chat → Modelos**, ative os limites do provedor, marque os modelos e os esforços que quer permitir e clique em **Salvar limites**. Você pode, por exemplo, permitir Luna somente em `xhigh`/`max`, Sol em `low`/`medium` e desligar Astra. **Descartar alterações** abandona apenas o rascunho da tela. Cada provedor tem uma lista independente; Claude/GPT oferecidos pelo Antigravity ficam no catálogo dessa conexão.
+Abra **Modelos permitidos** na Central ou na paleta de comandos. Ative a trava do provedor, marque os modelos e os esforços que quer permitir e clique em **Salvar limites**. A primeira ativação deixa a lista vazia. Você pode, por exemplo, permitir Luna em `xhigh`/`max` e Sol em `low`/`medium`, deixando Astra desmarcado. Cada provedor tem sua própria lista. Claude e GPT oferecidos pelo Antigravity ficam no catálogo dessa conexão.
 
 **Atualizar catálogo** consulta novamente a conexão. A tela mostra somente os modelos e níveis registrados; Claude e provedores sem descoberta dinâmica usam a lista conhecida pela extensão. Se o catálogo não informar esforço, a tela explica isso em vez de oferecer níveis inventados. Quando os limites estão ativos, modelos novos começam bloqueados e um modelo sem nenhum esforço marcado fica indisponível.
 
-A configuração `apotheosys.models.policy` é da máquina e vem sem restrições adicionais. Ela vale para o seletor manual, o roteamento automático, fallback, escalonamento, pontes e tarefas internas de memória/resumo. Pedidos explícitos fora da lista são recusados antes de iniciar o agente; se não sobrar combinação permitida, o provedor fica indisponível. Alterações salvas durante uma execução entram após o turno ativo, sem interrompê-lo.
+A IDE e a extensão do VS Code usam a mesma trava do usuário, guardada em `~/.apotheosys/model-policy.json`. Na primeira abertura de cada instalação, as regras existentes em `apotheosys.models.policy` são importadas. Quando duas listas antigas restringem o mesmo provedor, só ficam permitidas as combinações aceitas em ambas. A trava vale para o seletor, o roteamento, as trocas de modelo, as pontes e as tarefas internas. Se a lista de um provedor ficar vazia, ele fica indisponível. Alterações salvas durante uma execução entram em vigor no próximo turno.
 
 Com limites ativos, o Apotheosys oferece a ponte da própria IA e usa suas chamadas validadas para dividir o trabalho. Os lançadores nativos de subagentes desse provedor são desabilitados nas execuções controladas para evitar uma escolha interna fora da lista. A restrição se aplica ao fluxo do Apotheosys; não é uma política global para outros aplicativos, ferramentas externas ou CLIs iniciados fora dele.
 

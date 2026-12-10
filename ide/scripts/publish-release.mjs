@@ -12,6 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { releaseNotes } from './release-notes.mjs';
 import { installerNames } from './artifact-names.mjs';
+import { verifyInstaller } from './artifact-extension.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const args = process.argv.slice(2);
@@ -84,35 +85,31 @@ const builtVersion = (dir) => {
 };
 const names = installerNames(version);
 const vsixName = `apotheosys-${version}.vsix`;
-const localVsix = path.join(dist, vsixName);
 const files = [
 	{ name: names.user, file: path.join(dist, names.user), built: builtVersion('VSCode-win32-x64'), build: 'node ide/scripts/refresh.mjs --installer' },
 	{ name: names.linux, file: path.join(dist, names.linux), built: builtVersion('VSCode-linux-x64'), build: 'node ide/scripts/installer-linux.mjs --skip-build' },
-	{ name: vsixName, file: fs.existsSync(localVsix) ? localVsix : path.join(root, vsixName), built: version, optional: true },
 ];
 const problems = [];
 for (const f of files) {
 	if (!fs.existsSync(f.file)) {
-		if (!f.optional) {
-			problems.push(`- falta ${path.relative(root, f.file)} (gere com: ${f.build})`);
-		}
+		problems.push(`- falta ${path.relative(root, f.file)} (gere com: ${f.build})`);
 		continue;
 	}
 	if (f.built !== version) {
 		problems.push(`- ${f.name} foi compilado com a versão ${f.built || '?'}, não ${version} (gere de novo com: ${f.build})`);
 	}
+	try { await verifyInstaller(f.file); }
+	catch (error) { problems.push(`- ${f.name}: ${error.message} (gere de novo com: ${f.build})`); }
 }
 if (problems.length) {
 	fail(`Os arquivos da release não estão prontos:\n${problems.join('\n')}`);
 }
-const uploads = files.filter((f) => fs.existsSync(f.file));
-
 if (!git('ls-remote', '--tags', 'origin', tag)) {
 	fail(`A tag ${tag} ainda não está no GitHub. Rode: git tag ${tag} && git push origin ${tag}`);
 }
 
 console.log(`Repositório: ${repo}\nRelease:     ${tag}\nArquivos:`);
-uploads.forEach((f) => console.log(`  ${f.name} (${(fs.statSync(f.file).size / 1048576).toFixed(1)} MB)`));
+files.forEach((f) => console.log(`  ${f.name} (${(fs.statSync(f.file).size / 1048576).toFixed(1)} MB)`));
 if (dryRun) {
 	console.log(`\n--dry-run: nada foi enviado.${publish ? ' Com --publish a release seria publicada.' : ''}`);
 	process.exit(0);
@@ -122,7 +119,6 @@ const auth = token();
 if (!auth) {
 	fail('Sem token do GitHub. Crie um token fine-grained com "Contents: Read and write" neste repositório e rode com GITHUB_TOKEN=... (ver docs/RELEASE.md).');
 }
-smokeLinux(path.join(dist, names.linux));
 const headers = { Authorization: `Bearer ${auth}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'apotheosys-release' };
 
 async function api(method, url, body) {
@@ -154,7 +150,12 @@ if (!release) {
 	release = await api('POST', '/releases', { tag_name: tag, name: `Apotheosys v${version}`, body: notes, draft: true, prerelease });
 }
 
-for (const f of uploads) {
+if (publish && !release.assets?.some(asset => asset.name === vsixName && asset.state === 'uploaded')) {
+	fail(`O workflow Release ainda precisa anexar ${vsixName}. Rode o workflow para ${tag} antes de publicar.`);
+}
+
+smokeLinux(path.join(dist, names.linux));
+for (const f of files) {
 	const old = (release.assets || []).find((a) => a.name === f.name);
 	if (old) {
 		await api('DELETE', `/releases/assets/${old.id}`);

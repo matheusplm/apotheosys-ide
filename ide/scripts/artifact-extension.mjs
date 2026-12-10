@@ -1,0 +1,56 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('../../', import.meta.url));
+const files = [
+	'package.json',
+	'extension.js',
+	'lib/model-policy.js',
+	'lib/model-policy-store.js',
+	'lib/codex-policy.js',
+	'engines/claude.js',
+	'engines/codex.js',
+	'engines/gemini.js',
+	'engines/unified.js',
+	'mcp/claude-bridge.mjs',
+	'mcp/codex-bridge.mjs',
+	'mcp/gemini-agy.mjs',
+	'media/main.js',
+];
+
+async function digest(file) {
+	const hash = createHash('sha256');
+	for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
+	return hash.digest('hex');
+}
+
+async function extensionDigests(dir) {
+	return Object.fromEntries(await Promise.all(files.map(async file => [file, await digest(path.join(dir, file))])));
+}
+
+export async function verifyExtension(dir) {
+	const [expected, actual] = await Promise.all([extensionDigests(root), extensionDigests(dir)]);
+	for (const file of files) {
+		if (actual[file] !== expected[file]) throw new Error(`A extensão em ${dir} tem ${file} de outra compilação.`);
+	}
+	return actual;
+}
+
+export async function recordInstaller(file, extension) {
+	const sha256 = await digest(file);
+	fs.writeFileSync(`${file}.build.json`, JSON.stringify({ sha256, extension }, null, 2));
+}
+
+export async function verifyInstaller(file) {
+	const record = JSON.parse(fs.readFileSync(`${file}.build.json`, 'utf8'));
+	const [sha256, extension] = await Promise.all([digest(file), extensionDigests(root)]);
+	if (record.sha256 !== sha256 || files.some(name => record.extension?.[name] !== extension[name])) {
+		throw new Error(`${path.basename(file)} foi gerado com outro código ou foi alterado depois da compilação.`);
+	}
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+	await verifyExtension(path.resolve(process.argv[2]));
+}

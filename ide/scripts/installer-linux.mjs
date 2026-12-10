@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { resolveToolchain, runPnpm } from './toolchain.mjs';
 import { installerNames } from './artifact-names.mjs';
 import { writeTarGz } from './tar-writer.mjs';
+import { recordInstaller, verifyExtension } from './artifact-extension.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -114,6 +115,7 @@ if (!fs.existsSync(appDir)) {
 checkNativeFiles();
 syncBuiltInExtensions();
 syncProductAndChecksums();
+const extension = await verifyExtension(path.join(appDir, 'extensions', 'apotheosys'));
 
 const distDir = path.join(ideDir, 'dist');
 fs.mkdirSync(distDir, { recursive: true });
@@ -131,6 +133,7 @@ if (!fs.existsSync(destTar)) {
 	console.error(`Tarball esperado nao encontrado em ${destTar}`);
 	process.exit(1);
 }
+await recordInstaller(destTar, extension);
 
 const sizeMb = (fs.statSync(destTar).size / (1024 * 1024)).toFixed(1);
 console.log(`Tarball Linux gerado em: ${destTar} (${sizeMb} MB)`);
