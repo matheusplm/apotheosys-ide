@@ -5,6 +5,7 @@
 - O modo unificado faz no máximo uma troca automática por turno. Se a reserva também falhar, o chat mostra a causa da interrupção em uma única mensagem. Quando a reserva continua o trabalho, o motivo da troca fica na dica do selo da IA.
 - Se o provedor interromper o turno após uma recusa de permissão, a IDE encerra o pedido. Quando uma falha técnica ocorre no Antigravity, a reserva é escolhida em outro provedor.
 - As configurações esclarecem que **Acesso total** dispensa as confirmações da IDE e preserva as regras de acesso dos provedores e do sistema.
+- O histórico atualiza a lista de conversas quando outra janela exclui uma sessão no Windows.
 
 ## 2.21.4
 

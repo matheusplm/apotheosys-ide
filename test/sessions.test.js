@@ -103,7 +103,7 @@ test('48 turnos sobrevivem à compactação e registram qual versão participou 
   assert.equal(saved.events.filter((event) => event.update?.sessionUpdate === 'agent_message_chunk').length, 48);
 });
 
-test('duas janelas com o índice aquecido enxergam as inclusões e exclusões da outra', () => {
+test('duas janelas com o índice aquecido enxergam as inclusões e exclusões da outra', (t) => {
   const dir = tmpDir();
   const a = new SessionStore(dir);
   const b = new SessionStore(dir);
@@ -118,6 +118,10 @@ test('duas janelas com o índice aquecido enxergam as inclusões e exclusões da
   const first = add(a, 'primeira');
   const second = add(b, 'segunda');
   for (const store of [a, b]) assert.deepEqual(store.list().map((s) => s.id).sort(), [first, second].sort());
+  a.list();
+  const statSync = fs.statSync;
+  const directoryStat = statSync(dir, { bigint: true });
+  t.mock.method(fs, 'statSync', (file, options) => file === dir && options?.bigint ? directoryStat : statSync(file, options));
   b.remove(first);
   assert.deepEqual(a.list().map((s) => s.id), [second]);
 });

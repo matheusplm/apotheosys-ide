@@ -8,6 +8,7 @@ const files = [
 	'package.json',
 	'extension.js',
 	'providers.js',
+	'sessions.js',
 	'lib/model-policy.js',
 	'lib/model-policy-store.js',
 	'lib/codex-policy.js',

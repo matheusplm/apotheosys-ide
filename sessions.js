@@ -260,11 +260,13 @@ class SessionStore {
   }
 
   loadIndex(saved) {
-    const stamp = fileStamp(this.dir);
+    const indexFile = path.join(this.dir, INDEX);
+    const dirStamp = fileStamp(this.dir);
+    const stamp = dirStamp && `${dirStamp}|${fileStamp(indexFile)}`;
     if (!saved && this.index && stamp && stamp === this.indexStamp) return this.index;
     let disk = null;
     try {
-      disk = JSON.parse(fs.readFileSync(path.join(this.dir, INDEX), 'utf8'));
+      disk = JSON.parse(fs.readFileSync(indexFile, 'utf8'));
     } catch {}
     if (!disk || typeof disk !== 'object' || Array.isArray(disk)) disk = {};
     const idx = Object.create(null);
