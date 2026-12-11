@@ -295,16 +295,18 @@
         f.gated = true;
       }
       const state = info.state;
+      const stoppedAtGate = state === 'answered' || state === 'perguntar';
       f.gateState = state;
       n.model = prettyModel(info.model);
       if (info.provider) n.eng = info.provider;
       n.sub =
-        state === 'checking' ? 'lendo o pedido'
+        state === 'checking' ? 'revisando o pedido'
         : state === 'answered' ? 'respondeu sozinha'
-        : state === 'subir' ? 'pedido pequeno: fazer direto'
-        : state === 'orquestrar' ? 'passou para o orquestrador'
-        : state === 'failed' ? 'não respondeu: o pedido seguiu direto'
-        : `passou direto: ${info.reason || 'não é pedido simples'}`;
+        : state === 'perguntar' ? 'pediu esclarecimento'
+        : state === 'melhorar' ? 'melhorou o pedido'
+        : state === 'subir' || state === 'orquestrar' ? 'encaminhou o pedido original'
+        : state === 'failed' ? 'revisão indisponível'
+        : 'encaminhado sem revisão';
       n.status = state === 'checking' ? 'running' : state === 'failed' ? 'failed' : 'done';
       if (n.status !== 'running') {
         n.end = Date.now();
@@ -314,11 +316,11 @@
       if (state === 'checking') {
         root.status = 'idle';
         root.sub = 'esperando a porta';
-      } else if (state === 'answered') {
+      } else if (stoppedAtGate) {
         root.status = 'skipped';
         root.sub = 'não foi chamado';
         if (!f.nodes.get('final')) {
-          const done = makeNode(f, 'final', { title: 'Resposta', sub: 'direto da porta de entrada', eng: 'claude', status: 'done', final: true });
+          const done = makeNode(f, 'final', { title: state === 'perguntar' ? 'Aguardando sua resposta' : 'Resposta', sub: 'direto da porta de entrada', eng: n.eng, status: 'done', final: true });
           const row = f.rows.find((r) => r.nodes.includes(root));
           row.el.appendChild(done.el);
           row.nodes.push(done);
@@ -342,6 +344,7 @@
         if (f.gated) {
           f.sumEl.textContent =
             f.gateState === 'answered' ? 'a porta de entrada respondeu, sem chamar o orquestrador'
+            : f.gateState === 'perguntar' ? 'aguardando seu esclarecimento'
             : f.gateState === 'checking' ? 'passando pela porta de entrada'
             : 'porta de entrada → orquestrador';
           return;
@@ -614,7 +617,7 @@
       const root = f.nodes.get('root');
       if (!root) return;
       // a porta respondeu: o desenho já está completo
-      if (f.gateState === 'answered') {
+      if (f.gateState === 'answered' || f.gateState === 'perguntar') {
         flowSummary(f);
         syncTimer();
         return;

@@ -397,5 +397,5 @@ test('economia no rodapé: porta que respondeu mostra que o orquestrador não fo
   h.send({ type: 'busy', busy: true });
   h.send({ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'oi!' } } });
   h.send({ type: 'turnEnd', stopReason: 'end_turn', engine: 'gate', model: 'Porta de entrada · haiku' });
-  assert.match(h.texts().join('\n'), /o orquestrador não foi chamado \(economia ≈ US\$ 0,02\)/);
+  assert.match(h.texts().join('\n'), /O orquestrador não foi chamado \(economia ≈ US\$ 0,02\)/);
 });

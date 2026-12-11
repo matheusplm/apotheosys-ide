@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.22.0
+
+- A porta de entrada revisa os pedidos antes do orquestrador. Ela encaminha pedidos claros, melhora a redação quando isso ajuda e pergunta quando falta uma informação essencial. Combine com o Haiku para usar um modelo econômico.
+- Cada chat cuida só dos próprios agentes. Um agente em segundo plano de outro chat não segura mais a espera, não é encerrado por engano e não aparece no estado deste chat.
+- Se você abrir outra conversa pelo histórico durante uma resposta, o que ainda chegar dessa resposta fica na conversa original. A conversa aberta não recebe trechos de outra.
+- Com a troca automática desligada, o modo unificado respeita a escolha. Quando a IA atinge o limite, o turno para com o motivo, os arquivos alterados ficam no lugar e o pedido não passa para outra IA.
+- O relatório de gastos soma os agentes junto com o orquestrador, como o histórico da conversa, e mostra o gasto de cada IA de agentes em linha própria. Pedidos em que só os agentes gastaram também entram no relatório.
+
 ## 2.21.7
 
 - O chat encerra chamadas de agentes abandonadas durante a preparação. Se o orquestrador também perder o sinal, a IDE interrompe a espera e informa o que aconteceu.

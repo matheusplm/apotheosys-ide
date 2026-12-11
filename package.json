@@ -3,7 +3,7 @@
   "displayName": "Apotheosys",
   "description": "Central de IAs no VS Code: Claude, Gemini e GPT orquestrando agentes juntos, com regras, memória, skills e limites de uso.",
   "publisher": "matheus-local",
-  "version": "2.21.7",
+  "version": "2.22.0",
   "icon": "media/logo.png",
   "license": "MIT",
   "private": true,
@@ -578,7 +578,7 @@
         "apotheosys.gate.model": {
           "type": "string",
           "default": "",
-          "description": "Porta de entrada: um modelo barato lê os pedidos simples antes do orquestrador. Responde sozinho o que dá para responder sem olhar o projeto; o resto segue para o orquestrador. Vazio desliga. Valores: haiku (recomendado), sonnet, gemini:<modelo> ou gpt:<modelo>. Mais fácil escolher no seletor de modelos do chat."
+          "description": "A porta de entrada revisa pedidos antes do orquestrador. Encaminha pedidos claros, melhora a redação quando ajuda e pergunta se falta uma informação essencial. Combine com Haiku para usar um modelo econômico. Vazio desliga. Escolha o modelo no seletor do chat."
         },
         "apotheosys.gate.effort": {
           "type": "string",

@@ -335,7 +335,7 @@ if (process.env.APO_UI_TEAM === '1') {
     },
   ]);
   CASES.push([
-    'Haiku responde pela porta de entrada sem iniciar o orquestrador',
+    'Haiku pede um esclarecimento pela porta de entrada antes de chamar o orquestrador',
     async () => {
       const provider = vscode.extensions.getExtension(EXT_ID).exports._provider;
       await provider.setConfig('gate', 'haiku');
@@ -347,11 +347,11 @@ if (process.env.APO_UI_TEAM === '1') {
         return originalPost.call(this, message);
       };
       try {
-        await provider.onMessage({ type: 'send', text: 'Quanto é 6 + 7?' });
-        const answered = messages.find((message) => message.update?.sessionUpdate === 'gate_status' && message.update.state === 'answered');
+        await provider.onMessage({ type: 'send', text: 'Altere o fluxo do checkout para aplicar a política de cancelamento que eu decidi hoje.' });
+        const question = messages.find((message) => message.update?.sessionUpdate === 'gate_status' && message.update.state === 'perguntar');
         const end = messages.find((message) => message.type === 'turnEnd');
-        if (!answered || end?.engine !== 'gate') throw new Error('a porta de entrada não respondeu à pergunta simples');
-        fs.appendFileSync(`${process.env.APO_UI_RESULT}.prompt.txt`, `\nPorta de entrada: Haiku em ${answered.update.ms} ms.`);
+        if (!question || end?.engine !== 'gate' || !end.gateClarification) throw new Error('a porta de entrada encaminhou um pedido incompleto');
+        fs.appendFileSync(`${process.env.APO_UI_RESULT}.prompt.txt`, `\nPorta de entrada: esclarecimento do Haiku em ${question.update.ms} ms.`);
       } finally {
         provider.post = originalPost;
         await provider.setConfig('gate', '');

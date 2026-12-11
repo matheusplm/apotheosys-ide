@@ -1831,7 +1831,7 @@ test('cota: sem reserva permitida e com Parar solicitado não abre outro provedo
   }
 });
 
-test('porta de entrada: respondeu sozinha, o orquestrador nem é chamado e fica sabendo depois; na dúvida segue o fluxo normal', async () => {
+test('porta de entrada: pergunta quando falta um requisito, e encaminha pedidos revisados', async () => {
   const posts = [];
   const ledger = [];
   const asks = [];
@@ -1844,21 +1844,21 @@ test('porta de entrada: respondeu sozinha, o orquestrador nem é chamado e fica 
     gateOptions: () => [{ value: 'haiku', efforts: ['low', 'medium', 'high'] }],
     quickAiExes: async () => ({}),
     recordLedger: (...a) => ledger.push(a),
-    gateAsk: async (prompt, exes) => (asks.push({ prompt, order: exes.order, model: exes.preferred.claude }), asks.length === 1 ? { rota: 'responder', resposta: 'Closure é uma função que lembra o escopo.' } : asks.length === 2 ? { rota: 'subir' } : { rota: 'orquestrar' }),
+    gateAsk: async (prompt, exes) => (asks.push({ prompt, order: exes.order, model: exes.preferred.claude }), asks.length === 1 ? { rota: 'perguntar', resposta: 'Qual domínio deve usar o login?' } : asks.length === 2 ? { rota: 'subir' } : { rota: 'orquestrar' }),
   });
-  assert.equal(await p.tryGate('o que é um closure?', [], {}), true);
+  assert.equal(await p.tryGate('implanta o login no domínio que combinamos', [], {}), true);
   assert.deepEqual(asks[0].order, ['claude']);
   assert.equal(asks[0].model, 'haiku');
-  assert.ok(posts.some((m) => m.type === 'update' && m.update.content && m.update.content.text === 'Closure é uma função que lembra o escopo.'));
+  assert.ok(posts.some((m) => m.type === 'update' && m.update.content && m.update.content.text === 'Qual domínio deve usar o login?'));
   // o chat recebe cada passo, antes da resposta, para desenhar o caminho
   const steps = () => posts.filter((m) => m.update && m.update.sessionUpdate === 'gate_status').map((m) => m.update.state);
-  assert.deepEqual(steps(), ['checking', 'answered']);
+  assert.deepEqual(steps(), ['checking', 'perguntar']);
   const end = posts.find((m) => m.type === 'turnEnd');
   assert.equal(end.stopReason, 'end_turn');
   assert.match(end.model, /Porta de entrada/);
   assert.equal(p.transcript.length, 2);
   assert.equal(ledger.length, 1);
-  assert.equal(p.gatePending.length, 1);
+  assert.equal(p.transcript.at(-1).gateClarification, true);
   // "subir": o orquestrador responde, só recebe a dica de ser direto
   assert.equal(await p.tryGate('o que é uma promise?', [], {}), false);
   assert.match(p.gateHint, /sem plano e sem criar agentes/);
@@ -1866,27 +1866,69 @@ test('porta de entrada: respondeu sozinha, o orquestrador nem é chamado e fica 
   p.gateHint = null;
   assert.equal(await p.tryGate('o que é um hook?', [], {}), false);
   assert.equal(p.gateHint, null);
-  // Construção clara aproveita o classificador local sem outra chamada.
   const before = asks.length;
   assert.equal(await p.tryGate('implementa o login com google nas telas de auth e atualiza os testes', [], {}), false);
-  assert.equal(asks.length, before);
+  assert.equal(asks.length, before + 1);
+  assert.match(asks.at(-1).prompt, /implementa o login com google/);
   p.gateAsk = async () => ({ rota: 'responder', resposta: 'chute sem olhar o projeto' });
   assert.equal(await p.tryGate('ideias '.repeat(100), [], {}), false);
-  assert.match(p.gateHint, /sem plano/);
-  p.gateHint = null;
-  assert.deepEqual(steps(), ['checking', 'answered', 'checking', 'subir', 'checking', 'orquestrar', 'skip', 'checking', 'subir']);
+  assert.equal(p.gateHint, null);
+  assert.deepEqual(steps(), ['checking', 'perguntar', 'checking', 'subir', 'checking', 'orquestrar', 'checking', 'orquestrar', 'checking', 'orquestrar']);
   // pedido interno e comando pulam
   assert.equal(await p.tryGate('/compactar', [], {}), false);
   assert.equal(await p.tryGate('segue', [], { agentFollowUp: true }), false);
-  assert.equal(steps().length, 10); // só o "skip" do comando (o interno é silencioso)
+  assert.equal(steps().length, 10);
   p.gateAsk = async () => { throw new Error('x'); };
   // porta quebrada (sem Claude, cota...): segue para o orquestrador sem travar o pedido
   p.gateTier = null;
   assert.equal(await p.tryGate('o que é um closure?', [], {}), false);
   // desligada: nada acontece
   p.gateConfig = () => ({ enabled: false, model: '' });
-  p.gateAsk = async () => { throw new Error('não deveria chamar'); };
+  const postsBeforeDisabled = posts.length;
+  let calledWhenDisabled = false;
+  p.gateAsk = async () => { calledWhenDisabled = true; };
   assert.equal(await p.tryGate('o que é um closure?', [], {}), false);
+  assert.equal(calledWhenDisabled, false);
+  assert.equal(posts.length, postsBeforeDisabled);
+});
+
+test('porta de entrada esclarece antes de chamar a engine e passa o pedido reescrito depois de reabrir', async () => {
+  const engine = makeEngine('claude', async () => ({ stopReason: 'end_turn' }));
+  const p = makeProvider({ 'claude:sonnet': engine });
+  const request = 'implementa login com Google para os usuários do painel, preserve os outros modos de autenticação e atualize os testes';
+  const question = 'O login com Google deve criar contas novas ou usar só as existentes?';
+  const rewrite = 'Implemente login com Google no painel só para contas existentes. Preserve os outros modos de autenticação e atualize os testes.';
+  try {
+    p.saveSession = () => p.store.save({ ...p.session, transcript: p.transcript });
+    p.gateConfig = () => ({ enabled: true, model: 'haiku', provider: 'claude', name: 'Haiku', effort: 'auto' });
+    p.gateOptions = () => [{ value: 'haiku', efforts: ['low', 'medium'] }];
+    p.quickAiExes = async () => ({});
+    p.gateAsk = async () => {
+      p.queue.push({ text: 'Confira as permissões do painel depois.' });
+      return { rota: 'perguntar', resposta: question };
+    };
+    await p.prompt(request);
+    assert.equal(engine.calls.length, 0);
+    assert.equal(p.posts.findLast(m => m.type === 'turnEnd').gateClarification, true);
+    assert.equal(p.busy, false);
+    assert.equal(p.queue.length, 1);
+    p.queue = [];
+    const saved = p.store.load(p.session.id);
+    p.transcript = saved.transcript;
+    p.gateAsk = async (prompt) => {
+      assert.ok(prompt.includes(request));
+      assert.ok(prompt.includes(question));
+      return { rota: 'melhorar', prompt: rewrite };
+    };
+    await p.prompt('Só as existentes.');
+    assert.equal(engine.calls.length, 1);
+    assert.ok(engine.calls[0].some(block => block.text === rewrite));
+    assert.equal(p.transcript.at(-2).text, 'Só as existentes.');
+    assert.ok(p.posts.some(m => m.update?.state === 'melhorar'));
+    p.gateAsk = async () => ({ rota: 'orquestrar' });
+    await p.prompt('revise o módulo de login, sem mudar arquivos');
+    assert.ok(engine.calls[1].some(block => block.text === 'revise o módulo de login, sem mudar arquivos'));
+  } finally { p.cleanup(); }
 });
 
 test('porta de entrada no modo "todas as IAs": ela escolhe o orquestrador entre as conectadas e com cota', async () => {
@@ -1917,7 +1959,7 @@ test('porta de entrada no modo "todas as IAs": ela escolhe o orquestrador entre 
   reply = { rota: 'orquestrar', orquestrador: 'gemini' };
   await p.tryGate('ideias '.repeat(100), [], {});
   assert.equal(p.gateEngine, null);
-  assert.doesNotMatch(asks[2], /orquestrador/);
+  assert.doesNotMatch(asks[2], /"orquestrador"/);
 });
 
 test('porta de entrada no Gemini: usa o modelo escolhido, e o esforço auto muda com o pedido', async () => {
@@ -2019,4 +2061,54 @@ test('instalar: ao terminar, relê as IAs e abre o login sozinho; durante a inst
   p.runInstall = async () => ran++;
   await p.install('claude');
   assert.equal(ran, 0);
+});
+
+test('agentes ficam com a aba que os iniciou: outra aba não espera, encerra nem mostra os de fora', () => {
+  const shared = new Map();
+  const make = () => Object.assign(Object.create(ApotheosysProvider.prototype), {
+    agentLog: shared, agySubs: [], subMeta: new Map(), turnRunning: true, turnAgentIds: new Set(), posted: [],
+    post(m) { this.posted.push(m); }, scheduleSideViews() {}, checkAgentHold() {},
+  });
+  const a = make();
+  const b = make();
+  a.recordAgent({ toolCallId: 'ag-1', kind: 'agent', status: 'in_progress', background: true, rawInput: { subagent_type: 'revisor' } });
+  assert.equal(shared.get('ag-1').owner, a.agentOwner());
+  b.turnAgentIds = new Set();
+  assert.equal(b.activeTurnAgents().length, 0);
+  assert.deepEqual(b.liveBackgroundAgents(), []);
+  assert.equal(a.activeTurnAgents().length, 1);
+  b.markBackgroundKilled();
+  assert.equal(shared.get('ag-1').status, 'running');
+  assert.equal(b.posted.length, 0);
+  a.markBackgroundKilled();
+  assert.equal(shared.get('ag-1').status, 'killed');
+});
+
+test('abrir outra conversa no meio do turno deixa o resto do turno na conversa de origem', () => {
+  const sessA = { id: 'A', events: [{ type: 'user', text: 'pedido' }], transcript: [] };
+  const sessB = { id: 'B', events: [{ type: 'user', text: 'antigo' }], transcript: [{ role: 'user', text: 'antigo' }], contextIsolation: 1 };
+  const shown = [];
+  const store = {
+    load: (id) => (id === 'B' ? sessB : null),
+    record: (s, ev) => s.events.push(ev),
+    save() {},
+  };
+  const p = Object.assign(Object.create(ApotheosysProvider.prototype), {
+    store, session: sessA, transcript: [], busy: true, turnRunning: true, parent: {}, docked: false,
+    subWarned: new Set(), pendingKills: new Map(), runningAgents: new Map(), hub: { schedule() {} },
+    clearSaveTimer() {}, saveSession() {}, stop() {}, cancel() {}, writeLedgerPointer() {}, setTitle() {}, postSession() {}, postRecent() {}, postContextStats() {},
+    postWorktrees: async () => {}, orchestratorChoices: () => [], learnFromTurn() {}, syncWorkingGuard() {}, scheduleIdleCompact() {}, clearIdleCompact() {}, checkSpendAlert() {},
+    chatWebviews: () => [{ postMessage: (m) => shown.push(m) }],
+  });
+  assert.equal(p.restoreSession('B'), true);
+  assert.equal(p.session, sessB);
+  assert.equal(p.turnSession(), sessA);
+  shown.length = 0;
+  p.postLocal({ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'parcial' } } });
+  p.postLocal({ type: 'turnEnd', stopReason: 'cancelled' });
+  assert.deepEqual(sessA.events.map((e) => e.type), ['user', 'update', 'turnEnd']);
+  assert.deepEqual(sessB.events.map((e) => e.type), ['user']);
+  assert.equal(shown.length, 0);
+  p.postLocal({ type: 'busy', busy: false });
+  assert.equal(shown.length, 1);
 });

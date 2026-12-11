@@ -1086,8 +1086,9 @@
     if (m.engine === 'gate') {
       if (m.stopReason !== 'end_turn') return;
       const avg = orchCostN ? orchCostSum / orchCostN : 0;
-      text = 'Respondido pela porta de entrada: o orquestrador não foi chamado' + (avg ? ` (economia ≈ ${usd(avg)})` : '');
-      tip = avg ? 'Estimativa: o custo médio dos pedidos que o orquestrador respondeu nesta conversa.' : '';
+      text = m.gateClarification ? 'A porta de entrada pediu um esclarecimento' :
+        'A porta de entrada respondeu. O orquestrador não foi chamado' + (avg ? ` (economia ≈ ${usd(avg)})` : '');
+      tip = avg && !m.gateClarification ? 'Estimativa do custo médio dos pedidos que o orquestrador respondeu nesta conversa.' : '';
     } else {
       const u = m.usage || {};
       if (Number(u.costUsd) > 0) {
@@ -1809,7 +1810,7 @@
       list.appendChild(it);
     });
     picker.appendChild(list);
-    const gateRow = el('div', 'pk-gate', '<span class="pk-gate-name">Porta de entrada <span class="muted">(lê o pedido simples antes)</span></span>');
+    const gateRow = el('div', 'pk-gate', '<span class="pk-gate-name">Porta de entrada <span class="muted">(revisa o pedido antes)</span></span>');
     const gateTrack = el('div', 'gate-track');
     const chip = (track, on, html, title, click) => {
       const b = el('button', 'gate-opt' + (on ? ' on' : ''), html);

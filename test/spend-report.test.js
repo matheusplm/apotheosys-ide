@@ -61,3 +61,23 @@ test('relatório avisa quando um período tem poucos pedidos e ignora o que est�
   assert.equal(r.before.turns, 1);
   assert.match(formatSpendReport(r), /comparação ainda não é confiável/);
 });
+
+test('relatório soma os agentes como o histórico e mantém a atribuição por IA', () => {
+  const { addSpend } = require('../sessions');
+  const ev = { type: 'turnEnd', engine: 'claude', at: T0, usage: { input: 100 }, agents: { codex: { tokens: 900, cacheRead: 0 } } };
+  const s = { id: 'g', events: [{ type: 'user', text: 'x' }, ev] };
+  addSpend(s, ev);
+  const [t] = turnsOf(s);
+  assert.equal(s.spend.tokens, 1000);
+  assert.equal(t.tokens, 1000);
+  const r = buildSpendReport([s], { since: T0 - DAY, splitAt: T0 + DAY, until: T0 + 2 * DAY });
+  assert.equal(r.before.byEngine.claude.tokens, 100);
+  assert.equal(r.before.byEngine['codex (agentes)'].tokens, 900);
+});
+
+test('pedido com gasto só dos agentes aparece no relatório', () => {
+  const ev = { type: 'turnEnd', engine: 'claude', at: T0, usage: null, agents: { agy: { tokens: 900 } } };
+  const [t] = turnsOf({ id: 'h', events: [{ type: 'user', text: 'x' }, ev] });
+  assert.equal(t.tokens, 900);
+  assert.deepEqual(Object.keys(t.agentSpend), ['gemini (agentes)']);
+});

@@ -230,13 +230,23 @@ test('desenho: porta que passa adiante liga o orquestrador; parar durante a leit
   assert.equal(a.f.nodes.get('final').sub, 'resposta do orquestrador');
   const b = loadFlow();
   b.mgr.gate(b.f, { state: 'skip', model: 'haiku', reason: 'pedido longo' });
-  assert.equal(b.f.nodes.get('gate').sub, 'passou direto: pedido longo');
+  assert.equal(b.f.nodes.get('gate').sub, 'encaminhado sem revisão');
   assert.equal(b.f.nodes.get('root').status, 'running');
   const c = loadFlow();
   c.mgr.gate(c.f, { state: 'checking', model: 'haiku' });
   c.mgr.finishFlow(c.f, 'cancelled');
   assert.equal(c.f.nodes.get('gate').status, 'stopped');
   assert.equal(c.f.nodes.get('root').status, 'skipped');
+});
+
+test('desenho: esclarecimento libera o chat sem chamar o orquestrador', () => {
+  const { mgr, f } = loadFlow();
+  mgr.gate(f, { state: 'checking', model: 'haiku' });
+  mgr.gate(f, { state: 'perguntar', model: 'haiku', ms: 2000 });
+  mgr.finishFlow(f, 'end_turn');
+  assert.equal(f.nodes.get('root').status, 'skipped');
+  assert.equal(f.nodes.get('final').title, 'Aguardando sua resposta');
+  assert.equal(f.sumEl.textContent, 'aguardando seu esclarecimento');
 });
 
 test('desenho: agente das pontes mostra o motivo da escolha', () => {

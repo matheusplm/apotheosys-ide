@@ -340,8 +340,8 @@ class SessionStore {
 function transcriptFromEvents(events) {
   const out = [];
   let reply = '';
-  const flush = () => {
-    if (reply) out.push({ role: 'assistant', text: reply });
+  const flush = (gateClarification) => {
+    if (reply) out.push({ role: 'assistant', text: reply, ...(gateClarification ? { gateClarification: true } : {}) });
     reply = '';
   };
   for (const ev of events || []) {
@@ -350,7 +350,7 @@ function transcriptFromEvents(events) {
       out.push({ role: 'user', text: String(ev.text || '') });
     } else if (ev.type === 'update' && ev.update && ev.update.sessionUpdate === 'agent_message_chunk') {
       reply += (ev.update.content && ev.update.content.text) || '';
-    } else if (ev.type === 'turnEnd') flush();
+    } else if (ev.type === 'turnEnd') flush(ev.gateClarification);
   }
   flush();
   return out;

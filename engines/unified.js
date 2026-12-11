@@ -528,6 +528,21 @@ class UnifiedEngine {
           }
           if (limit && this.opts.onLimit) this.opts.onLimit(id, QUOTA_OF[id], e.message);
           const touched = [...turn.files];
+          // troca automática desligada (limits.autoSwitch): o limite termina o turno, sem passar
+          // o pedido para outra IA; o que já foi feito nos arquivos fica como está
+          if (limit && !this.autoSwitchEnabled()) {
+            const err = new Error(
+              `${ENGINE_NAME[id]} atingiu o limite de uso. A troca automática está desativada, então o pedido não foi passado para outra IA.` +
+                (touched.length ? ` O progresso nos arquivos foi preservado (${touched.length} alterado${touched.length > 1 ? 's' : ''}).` : '')
+            );
+            err.limit = true;
+            err.autoSwitchOff = true;
+            err.cause = e;
+            err.tried = turn.tried;
+            err.partial = [partial && partial.text, e.partial].filter(Boolean).join('\n') || undefined;
+            err.files = touched;
+            throw err;
+          }
           if (e.partial || touched.length || turn.commands.size) partial = { engine: id, text: [partial && partial.text, e.partial].filter(Boolean).join('\n'), reason, files: touched, commands: [...turn.commands] };
           else if (partial) partial = { ...partial, reason };
         }
@@ -547,6 +562,12 @@ class UnifiedEngine {
       if (r.signal) r.signal.removeEventListener('abort', onOuterAbort);
       if (this.turn === turn) this.turn = null;
     }
+  }
+
+  autoSwitchEnabled() {
+    const v = this.opts.autoSwitch;
+    if (typeof v === 'function') return v() !== false;
+    return v !== false;
   }
 
   cancel() {

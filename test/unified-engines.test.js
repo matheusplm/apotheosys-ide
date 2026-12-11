@@ -363,6 +363,20 @@ test('failover: limite em um engine passa para o próximo, avisa e evita o engin
   assert.equal(members.claude.calls.length, 1);
 });
 
+test('failover: com a troca automática desligada, o limite termina o turno sem passar para outra IA', async () => {
+  const limits = [];
+  let on = false;
+  const members = { claude: fakeMember('claude', limitErr('claude')), codex: fakeMember('codex', answer('codex', 'feito pelo codex')) };
+  const u = new UnifiedEngine({ members, available: ['claude', 'codex'], autoSwitch: () => on, onLimit: (id, quota) => limits.push([id, quota]) });
+  await assert.rejects(u.run({ prompt: 'corrija o bug do login' }), (e) => e.limit === true && e.autoSwitchOff === true && /troca automática está desativada/.test(e.message));
+  assert.equal(members.codex.calls.length, 0);
+  assert.deepEqual(limits, [['claude', 'claude']]);
+  // religada: a próxima IA disponível e permitida assume
+  on = true;
+  const r = await u.run({ prompt: 'corrija o bug do login' });
+  assert.equal(r.engine, 'codex');
+});
+
 test('failover: falha comum também troca e repassa o que a IA anterior já tinha dito', async () => {
   const members = {
     claude: fakeMember('claude', async () => {

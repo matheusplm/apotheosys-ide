@@ -45,7 +45,26 @@ function turnsOf(session) {
     }
     if (e.type === 'turnEnd') {
       const us = e.usage || {};
-      const tokens = n(us.input) + n(us.cacheRead) + n(us.cacheWrite) + n(us.output);
+      const ownTokens = n(us.input) + n(us.cacheRead) + n(us.cacheWrite) + n(us.output);
+      // agentes das pontes (ask_claude, ask_gpt, ask_gemini): somados como no histórico da
+      // conversa (sessions.addSpend), e atribuídos à IA de cada agente
+      const agentSpend = {};
+      let agentTokens = 0;
+      let agentCache = 0;
+      if (e.agents && typeof e.agents === 'object') {
+        for (const [eng, a] of Object.entries(e.agents)) {
+          const t = n(a && a.tokens);
+          if (!t) continue;
+          const key = `${normEngine(eng)} (agentes)`;
+          const prev = agentSpend[key] || { tokens: 0, cacheRead: 0 };
+          prev.tokens += t;
+          prev.cacheRead += n(a.cacheRead);
+          agentSpend[key] = prev;
+          agentTokens += t;
+          agentCache += n(a.cacheRead);
+        }
+      }
+      const tokens = ownTokens + agentTokens;
       let rereads = 0;
       const reread = {};
       for (const [p, c] of cur.reads) {
@@ -60,7 +79,9 @@ function turnsOf(session) {
           engine: normEngine(e.engine || cur.engine),
           dated: n(e.at) > 0,
           tokens,
-          cacheRead: n(us.cacheRead),
+          ownTokens,
+          agentSpend,
+          cacheRead: n(us.cacheRead) + agentCache,
           output: n(us.output),
           tools: [...cur.tools.values()].filter((k) => k !== 'agent').length,
           agents: [...cur.tools.values()].filter((k) => k === 'agent').length,
@@ -85,10 +106,16 @@ function summarize(turns) {
   const tokens = turns.reduce((a, t) => a + t.tokens, 0);
   const cache = turns.reduce((a, t) => a + t.cacheRead, 0);
   const byEngine = {};
-  for (const t of turns) {
-    const b = byEngine[t.engine] || (byEngine[t.engine] = { turns: 0, tokens: 0 });
+  const add = (key, tokens) => {
+    if (!tokens) return;
+    const b = byEngine[key] || (byEngine[key] = { turns: 0, tokens: 0 });
     b.turns += 1;
-    b.tokens += t.tokens;
+    b.tokens += tokens;
+  };
+  for (const t of turns) {
+    // pedidos antigos (sem ownTokens) contam tudo para a IA do pedido
+    add(t.engine, t.ownTokens === undefined ? t.tokens : t.ownTokens);
+    for (const [key, a] of Object.entries(t.agentSpend || {})) add(key, a.tokens);
   }
   const k = turns.length || 1;
   return {
@@ -175,7 +202,9 @@ function formatSpendReport(r, names = {}) {
       const a = A.byEngine[e];
       const b = B.byEngine[e];
       const fmt = (x) => (x ? `${mi(Math.round(x.tokens / x.turns))} em ${x.turns} pedidos` : '-');
-      L.push(`| ${names[e] || e} | ${fmt(a)} | ${fmt(b)} |`);
+      const base = e.replace(/ \(agentes\)$/, '');
+      const label = names[e] || (base !== e && names[base] ? `${names[base]} (agentes)` : e);
+      L.push(`| ${label} | ${fmt(a)} | ${fmt(b)} |`);
     }
     L.push('');
   }
