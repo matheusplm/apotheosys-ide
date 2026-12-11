@@ -644,22 +644,22 @@
       const failedAgents = [...f.nodes.values()].some((n) => n.tool && (n.status === 'failed' || n.status === 'stopped'));
       const partial = failedAgents || (!!stopReason && stopReason !== 'end_turn');
       root.status = never ? 'skipped' : stopReason === 'error' ? 'failed' : stopReason === 'cancelled' ? 'stopped' : 'done';
-      if (never) root.sub = 'não chegou a ser chamado';
-      else if (f.gated && !agentCount(f) && root.status === 'done') root.sub = 'respondeu o pedido';
+      root.sub = { skipped: 'não chegou a ser chamado', failed: 'turno encerrado com erro', stopped: 'turno interrompido', done: 'respondeu o pedido' }[root.status];
       root.end = durationMs ? root.start + durationMs : Date.now();
       paintNode(root);
       const existingFinal = f.nodes.get('final');
       const finalSt = stopReason === 'error' ? 'failed' : stopReason === 'cancelled' ? 'stopped' : partial ? 'partial' : 'done';
       const title = stopReason === 'cancelled' ? 'Interrompido' : stopReason === 'error' ? 'Turno com erro' : partial ? 'Resposta parcial' : 'Resposta';
+      const sub = interrupted ? 'a conversa foi fechada antes de terminar' : stopReason === 'cancelled' ? 'interrompido a pedido seu' : stopReason === 'error' ? 'veja o diagnóstico no chat' : agentCount(f) ? 'síntese do orquestrador' : 'resposta do orquestrador';
       if (existingFinal) {
         existingFinal.title = title;
-        if (interrupted) existingFinal.sub = 'a conversa foi fechada antes de terminar';
+        existingFinal.sub = sub;
         existingFinal.status = finalSt;
         paintNode(existingFinal);
       } else {
         const finalNode = makeNode(f, 'final', {
           title,
-          sub: interrupted ? 'a conversa foi fechada antes de terminar' : stopReason === 'cancelled' ? 'interrompido a pedido seu' : agentCount(f) ? 'síntese do orquestrador' : 'resposta do orquestrador',
+          sub,
           eng: deps.getEngineKind(),
           status: finalSt,
           final: true,

@@ -145,11 +145,23 @@ test('desenho: preparação pendente e registro sem baixa não bloqueiam um turn
   assert.equal(f.nodes.get('pendente').status, 'idle');
   const lost = { data: { kind: 'gpt', status: 'in_progress' }, node: fakeEl() };
   mgr.agentNode(lost, 'perdido');
+  mgr.setWaiting(f, 1);
+  assert.equal(f.nodes.get('root').sub, 'aguardando 1 agente');
   mgr.finishFlow(f, 'end_turn', undefined, true);
   assert.equal(mgr.runningCount(f), 0);
   assert.equal(f.nodes.get('pendente').status, 'skipped');
   assert.equal(f.nodes.get('perdido').status, 'stopped');
+  assert.equal(f.nodes.get('root').sub, 'respondeu o pedido');
   assert.equal(f.nodes.get('final').status, 'partial');
+});
+
+test('desenho: parar a síntese apaga a indicação de trabalho do orquestrador', () => {
+  const { mgr, f } = loadFlow();
+  mgr.setWaiting(f, 0, true);
+  assert.equal(f.nodes.get('root').sub, 'sintetizando os resultados');
+  mgr.finishFlow(f, 'cancelled', undefined, true);
+  assert.equal(f.nodes.get('root').sub, 'turno interrompido');
+  assert.equal(f.nodes.get('final').status, 'stopped');
 });
 
 test('desenho: subagente do Gemini (invoke_subagent) continua rodando até o leitor do agy dizer que voltou', () => {

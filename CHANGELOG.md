@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.21.7
+
+- O chat encerra chamadas de agentes abandonadas durante a preparação. Se o orquestrador também perder o sinal, a IDE interrompe a espera e informa o que aconteceu.
+- A espera pelos agentes tem teto de 30 minutos e a síntese tem teto de 5 minutos. Se o provedor não responder a Parar, a IDE fecha a conexão após 15 segundos. Os arquivos salvos e as respostas recebidas ficam no lugar.
+- O fluxo troca o aviso de espera pelo estado final e descarta sinais atrasados dos agentes já encerrados.
+
 ## 2.21.6
 
 - Quando um agente fica sem cota, a troca automática retoma o mesmo pedido com uma IA permitida que ainda tenha cota. A reserva recebe o contexto, os anexos e as alterações já feitas.

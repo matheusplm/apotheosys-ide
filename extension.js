@@ -164,6 +164,10 @@ const DEFAULT_ORCHESTRATOR = 'unified:auto';
 const AGY_CALL_DEADLINE_S = 150;
 const AGENT_SILENCE_MS = 10 * 60 * 1000;
 const AGENT_DEADLINE_GRACE_MS = 30 * 1000;
+const AGENT_PREPARATION_MS = 90 * 1000;
+const AGENT_HOLD_MS = 30 * 60 * 1000;
+const AGENT_SYNTHESIS_MS = 5 * 60 * 1000;
+const AGENT_INTERRUPT_MS = 15 * 1000;
 
 function combineTurnUsage(before, after) {
   if (!before || !after) return before || after;
@@ -1336,7 +1340,9 @@ class ApotheosysProvider {
     const ri = u.rawInput || {};
     const prev = this.agentLog.get(u.toolCallId);
     const done = (u.status === 'completed' && !u.asyncAgent) || /^(failed|cancelled|stopped)$/.test(u.status || '');
-    const entry = prev || { id: u.toolCallId, startedAt: Date.now(), role: '', task: '', status: u.status === 'pending' ? 'pending' : 'running', steps: 0, activity: '', engine: '', session: (this.session && this.session.title) || '' };
+    const confirmed = /^(in_progress|running)$/.test(u.status || '') || u.asyncAgent || u.background;
+    const now = Date.now();
+    const entry = prev || { id: u.toolCallId, startedAt: now, role: '', task: '', status: 'pending', steps: 0, activity: '', engine: '', session: (this.session && this.session.title) || '' };
     if (u.nativePromptKey) entry.nativePromptKey = u.nativePromptKey;
     entry.role = ri.subagent_type || entry.role || u.kind || 'agente';
     if (this.turnRunning || this.autoTurn) this.turnAgentIds?.add(entry.id);
@@ -1359,8 +1365,13 @@ class ApotheosysProvider {
       entry.steps = (entry.steps || 0) + 1;
     }
     if (u.background) entry.background = true;
-    if (u.subActivity || st.activity || st.toolUses != null || u.status === 'in_progress') entry.lastProgressAt = Date.now();
-    if (entry.status === 'pending' && (u.status === 'in_progress' || u.asyncAgent || u.background)) entry.status = 'running';
+    if (entry.status === 'pending' && confirmed && !done) {
+      entry.status = 'running';
+      entry.lastProgressAt = now;
+    }
+    if (u.subActivity || (st.activity && st.activity !== prev?.lastReportedActivity) || (st.toolUses != null && st.toolUses !== prev?.lastReportedSteps)) entry.lastProgressAt = now;
+    if (st.activity) entry.lastReportedActivity = st.activity;
+    if (st.toolUses != null) entry.lastReportedSteps = st.toolUses;
     // invoke_subagent do Gemini termina na hora ("subagente criado") e o subagente segue sozinho,
     // acompanhado pelo leitor do agy (recordSubagents). Este registro some, senão ficava "rodando"
     // para sempre ao lado do de verdade; a tarefa e o modelo pedidos passam para o subagente.
@@ -2956,25 +2967,30 @@ class ApotheosysProvider {
 
   auditAgentProgress(now = Date.now()) {
     const limits = this.subLimits();
+    const hold = this.agentHold;
+    const holdExpired = hold && now - hold.since >= AGENT_HOLD_MS;
     let lost = false;
     let nativeChanged = false;
     for (const agent of this.activeTurnAgents()) {
+      const native = this.agySubs.includes(agent);
+      const record = native ? this.agentLog.get(`sub:${agent.id}`) : agent;
+      const startedAt = agent.startedAt || record?.startedAt || 0;
       const geminiUnconfirmed = agent.awaitingTelemetryAt && now - agent.awaitingTelemetryAt > 30000;
       const bridgeUnconfirmed = agent.bridgeHeartbeat && now - agent.bridgeHeartbeat > 100000;
-      const deadline = agent.bridgeDeadlineAt && now > agent.bridgeDeadlineAt + AGENT_DEADLINE_GRACE_MS;
-      const lastSignal = Math.max(agent.startedAt || 0, agent.lastAt || 0, agent.lastProgressAt || 0, agent.bridgeHeartbeat || 0);
+      const deadline = (agent.bridgeDeadlineAt && now > agent.bridgeDeadlineAt + AGENT_DEADLINE_GRACE_MS) ||
+        (!agent.bridgeDeadlineAt && startedAt && now - startedAt >= AGENT_HOLD_MS);
+      const lastSignal = Math.max(startedAt, agent.lastAt || 0, record?.lastProgressAt || 0, agent.bridgeHeartbeat || 0);
       const silent = lastSignal && now - lastSignal >= AGENT_SILENCE_MS;
-      if (geminiUnconfirmed || bridgeUnconfirmed || deadline || silent) {
-        const reason = deadline ? 'O agente passou do prazo de execução.' : geminiUnconfirmed ?
+      if (holdExpired || geminiUnconfirmed || bridgeUnconfirmed || deadline || silent) {
+        const reason = holdExpired ? 'A espera pelos agentes atingiu o limite de 30 minutos.' : deadline ? 'O agente passou do prazo de execução.' : geminiUnconfirmed ?
           'O Gemini confirmou a criação, mas o agente ficou sem sinal.' : bridgeUnconfirmed ?
           'A ponte parou de enviar sinais.' : 'O agente ficou 10 minutos sem atualização.';
         lost = true;
-        if (this.agySubs.includes(agent)) {
+        if (native) {
           agent.status = 'failed';
           agent.error = reason;
           this.subsHalted ||= new Set();
           this.subsHalted.add(agent.id);
-          const record = this.agentLog.get(`sub:${agent.id}`);
           if (record) Object.assign(record, { status: 'unconfirmed', endedAt: now });
           nativeChanged = true;
         } else {
@@ -2997,8 +3013,68 @@ class ApotheosysProvider {
       this.post({ type: 'note', text: `${name} está rodando há ${Math.floor(age / 60000)} min · ${activity}.` });
     }
     if (nativeChanged) this.post({ type: 'update', update: { sessionUpdate: 'subagents_status', list: this.agySubs } });
-    if (lost && !this.agentHold && this.turnRunning && this.engine && !this.agentsRunning()) this.stopAfterDelegation();
+    if (holdExpired) {
+      hold.unconfirmed = true;
+      if (!lost) this.post({ type: 'note', text: 'A espera pelo orquestrador atingiu o limite de 30 minutos. Os arquivos já salvos foram preservados.' });
+      this.clearAgentHold('unconfirmed');
+    } else if (lost && !hold && (this.turnRunning || this.autoTurn) && this.engine && !this.agentsRunning()) {
+      if (!this.expireAgentOperation('O orquestrador ainda estava esperando um agente que perdeu o sinal.')) {
+        if (this.autoTurn && !this.turnRunning) this.endStalledAutonomousTurn('um agente perdeu o sinal');
+        else this.stopAfterDelegation();
+      }
+    }
+    this.auditAgentOperation(now);
     this.checkAgentHold();
+  }
+
+  watchAgentOperation(engine, run, phase = 'prompt') {
+    const startedAt = Date.now();
+    const operation = { engine, phase, startedAt, lastActivityAt: startedAt, timer: null };
+    const interrupted = new Promise((_, reject) => { operation.reject = reject; });
+    this.agentOperation = operation;
+    if (phase === 'synthesis') {
+      operation.timer = setTimeout(() => this.expireAgentOperation('A síntese dos agentes passou de 5 minutos.', operation), AGENT_SYNTHESIS_MS);
+      operation.timer.unref?.();
+    } else if (phase === 'kill') {
+      operation.timer = setTimeout(() => this.expireAgentOperation('O orquestrador ficou sem responder ao pedido de encerrar o agente.', operation), AGENT_INTERRUPT_MS);
+      operation.timer.unref?.();
+    }
+    let result;
+    try { result = run(); } catch (error) { result = Promise.reject(error); }
+    return Promise.race([result, interrupted]).finally(() => {
+      clearTimeout(operation.timer);
+      clearTimeout(operation.cancelTimer);
+      if (this.agentOperation === operation) this.agentOperation = null;
+    });
+  }
+
+  interruptAgentOperation(engine, reason) {
+    const operation = this.agentOperation;
+    if (!operation || operation.engine !== engine) return;
+    this.agentOperation = null;
+    operation.reject(new Error(reason));
+  }
+
+  expireAgentOperation(reason, operation = this.agentOperation) {
+    if (!operation || this.agentOperation !== operation || this.engine !== operation.engine) return false;
+    this.unconfirmedAgents = true;
+    this.post({ type: 'note', text: `${reason} A espera foi encerrada. Os arquivos já salvos foram preservados.` });
+    this.closePendingAgentCalls();
+    if (this.agentHold) this.clearAgentHold('unconfirmed');
+    this.interruptAgentOperation(operation.engine, reason);
+    this.stopAfterDelegation();
+    return true;
+  }
+
+  auditAgentOperation(now) {
+    const operation = this.agentOperation;
+    if (!operation || operation.phase !== 'prompt' || !this.turnAgentIds?.size || this.permissions?.size || this.cancelPending || this.subagentQuotaInterrupt || this.agentsRunning()) return;
+    const agents = [...this.turnAgentIds].map(id => this.agentLog.get(id)).filter(Boolean);
+    const pending = agents.some(agent => agent.status === 'pending');
+    const lastActivityAt = Math.max(operation.lastActivityAt, ...agents.map(agent => agent.endedAt || agent.startedAt || 0));
+    if (now - lastActivityAt >= (pending ? AGENT_PREPARATION_MS : AGENT_SILENCE_MS)) {
+      this.expireAgentOperation(pending ? 'O orquestrador ficou sem responder durante a preparação de um agente.' : 'O orquestrador ficou 10 minutos sem responder depois de delegar.', operation);
+    }
   }
 
   closePendingAgentCalls() {
@@ -3081,10 +3157,14 @@ class ApotheosysProvider {
         reports.slice(-12).map((a) => `${a.role} · ${a.task} · ${a.status}\n${a.bridgeResult || ''}`).join('\n\n') : '';
       this.synthesizingAgents = true;
       try {
-        const summary = await engine.prompt([{ type: 'text', text:
+        const summary = await this.watchAgentOperation(engine, () => engine.prompt([{ type: 'text', text:
           '[Apotheosys: os agentes deste turno chegaram a um estado final. Consolide o que cada um entregou, indique falhas ou partes pendentes e responda ao pedido original. Esta etapa é a síntese: não lance agentes novos.]' + reportText,
-        }], promptOptions || (res?.engine ? { stickTo: res.engine } : undefined));
+        }], promptOptions || (res?.engine ? { stickTo: res.engine } : undefined)), 'synthesis');
         res = { ...summary, usage: combineTurnUsage(combineTurnUsage(res?.usage, this.agentAutonomousUsage), summary?.usage) };
+      } catch (error) {
+        if (this.unconfirmedAgents) return { ...res, stopReason: 'error' };
+        if (this.cancelPending) return { ...res, stopReason: 'cancelled' };
+        throw error;
       } finally {
         this.synthesizingAgents = false;
         this.agentAutonomousUsage = null;
@@ -3144,7 +3224,9 @@ class ApotheosysProvider {
         } catch {}
         return;
       }
-      this.autoTurn = { start: Date.now() };
+      const startedAt = Date.now();
+      const automatic = { start: startedAt, lastActivityAt: startedAt, timer: null };
+      this.autoTurn = automatic;
       this.turnAgentIds = new Set();
       this.turnAgentStarted = Date.now();
       this.cancelPending = false;
@@ -3158,12 +3240,17 @@ class ApotheosysProvider {
       this.busy = true;
       this.post({ type: 'busy', busy: true });
       this.output.appendLine('[agentes] a IA continuou sozinha depois dos agentes em segundo plano');
+      automatic.timer = setInterval(() => this.auditAutonomousTurn(), 10000);
+      automatic.timer.unref?.();
       return;
     }
     const a = this.autoTurn;
     if (!a || a.finishing) return;
     a.finishing = true;
-    let result = { stopReason: u.error ? 'error' : 'end_turn', usage: u.usage, engine: u.engine };
+    clearInterval(a.timer);
+    clearTimeout(a.cancelTimer);
+    const cancelled = this.cancelPending || u.cancelled;
+    let result = { stopReason: cancelled ? 'cancelled' : u.error ? 'error' : 'end_turn', usage: u.usage, engine: u.engine };
     try {
       this.flushCodexAgentEvents();
       this.closePendingAgentCalls();
@@ -3172,8 +3259,8 @@ class ApotheosysProvider {
         const agent = this.agentLog.get(id);
         return agent?.bridgeJob && !agent.bridgeDelivered;
       });
-      if (!u.error && (running || reportPending || this.unconfirmedAgents)) result = await this.finishDelegatedTurn(this.engine, result);
-      if (u.error && running) this.stopAfterDelegation();
+      if (!cancelled && !u.error && (running || reportPending || this.unconfirmedAgents)) result = await this.finishDelegatedTurn(this.engine, result);
+      if (u.transportStalled || ((u.error || cancelled) && running)) this.stopAfterDelegation();
     } catch (e) {
       result.stopReason = 'error';
       u = { ...u, error: e.message };
@@ -3182,29 +3269,44 @@ class ApotheosysProvider {
     this.autoTurn = null;
     this.turnAgentIds = null;
     this.cancelPending = false;
-    const text = this.turnText.trim();
-    if (text) {
-      const ask = '[Apotheosys: os agentes em segundo plano terminaram e a IA continuou sozinha]';
-      this.transcript.push({ role: 'user', text: ask }, { role: 'assistant', text });
-      if (this.transcript.length > 60) this.transcript = this.transcript.slice(-60);
-      this.recordLedger(ask, text, u.engine || (this.engine && this.engine.kind));
+    try {
+      const text = this.turnText.trim();
+      if (text) {
+        const ask = '[Apotheosys: os agentes em segundo plano terminaram e a IA continuou sozinha]';
+        this.transcript.push({ role: 'user', text: ask }, { role: 'assistant', text });
+        if (this.transcript.length > 60) this.transcript = this.transcript.slice(-60);
+        this.recordLedger(ask, text, u.engine || (this.engine && this.engine.kind));
+      }
+      const agents = this.takeBridgeUsage();
+      this.post({
+        type: 'turnEnd',
+        stopReason: result.stopReason,
+        agentsSettled: true,
+        usage: result.usage || null,
+        model: this.orchestratorName(),
+        engine: u.engine || (this.engine && this.engine.kind),
+        ...(agents ? { agents } : {}),
+      });
+      if (u.error) this.post({ type: 'note', text: `A continuação automática parou: ${u.error}.` });
+    } finally {
+      this.busy = false;
+      this.post({ type: 'busy', busy: false });
+      this.saveSession();
+      this.scheduleIdleCompact();
+      this.drainNext({ hadError: result.stopReason === 'error', wasCancelled: result.stopReason === 'cancelled' });
     }
-    const agents = this.takeBridgeUsage();
-    this.post({
-      type: 'turnEnd',
-      stopReason: result.stopReason,
-      agentsSettled: true,
-      usage: result.usage || null,
-      model: this.orchestratorName(),
-      engine: u.engine || (this.engine && this.engine.kind),
-      ...(agents ? { agents } : {}),
-    });
-    if (u.error) this.post({ type: 'note', text: `A continuação automática parou: ${u.error}.` });
-    this.busy = false;
-    this.post({ type: 'busy', busy: false });
-    this.saveSession();
-    this.scheduleIdleCompact();
-    this.drainNext({ hadError: result.stopReason === 'error', wasCancelled: result.stopReason === 'cancelled' });
+  }
+
+  auditAutonomousTurn(now = Date.now()) {
+    const automatic = this.autoTurn;
+    if (!automatic || automatic.finishing) return;
+    this.auditAgentProgress(now);
+    if (this.autoTurn !== automatic || this.permissions?.size || this.agentsRunning() || now - automatic.lastActivityAt < AGENT_SILENCE_MS) return;
+    this.endStalledAutonomousTurn('o orquestrador ficou 10 minutos sem sinal');
+  }
+
+  endStalledAutonomousTurn(error) {
+    void this.onAutonomousTurn({ phase: 'end', transportStalled: true, error }).catch(err => this.postError(err));
   }
 
   // Diário do turno (inflight.js): o que o orquestrador e cada agente já fizeram, para retomar sem
@@ -5338,6 +5440,7 @@ class ApotheosysProvider {
     const delegatedPrompt = u.rawInput?.prompt || u.args?.prompt;
     if (/^(gpt|claude|gemini)$/.test(u.kind || '') && delegatedPrompt) u.nativePromptKey = promptKey(delegatedPrompt);
     const tracked = u.toolCallId && this.agentLog?.get(u.toolCallId);
+    if (tracked && /^(done|failed|stopped|killed|unconfirmed)$/.test(tracked.status) && /^(pending|in_progress|running)$/.test(u.status || '')) return;
     const output = u.rawOutput?.output;
     const reportedLimit = typeof output === 'string' && /(?:^|\n)LIMITE:\s+(?:a cota do Gemini|o (?:Claude|GPT) atingiu o limite de uso)\b/i.test(output);
     const agentProvider = tracked?.engine || (/^(gemini|claude|gpt)$/.test(u.kind || '') ? u.kind : '');
@@ -5356,7 +5459,9 @@ class ApotheosysProvider {
       }
     }
     if (u.sessionUpdate === 'codex_agents') {
-      for (const sub of u.list || []) {
+      const list = (u.list || []).filter(sub => !(/^(in_progress|running)$/.test(sub.status) && this.agentLog.get(`codex:${sub.id}`)?.status === 'unconfirmed'));
+      u = { ...u, list };
+      for (const sub of list) {
         this.recordAgent({ toolCallId: `codex:${sub.id}`, kind: 'gpt', status: sub.status === 'cancelled' ? 'completed' : sub.status,
           title: sub.task || sub.name, rawInput: { subagent_type: sub.name, model: sub.model },
           agentStats: { model: sub.model, activity: sub.activity },
@@ -5368,7 +5473,7 @@ class ApotheosysProvider {
           if (sub.status === 'cancelled') entry.status = 'stopped';
         }
       }
-      const limited = (u.list || []).filter(sub => sub.status === 'failed' && sub.limit);
+      const limited = list.filter(sub => sub.status === 'failed' && sub.limit);
       if (limited.length) this.onSubagentLimit(limited.map(sub => ({ ...sub,
         id: `codex:${sub.id}`, role: sub.name, quotaKey: 'gpt' })));
     }
@@ -5380,6 +5485,11 @@ class ApotheosysProvider {
       (this.autoDeferred || (this.autoDeferred = [])).push(u);
       if (this.autoDeferred.length > 5000) this.autoDeferred.splice(0, this.autoDeferred.length - 5000);
       return;
+    }
+    if (!u.bridgeEvent && /^(agent_message_chunk|agent_thought_chunk|engine_selected|tool_call|tool_call_update)$/.test(u.sessionUpdate)) {
+      const operation = this.agentOperation;
+      if (operation && operation.engine === engine && !u.idle) operation.lastActivityAt = Date.now();
+      if (this.autoTurn && !this.autoTurn.finishing) this.autoTurn.lastActivityAt = Date.now();
     }
     this.noteUsageActivity();
     const owner = this._activeRequester || this;
@@ -5432,15 +5542,12 @@ class ApotheosysProvider {
       this.lastUsageCtx = { used: u.used || 0, size: u.size };
       this.postContextStats();
     }
-    if (/^tool_call/.test(u.sessionUpdate) && u.toolCallId) {
-      const isAgent = /^(agent|gemini|claude|gpt)$/.test(u.kind || '') || this.runningAgents.has(u.toolCallId);
-      if (isAgent) {
-        const done = (u.status === 'completed' && !u.asyncAgent) || /^(failed|stopped|cancelled)$/.test(u.status || '');
-        if (done) this.runningAgents.delete(u.toolCallId);
-        else if (u.status !== 'pending' && !this.runningAgents.has(u.toolCallId)) this.runningAgents.set(u.toolCallId, !!u.asyncAgent);
-      }
+    if (/^tool_call/.test(u.sessionUpdate) && u.toolCallId && (/^(agent|gemini|claude|gpt)$/.test(u.kind || '') || tracked)) {
+      this.recordAgent(u);
+      if (this.agentLog.get(u.toolCallId)?.status === 'running') {
+        this.runningAgents.set(u.toolCallId, !!u.asyncAgent || this.runningAgents.get(u.toolCallId) === true);
+      } else this.runningAgents.delete(u.toolCallId);
     }
-    if (/^tool_call/.test(u.sessionUpdate) && u.toolCallId && (/^(agent|gemini|claude|gpt)$/.test(u.kind || '') || this.agentLog.has(u.toolCallId))) this.recordAgent(u);
     if (/^tool_call/.test(u.sessionUpdate || '') && u.toolCallId) this.noteDiary(u);
     if (u.sessionUpdate === 'autonomous_turn') {
       if (sameAgentTurn) {
@@ -5516,6 +5623,7 @@ class ApotheosysProvider {
   onEngineExit(engine, info) {
     if (engine !== this.engine) return;
     this.output.appendLine(`[motor] encerrou: ${info}`);
+    this.interruptAgentOperation(engine, `A IA encerrou (${info}).`);
     this.engine = null;
     this.failPermissions();
     this.markBackgroundKilled();
@@ -5524,6 +5632,10 @@ class ApotheosysProvider {
     // libera busy no finally (e pode retomar ou trocar de IA); soltar aqui abriria um prompt paralelo
     if (this.turnRunning || this.swapDepth) {
       this.post({ type: 'status', state: 'stopped', text: `${this.orchestratorName()} parou (${info}).` });
+      return;
+    }
+    if (this.autoTurn) {
+      void this.onAutonomousTurn({ phase: 'end', error: `a IA encerrou (${info})` }).catch(error => this.postError(error));
       return;
     }
     this.busy = false;
@@ -5568,15 +5680,18 @@ class ApotheosysProvider {
     this.autoDeferred = null;
     this.clearAgentHold();
     if (this.autoTurn) {
+      clearInterval(this.autoTurn.timer);
+      clearTimeout(this.autoTurn.cancelTimer);
       this.autoTurn = null;
-      this.post({ type: 'turnEnd', stopReason: 'cancelled' });
+      this.post({ type: 'turnEnd', stopReason: 'cancelled', agentsSettled: true });
     }
     const engine = this.engine;
     this.engine = null;
+    this.interruptAgentOperation(engine, 'O processo da IA foi encerrado.');
     if (!this.swapDepth && !this.turnRunning) this.busy = false;
     if (engine) {
       this.markBackgroundKilled('stopped');
-      engine.dispose();
+      try { engine.dispose(); } catch (error) { this.output.appendLine(`[motor] falha ao encerrar: ${error.message}`); }
     }
   }
 
@@ -6197,7 +6312,7 @@ class ApotheosysProvider {
       this.agentAutonomousUsage = null;
       this.post({ type: 'note', text: `${quota.notice} Retomando automaticamente com ${member ? ENGINE_NAME[member] : this.orchestratorName()}.` });
       const options = member ? { onlyEngine: member } : undefined;
-      result = await reserve.prompt([{ type: 'text', text: note }, ...blocks], options);
+      result = await this.watchAgentOperation(reserve, () => reserve.prompt([{ type: 'text', text: note }, ...blocks], options));
       if (!this.subagentQuotaInterrupt) result = await this.finishDelegatedTurn(reserve, result, options);
       if (!this.subagentQuotaInterrupt) {
         this.handoff = null;
@@ -6206,6 +6321,7 @@ class ApotheosysProvider {
         return result;
       }
     } catch (error) {
+      if (this.unconfirmedAgents && !this.subagentQuotaInterrupt && !this.cancelPending) return { ...result, stopReason: 'error' };
       if (!this.subagentQuotaInterrupt && !this.cancelPending) {
         if (model && !this.engine) this.orchestrator = previous;
         throw error;
@@ -6248,11 +6364,12 @@ class ApotheosysProvider {
     if (!targets.length) return;
     targets.forEach((sub) => this.pendingKills.delete(sub.id));
     hold.stopping = true;
+    const engine = this.engine;
     try {
-      const result = await this.engine.killSubagent(targets.length === 1 ? targets[0] : targets);
+      const result = await this.watchAgentOperation(engine, () => engine.killSubagent(targets.length === 1 ? targets[0] : targets), 'kill');
       this.agentAutonomousUsage = combineTurnUsage(this.agentAutonomousUsage, result?.usage);
     } catch (e) {
-      this.postError(e);
+      if (hold === this.agentHold) this.postError(e);
     } finally {
       hold.stopping = false;
       if (hold === this.agentHold) {
@@ -6289,19 +6406,26 @@ class ApotheosysProvider {
     }
     this.post({ type: 'note', text: `Encerrando o subagente "${sub.role}"…` });
     this.busy = true;
+    this.cancelPending = false;
+    this.unconfirmedAgents = false;
     this.post({ type: 'busy', busy: true });
+    const engine = this.engine;
+    let wasCancelled = false;
     try {
       this.turnText = '';
-      const res = await this.engine.killSubagent(sub);
-      this.post({ type: 'turnEnd', stopReason: res && res.stopReason, usage: res && res.usage, model: this.orchestratorName(), engine: (res && res.engine) || (this.engine && this.engine.kind) });
+      const res = await this.watchAgentOperation(engine, () => engine.killSubagent(sub), 'kill');
+      wasCancelled = this.cancelPending || res?.stopReason === 'cancelled';
+      this.post({ type: 'turnEnd', stopReason: wasCancelled ? 'cancelled' : res?.stopReason, usage: res?.usage, model: this.orchestratorName(), engine: res?.engine || engine.kind });
     } catch (e) {
-      this.post({ type: 'turnEnd', stopReason: 'error' });
-      throw e;
+      wasCancelled = this.cancelPending;
+      this.post({ type: 'turnEnd', stopReason: wasCancelled ? 'cancelled' : 'error', agentsSettled: true });
+      if (!wasCancelled && !this.unconfirmedAgents) throw e;
     } finally {
+      this.cancelPending = false;
       this.busy = false;
       this.post({ type: 'busy', busy: false });
       this.saveSession();
-      this.drainNext(drainOpts);
+      this.drainNext({ ...drainOpts, wasCancelled: wasCancelled || drainOpts?.wasCancelled, hadError: this.unconfirmedAgents || drainOpts?.hadError });
     }
   }
 
@@ -6850,13 +6974,30 @@ class ApotheosysProvider {
     if (this.cancelAgentHold()) return;
     // a engine pode estar sendo trocada (failover) ou ainda subindo: o turno confere isto antes
     // de cada envio, então o Parar não se perde
-    if (this.turnRunning || this.autoTurn) this.cancelPending = true;
+    if (this.turnRunning || this.autoTurn || this.agentOperation) this.cancelPending = true;
     this.gateAbort?.abort();
     if (this.verifyAbort) {
       this.verifyAbort.abort();
       this.verifyAbort = null;
     }
-    if (this.engine) this.engine.cancel();
+    const operation = this.agentOperation;
+    if (operation && !operation.cancelTimer) {
+      operation.cancelTimer = setTimeout(() => {
+        if (this.agentOperation === operation && this.engine === operation.engine) this.stopAfterDelegation();
+      }, AGENT_INTERRUPT_MS);
+      operation.cancelTimer.unref?.();
+    }
+    const automatic = this.autoTurn;
+    if (!operation && automatic && !automatic.cancelTimer) {
+      automatic.cancelTimer = setTimeout(() => {
+        if (this.autoTurn === automatic && !automatic.finishing) this.endStalledAutonomousTurn();
+      }, AGENT_INTERRUPT_MS);
+      automatic.cancelTimer.unref?.();
+    }
+    try { this.engine?.cancel(); } catch {
+      if (automatic && !automatic.finishing) this.endStalledAutonomousTurn();
+      else this.stopAfterDelegation();
+    }
     this.failPermissions();
   }
 
@@ -7237,7 +7378,7 @@ class ApotheosysProvider {
       return;
     }
     const heartbeat = event.status === 'in_progress';
-    if (heartbeat && matching && matching.status !== 'running') return;
+    if (heartbeat && matching && /^(done|failed|stopped|killed|unconfirmed)$/.test(matching.status)) return;
     if (matching && heartbeat) {
       matching.bridgeHeartbeat = event.at;
       if (event.deadlineAt) matching.bridgeDeadlineAt = event.deadlineAt;
@@ -7655,13 +7796,17 @@ class ApotheosysProvider {
         try {
           const stickTo = engine.kind !== 'unified' ? null : opts && opts.agentFollowUp ? engine.lastEngine : this.gateEngine;
           this.gateEngine = null;
-          res = await engine.prompt(blocks, stickTo ? { stickTo } : undefined);
+          res = await this.watchAgentOperation(engine, () => engine.prompt(blocks, stickTo ? { stickTo } : undefined));
           this.handoff = null;
           this.resumedFrom = null;
           this.steerNote = null;
           break;
         } catch (e) {
           if (this.subagentQuotaInterrupt) break;
+          if (this.cancelPending) {
+            res = { stopReason: 'cancelled' };
+            break;
+          }
           if (this.unconfirmedAgents) {
             res = { stopReason: 'error' };
             break;
@@ -7834,6 +7979,7 @@ class ApotheosysProvider {
       this.post({
         type: 'turnEnd',
         stopReason: 'error',
+        agentsSettled: true,
         ...(errAgents ? { agents: errAgents } : {}),
         ...(errCheckpoint ? { checkpoint: errCheckpoint } : {}),
       });

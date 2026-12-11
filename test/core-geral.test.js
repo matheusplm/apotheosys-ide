@@ -1427,6 +1427,7 @@ function providerWithRunningAgents() {
     subWarned: new Set(),
     saveSession() {},
     stop() {
+      this.interruptAgentOperation(this.engine, 'processo encerrado');
       this.engine = null;
       this.clearAgentHold();
     },
@@ -1530,6 +1531,113 @@ test('agentes iniciados expiram por silêncio ou prazo, enquanto um sinal recent
   assert.equal((await finishing).stopReason, 'error');
   assert.equal(alive.status, 'unconfirmed');
   assert.equal(p.agentHold, null);
+});
+
+test('interrompe o turno quando a chamada fica na preparação e o prompt nunca resolve', async () => {
+  const { p, engine, posts } = providerWithRunningAgents();
+  p.agySubs = [];
+  p.agentLog.clear();
+  for (const id of ['auditoria', 'implementação', 'revisão']) p.recordAgent({ toolCallId: id, kind: 'gpt', status: 'completed' });
+  p.recordAgent({ toolCallId: 'quarto', kind: 'gpt', status: 'pending' });
+  const result = p.watchAgentOperation(engine, () => new Promise(() => {}));
+  const caught = assert.rejects(result, /preparação/);
+  const started = p.agentOperation.startedAt;
+  p.auditAgentProgress(started + 89000);
+  assert.equal(p.engine, engine);
+  p.permissions = new Map([['confirmação', () => {}]]);
+  p.auditAgentProgress(started + 92000);
+  assert.equal(p.engine, engine);
+  p.permissions.clear();
+  p.auditAgentProgress(started + 92000);
+  await caught;
+  assert.equal(p.engine, null);
+  assert.equal(p.agentLog.get('quarto').status, 'stopped');
+  assert.equal([...p.agentLog.values()].filter(a => a.status === 'done').length, 3);
+  assert.ok(posts.some(m => m.type === 'note' && /a espera foi encerrada/i.test(m.text)));
+});
+
+test('a espera tem prazo mesmo com sinais novos ou quando a ordem de parar fica pendente', async () => {
+  const { p, engine, prompts } = providerWithRunningAgents();
+  p.agySubs = [];
+  const finishing = p.finishDelegatedTurn(engine, { stopReason: 'end_turn' });
+  const hold = p.agentHold;
+  hold.stopping = true;
+  const agent = p.agentLog.get('bg1');
+  const deadline = hold.since + 30 * 60000;
+  agent.startedAt = hold.since;
+  agent.bridgeDeadlineAt = deadline + 60000;
+  agent.bridgeHeartbeat = deadline - 1000;
+  p.auditAgentProgress(deadline - 1000);
+  assert.equal(p.agentHold, hold);
+  p.auditAgentProgress(deadline);
+  assert.equal((await finishing).stopReason, 'error');
+  assert.equal(p.agentHold, null);
+  assert.equal(p.engine, null);
+  assert.deepEqual(prompts, []);
+});
+
+test('síntese sem resposta expira e preserva o uso e os resultados que já chegaram', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { p, engine, posts } = providerWithRunningAgents();
+  p.agySubs = [];
+  engine.prompt = () => new Promise(() => {});
+  const finished = p.finishDelegatedTurn(engine, { stopReason: 'end_turn', usage: { input: 10 } });
+  p.recordAgent({ toolCallId: 'bg1', kind: 'gpt', status: 'completed' });
+  for (let i = 0; i < 3; i++) await Promise.resolve();
+  assert.equal(p.agentOperation.phase, 'synthesis');
+  t.mock.timers.tick(5 * 60000);
+  assert.deepEqual(await finished, { stopReason: 'error', usage: { input: 10 } });
+  assert.equal(p.agentLog.get('bg1').status, 'done');
+  assert.equal(p.engine, null);
+  assert.ok(posts.some(m => m.type === 'note' && /síntese dos agentes passou de 5 minutos/.test(m.text)));
+});
+
+test('Parar fecha um transporte sem resposta mesmo quando ele aceita a chamada de cancelamento', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { p, engine } = providerWithRunningAgents();
+  engine.cancel = () => {};
+  p.failPermissions = () => {};
+  const result = p.watchAgentOperation(engine, () => new Promise(() => {}));
+  const cancelled = assert.rejects(result, /processo encerrado/);
+  p.cancelLocalEngine();
+  assert.equal(p.engine, engine);
+  t.mock.timers.tick(15000);
+  await cancelled;
+  assert.equal(p.engine, null);
+  assert.equal(p.cancelPending, true);
+});
+
+test('encerrar um agente fora do turno libera o chat se o transporte não responde', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { p, engine, posts } = providerWithRunningAgents();
+  const drained = [];
+  Object.assign(p, { busy: false, turnRunning: false, drainNext: result => drained.push(result) });
+  engine.killSubagent = () => new Promise(() => {});
+  const result = p.killSubagent('s1', true);
+  assert.equal(p.busy, true);
+  t.mock.timers.tick(15000);
+  await result;
+  assert.equal(p.busy, false);
+  assert.equal(p.engine, null);
+  assert.equal(drained[0].hadError, true);
+  assert.ok(posts.some(m => m.type === 'turnEnd' && m.stopReason === 'error' && m.agentsSettled));
+});
+
+test('a continuação autônoma silenciosa encerra o turno e libera o compositor', async () => {
+  const { p, posts } = providerWithRunningAgents();
+  Object.assign(p, {
+    turnRunning: false, engine: {}, agySubs: [], agentLog: new Map(), transcript: [],
+    clearIdleCompact() {}, clearPostTurnCompact() {}, takeBridgeUsage() {}, scheduleIdleCompact() {}, drainNext() {}, recordLedger() {}, orchestratorName: () => 'Sonnet',
+  });
+  await p.onAutonomousTurn({ phase: 'start' });
+  p.turnText = 'Resposta parcial que precisa ser preservada.';
+  p.recordAgent({ toolCallId: 'quarto', kind: 'gpt', status: 'pending' });
+  p.auditAutonomousTurn(p.autoTurn.start + 10 * 60000);
+  assert.equal(p.autoTurn, null);
+  assert.equal(p.agentLog.get('quarto').status, 'stopped');
+  assert.equal(p.transcript.at(-1).text, p.turnText);
+  assert.equal(p.busy, false);
+  assert.ok(posts.some(m => m.type === 'turnEnd' && m.stopReason === 'error' && m.agentsSettled));
 });
 
 test('resultado em segundo plano que o líder não buscou chega à síntese', async () => {
