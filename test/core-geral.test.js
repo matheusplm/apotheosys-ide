@@ -1497,6 +1497,41 @@ test('perda do sinal de uma ponte termina o turno com erro, sem inventar conclus
   assert.deepEqual(prompts, []);
 });
 
+test('chamada GPT ainda em preparação quando o líder termina não segura a resposta', async () => {
+  const { p, engine, posts, prompts } = providerWithRunningAgents();
+  p.agySubs = [];
+  p.agentLog.clear();
+  for (const id of ['auditar', 'implementar', 'revisar']) p.recordAgent({ toolCallId: id, kind: 'gpt', status: 'completed' });
+  p.recordAgent({ toolCallId: 'rascunho', kind: 'gpt', name: 'mcp__gpt__ask_gpt', status: 'pending' });
+  assert.equal(p.agentsRunning(), 0);
+  assert.equal((await p.finishDelegatedTurn(engine, { stopReason: 'end_turn' })).stopReason, 'end_turn');
+  assert.equal(p.agentLog.get('rascunho').status, 'stopped');
+  assert.ok(!p.agentHold);
+  assert.deepEqual(prompts, []);
+  assert.ok(posts.some(m => m.update?.toolCallId === 'rascunho' && m.update.status === 'stopped'));
+});
+
+test('agentes iniciados expiram por silêncio ou prazo, enquanto um sinal recente conserva a espera', async () => {
+  const { p, engine } = providerWithRunningAgents();
+  p.agySubs = [];
+  const now = Date.now();
+  const silent = p.agentLog.get('bg1');
+  silent.startedAt = now - 10 * 60 * 1000;
+  const alive = { id: 'bg2', role: 'Verificação', status: 'running', background: true, startedAt: now - 11 * 60 * 1000,
+    bridgeHeartbeat: now - 1000, bridgeDeadlineAt: now + 1000 };
+  p.agentLog.set(alive.id, alive);
+  const finishing = p.finishDelegatedTurn(engine, { stopReason: 'end_turn' });
+  p.auditAgentProgress(now);
+  assert.equal(silent.status, 'unconfirmed');
+  assert.equal(alive.status, 'running');
+  assert.ok(p.agentHold);
+  alive.bridgeHeartbeat = now + 31000;
+  p.auditAgentProgress(now + 32000);
+  assert.equal((await finishing).stopReason, 'error');
+  assert.equal(alive.status, 'unconfirmed');
+  assert.equal(p.agentHold, null);
+});
+
 test('resultado em segundo plano que o líder não buscou chega à síntese', async () => {
   const { p, engine, prompts } = providerWithRunningAgents();
   p.agySubs = [];

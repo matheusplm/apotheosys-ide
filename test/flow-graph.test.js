@@ -137,6 +137,21 @@ test('desenho: agente em segundo plano do Claude segue rodando depois do fim da 
   assert.equal(f.nodes.get('final').status, 'done');
 });
 
+test('desenho: preparação pendente e registro sem baixa não bloqueiam um turno encerrado pelo host', () => {
+  const { mgr, f } = loadFlow();
+  const pending = { data: { kind: 'gpt', status: 'pending' }, node: fakeEl() };
+  mgr.agentNode(pending, 'pendente');
+  assert.equal(mgr.runningCount(f), 0);
+  assert.equal(f.nodes.get('pendente').status, 'idle');
+  const lost = { data: { kind: 'gpt', status: 'in_progress' }, node: fakeEl() };
+  mgr.agentNode(lost, 'perdido');
+  mgr.finishFlow(f, 'end_turn', undefined, true);
+  assert.equal(mgr.runningCount(f), 0);
+  assert.equal(f.nodes.get('pendente').status, 'skipped');
+  assert.equal(f.nodes.get('perdido').status, 'stopped');
+  assert.equal(f.nodes.get('final').status, 'partial');
+});
+
 test('desenho: subagente do Gemini (invoke_subagent) continua rodando até o leitor do agy dizer que voltou', () => {
   const { mgr, f } = loadFlow();
   const t = { data: {}, node: fakeEl() };

@@ -1254,11 +1254,11 @@
       if (!flowMgr.agentCount(f) && !f.gated) {
         flowMgr.removeFlow(f);
         turn._flow = null;
-      } else if (flowMgr.runningCount(f) && (!stopReason || stopReason === 'end_turn')) {
+      } else if (!m.agentsSettled && flowMgr.runningCount(f) && (!stopReason || stopReason === 'end_turn')) {
         flowMgr.setWaiting(f, flowMgr.runningCount(f));
         pendingTurn = turn;
       } else {
-        flowMgr.finishFlow(f, stopReason, m.usage && m.usage.durationMs);
+        flowMgr.finishFlow(f, stopReason, m.usage && m.usage.durationMs, m.agentsSettled);
       }
     }
     const accounted = U.usageWithAgents ? U.usageWithAgents(m.usage, m.agents) : m.usage;

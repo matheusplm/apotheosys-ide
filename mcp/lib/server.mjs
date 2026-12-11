@@ -635,7 +635,7 @@ export function serve({ name, version, tools, call, maxConcurrent, core, deadlin
 
   function startJob(toolName, args, progressToken) {
     const { ctx, cancel, silence } = makeCtx(progressToken);
-    const job = { id: `t${++jobSeq}-${Date.now().toString(36)}`, tool: toolName, started: Date.now(), done: false, result: null, cancel, silence };
+    const job = { id: `t${++jobSeq}-${Date.now().toString(36)}`, tool: toolName, started: Date.now(), done: false, result: null, cancel, silence, ctx };
     job.agentKey = `${process.pid}-${job.id}`;
     job.promptKey = promptKey(args.prompt);
     job.title = String(args.prompt || '').replace(/\s+/g, ' ').slice(0, 150);
@@ -668,7 +668,7 @@ export function serve({ name, version, tools, call, maxConcurrent, core, deadlin
     const quota = status === 'failed' ? job.result?._meta?.apotheosysQuota : undefined;
     try {
       appendFileSync(file, JSON.stringify({ sessionUpdate: 'bridge_agent', id: job.agentKey, kind: job.tool.slice(4),
-        promptKey: job.promptKey, title: job.title, startedAt: job.started, at: Date.now(), status, activity, result, quota }) + '\n');
+        promptKey: job.promptKey, title: job.title, startedAt: job.started, at: Date.now(), status, activity, result, quota, deadlineAt: job.ctx.delegationDeadline }) + '\n');
     } catch {}
   }
 

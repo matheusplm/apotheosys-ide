@@ -4,6 +4,7 @@
 
 - Quando um agente fica sem cota, a troca automática retoma o mesmo pedido com uma IA permitida que ainda tenha cota. A reserva recebe o contexto, os anexos e as alterações já feitas.
 - Avisos atrasados de falta de cota também encerram a espera. A IDE atualiza o estado dos agentes, inclusive os que rodam em segundo plano, e encerra o processo se ele ficar preso.
+- Uma chamada que não chegou a iniciar deixa de contar como agente em execução. Se um agente perder o sinal ou exceder o prazo, o chat informa a interrupção e libera a espera, preservando o que já foi salvo.
 - Antes de usar o terminal, o orquestrador e os agentes recebem uma sondagem das ferramentas instaladas. Ela detecta executáveis, ambientes Python do projeto e pacotes como o `pandas` dentro do `venv`, usando metadados do sistema de arquivos.
 
 ## 2.21.5

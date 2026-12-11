@@ -162,6 +162,8 @@ const DEFAULT_ORCHESTRATOR = 'unified:auto';
 // o usuário dizendo que o turno anterior não resolveu (conta como falha daquela IA no roteador)
 // o agy encerra qualquer chamada de ferramenta MCP em 180s (fixo no servidor dele)
 const AGY_CALL_DEADLINE_S = 150;
+const AGENT_SILENCE_MS = 10 * 60 * 1000;
+const AGENT_DEADLINE_GRACE_MS = 30 * 1000;
 
 function combineTurnUsage(before, after) {
   if (!before || !after) return before || after;
@@ -1334,7 +1336,7 @@ class ApotheosysProvider {
     const ri = u.rawInput || {};
     const prev = this.agentLog.get(u.toolCallId);
     const done = (u.status === 'completed' && !u.asyncAgent) || /^(failed|cancelled|stopped)$/.test(u.status || '');
-    const entry = prev || { id: u.toolCallId, startedAt: Date.now(), role: '', task: '', status: 'running', steps: 0, activity: '', engine: '', session: (this.session && this.session.title) || '' };
+    const entry = prev || { id: u.toolCallId, startedAt: Date.now(), role: '', task: '', status: u.status === 'pending' ? 'pending' : 'running', steps: 0, activity: '', engine: '', session: (this.session && this.session.title) || '' };
     if (u.nativePromptKey) entry.nativePromptKey = u.nativePromptKey;
     entry.role = ri.subagent_type || entry.role || u.kind || 'agente';
     if (this.turnRunning || this.autoTurn) this.turnAgentIds?.add(entry.id);
@@ -1358,6 +1360,7 @@ class ApotheosysProvider {
     }
     if (u.background) entry.background = true;
     if (u.subActivity || st.activity || st.toolUses != null || u.status === 'in_progress') entry.lastProgressAt = Date.now();
+    if (entry.status === 'pending' && (u.status === 'in_progress' || u.asyncAgent || u.background)) entry.status = 'running';
     // invoke_subagent do Gemini termina na hora ("subagente criado") e o subagente segue sozinho,
     // acompanhado pelo leitor do agy (recordSubagents). Este registro some, senão ficava "rodando"
     // para sempre ao lado do de verdade; a tarefa e o modelo pedidos passam para o subagente.
@@ -2953,17 +2956,36 @@ class ApotheosysProvider {
 
   auditAgentProgress(now = Date.now()) {
     const limits = this.subLimits();
+    let lost = false;
+    let nativeChanged = false;
     for (const agent of this.activeTurnAgents()) {
       const geminiUnconfirmed = agent.awaitingTelemetryAt && now - agent.awaitingTelemetryAt > 30000;
       const bridgeUnconfirmed = agent.bridgeHeartbeat && now - agent.bridgeHeartbeat > 100000;
-      if (geminiUnconfirmed || bridgeUnconfirmed) {
-        agent.status = 'unconfirmed';
+      const deadline = agent.bridgeDeadlineAt && now > agent.bridgeDeadlineAt + AGENT_DEADLINE_GRACE_MS;
+      const lastSignal = Math.max(agent.startedAt || 0, agent.lastAt || 0, agent.lastProgressAt || 0, agent.bridgeHeartbeat || 0);
+      const silent = lastSignal && now - lastSignal >= AGENT_SILENCE_MS;
+      if (geminiUnconfirmed || bridgeUnconfirmed || deadline || silent) {
+        const reason = deadline ? 'O agente passou do prazo de execução.' : geminiUnconfirmed ?
+          'O Gemini confirmou a criação, mas o agente ficou sem sinal.' : bridgeUnconfirmed ?
+          'A ponte parou de enviar sinais.' : 'O agente ficou 10 minutos sem atualização.';
+        lost = true;
+        if (this.agySubs.includes(agent)) {
+          agent.status = 'failed';
+          agent.error = reason;
+          this.subsHalted ||= new Set();
+          this.subsHalted.add(agent.id);
+          const record = this.agentLog.get(`sub:${agent.id}`);
+          if (record) Object.assign(record, { status: 'unconfirmed', endedAt: now });
+          nativeChanged = true;
+        } else {
+          agent.status = 'unconfirmed';
+          agent.endedAt = now;
+          this.post({ type: 'update', update: { sessionUpdate: 'tool_call_update', toolCallId: agent.id, status: 'failed', rawOutput: { output: reason } } });
+        }
         this.runningAgents.delete(agent.id);
         this.unconfirmedAgents = true;
         if (this.agentHold) this.agentHold.unconfirmed = true;
-        this.post({ type: 'update', update: { sessionUpdate: 'tool_call_update', toolCallId: agent.id, status: 'failed',
-          rawOutput: { output: geminiUnconfirmed ? 'O Gemini confirmou a criação e o estado do agente ficou indisponível.' : 'A ponte parou de enviar sinais. O estado final do agente ficou indisponível.' } } });
-        this.post({ type: 'note', text: `O estado final de ${agent.role || 'um agente'} ficou indisponível.` });
+        this.post({ type: 'note', text: `${reason} A conclusão de ${agent.role || 'um agente'} não foi confirmada. Os arquivos já salvos foram preservados.` });
         continue;
       }
       const age = now - (agent.startedAt || now);
@@ -2974,7 +2996,21 @@ class ApotheosysProvider {
       const activity = idle >= 120000 ? `última atualização há ${Math.floor(idle / 60000)} min` : agent.activity || 'atividade recente';
       this.post({ type: 'note', text: `${name} está rodando há ${Math.floor(age / 60000)} min · ${activity}.` });
     }
+    if (nativeChanged) this.post({ type: 'update', update: { sessionUpdate: 'subagents_status', list: this.agySubs } });
+    if (lost && !this.agentHold && this.turnRunning && this.engine && !this.agentsRunning()) this.stopAfterDelegation();
     this.checkAgentHold();
+  }
+
+  closePendingAgentCalls() {
+    for (const id of this.turnAgentIds || []) {
+      const agent = this.agentLog.get(id);
+      if (agent?.status !== 'pending') continue;
+      agent.status = 'stopped';
+      agent.endedAt = Date.now();
+      this.runningAgents.delete(id);
+      this.post({ type: 'update', update: { sessionUpdate: 'tool_call_update', toolCallId: id, status: 'stopped',
+        rawOutput: { output: 'A chamada terminou durante a preparação, antes de o agente iniciar.' } } });
+    }
   }
 
   holdForAgents() {
@@ -3025,6 +3061,7 @@ class ApotheosysProvider {
   async finishDelegatedTurn(engine, result, promptOptions) {
     let res = result;
     this.flushCodexAgentEvents();
+    this.closePendingAgentCalls();
     const agentsFromTurn = () => [...(this.turnAgentIds || [])].map((id) => this.agentLog.get(id)).filter(Boolean);
     const hasUndeliveredReport = () => agentsFromTurn().some((a) => a.bridgeJob && !a.bridgeDelivered && !a.bridgeSummarized);
     for (let round = 0; res?.stopReason !== 'cancelled' && !this.cancelPending && !this.subagentQuotaInterrupt && (this.agentsRunning() || hasUndeliveredReport()); round++) {
@@ -3053,15 +3090,16 @@ class ApotheosysProvider {
         this.agentAutonomousUsage = null;
       }
       this.flushCodexAgentEvents();
+      this.closePendingAgentCalls();
     }
     if (this.subagentQuotaInterrupt) return { ...res, stopReason: 'cancelled' };
+    if (this.unconfirmedAgents && !this.cancelPending) {
+      if (this.engine === engine) this.stopAfterDelegation();
+      return { ...res, stopReason: 'error' };
+    }
     if (this.cancelPending || res?.stopReason === 'cancelled') {
       if (this.agentsRunning()) this.stopAfterDelegation();
       return { ...res, stopReason: 'cancelled' };
-    }
-    if (this.unconfirmedAgents) {
-      if (this.engine === engine) this.stopAfterDelegation();
-      return { ...res, stopReason: 'error' };
     }
     return res;
   }
@@ -3128,6 +3166,7 @@ class ApotheosysProvider {
     let result = { stopReason: u.error ? 'error' : 'end_turn', usage: u.usage, engine: u.engine };
     try {
       this.flushCodexAgentEvents();
+      this.closePendingAgentCalls();
       const running = this.agentsRunning();
       const reportPending = [...(this.turnAgentIds || [])].some((id) => {
         const agent = this.agentLog.get(id);
@@ -3154,6 +3193,7 @@ class ApotheosysProvider {
     this.post({
       type: 'turnEnd',
       stopReason: result.stopReason,
+      agentsSettled: true,
       usage: result.usage || null,
       model: this.orchestratorName(),
       engine: u.engine || (this.engine && this.engine.kind),
@@ -5397,7 +5437,7 @@ class ApotheosysProvider {
       if (isAgent) {
         const done = (u.status === 'completed' && !u.asyncAgent) || /^(failed|stopped|cancelled)$/.test(u.status || '');
         if (done) this.runningAgents.delete(u.toolCallId);
-        else if (!this.runningAgents.has(u.toolCallId)) this.runningAgents.set(u.toolCallId, !!u.asyncAgent);
+        else if (u.status !== 'pending' && !this.runningAgents.has(u.toolCallId)) this.runningAgents.set(u.toolCallId, !!u.asyncAgent);
       }
     }
     if (/^tool_call/.test(u.sessionUpdate) && u.toolCallId && (/^(agent|gemini|claude|gpt)$/.test(u.kind || '') || this.agentLog.has(u.toolCallId))) this.recordAgent(u);
@@ -5463,7 +5503,7 @@ class ApotheosysProvider {
   markBackgroundKilled(status = 'failed') {
     let any = false;
     for (const a of (this.agentLog || new Map()).values()) {
-      if ((a.background || this.turnAgentIds?.has(a.id) || a.id.startsWith('sub:')) && a.status === 'running') {
+      if ((a.background || this.turnAgentIds?.has(a.id) || a.id.startsWith('sub:')) && (a.status === 'running' || a.status === 'pending')) {
         a.status = 'killed';
         a.endedAt = Date.now();
         any = true;
@@ -7200,6 +7240,7 @@ class ApotheosysProvider {
     if (heartbeat && matching && matching.status !== 'running') return;
     if (matching && heartbeat) {
       matching.bridgeHeartbeat = event.at;
+      if (event.deadlineAt) matching.bridgeDeadlineAt = event.deadlineAt;
       if (matching.bridgeJob && !event.activity) return;
     }
     const bridgeStatus = event.status === 'cancelled' ? 'stopped' : event.status;
@@ -7213,6 +7254,7 @@ class ApotheosysProvider {
     if (entry) {
       entry.bridgeJob = event.id;
       entry.bridgeHeartbeat = heartbeat ? event.at : 0;
+      if (event.deadlineAt) entry.bridgeDeadlineAt = event.deadlineAt;
       if (event.result) entry.bridgeResult = event.result;
     }
     if (event.status === 'failed' && event.quota && /^(claude|gemini|gpt|agy3p)$/.test(event.quota.key)) {
@@ -7620,6 +7662,10 @@ class ApotheosysProvider {
           break;
         } catch (e) {
           if (this.subagentQuotaInterrupt) break;
+          if (this.unconfirmedAgents) {
+            res = { stopReason: 'error' };
+            break;
+          }
           if (engine.kind === 'unified') throw e;
           if (!resumedOnce && this.resumedFrom && /(conversation|session).*(not found|no longer|invalid|exist)|no conversation found|encerrou \((?!fechado)/i.test(e.message)) {
             resumedOnce = true;
@@ -7704,6 +7750,7 @@ class ApotheosysProvider {
       const turnEnd = {
         type: 'turnEnd',
         stopReason: res && res.stopReason,
+        agentsSettled: true,
         usage: res && res.usage,
         model: this.orchestratorName(),
         engine: (res && res.engine) || (this.engine && this.engine.kind),
@@ -7768,6 +7815,7 @@ class ApotheosysProvider {
       this.refreshUsage(true);
     } catch (e) {
       hadError = true;
+      this.closePendingAgentCalls();
       if (this.agentsRunning()) this.stopAfterDelegation();
       let errCheckpoint = null;
       if (cpId) {

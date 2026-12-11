@@ -127,6 +127,8 @@
           subLabel = 'encerrado (sem erro)';
         } else if (n.status === 'failed') {
           subLabel = n.sub && !n.subId ? `falhou · ${n.sub}` : 'falhou';
+        } else if (n.status === 'idle' || n.status === 'skipped') {
+          subLabel = n.status === 'idle' ? 'preparando chamada' : 'não iniciou';
         }
       }
       if (n.why && !n.whyEl) {
@@ -500,11 +502,11 @@
         if (d.status === 'completed' || d.status === 'failed') n.end = n.start + s.durationMs;
         else if (!n.end) n.start = Math.min(n.start, Date.now() - s.durationMs);
       }
-      let st = d.nativeStopped || ['stopped', 'cancelled'].includes(d.status) ? 'stopped' : d.status === 'completed' ? 'done' : d.status === 'failed' ? 'failed' : 'running';
+      let st = d.nativeStopped || ['stopped', 'cancelled'].includes(d.status) ? 'stopped' : d.status === 'completed' ? 'done' : d.status === 'failed' ? 'failed' : d.status === 'pending' ? 'idle' : 'running';
       // Gemini (invoke_subagent): a chamada "conclui" na hora e o subagente segue; o fim vem pelo leitor
       // do agy. Agente em segundo plano do Claude: o fim vem pelo próprio aviso de conclusão (vale)
       if (d.asyncAgent && !d.background && st === 'done' && !t.returned) st = 'running';
-      if (st !== 'running' && !n.end) n.end = s.durationMs ? n.start + s.durationMs : Date.now();
+      if (st !== 'running' && st !== 'idle' && !n.end) n.end = s.durationMs ? n.start + s.durationMs : Date.now();
       n.status = st;
       paintNode(n);
       rootPhase(n.f);
@@ -604,7 +606,7 @@
       syncTimer();
     }
 
-    function finishFlow(f, reason, durationMs) {
+    function finishFlow(f, reason, durationMs, agentsSettled = false) {
       if (!f) return;
       // interrupted: a conversa foi fechada no meio (não foi o usuário que parou)
       const interrupted = reason === 'interrupted';
@@ -618,7 +620,7 @@
         return;
       }
       const running = runningCount(f);
-      if ((!stopReason || stopReason === 'end_turn') && running) {
+      if (!agentsSettled && (!stopReason || stopReason === 'end_turn') && running) {
         setWaiting(f, running);
         return;
       }
@@ -633,8 +635,8 @@
       }
       const never = root.status === 'idle';
       f.nodes.forEach((n) => {
-        if (n.status === 'running' && n.tool) {
-          n.status = stopReason === 'error' ? 'failed' : 'stopped';
+        if (n.tool && (n.status === 'running' || n.status === 'idle')) {
+          n.status = n.status === 'idle' ? 'skipped' : stopReason === 'error' ? 'failed' : 'stopped';
           n.end = n.end || Date.now();
           paintNode(n);
         }

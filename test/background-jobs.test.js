@@ -114,6 +114,7 @@ test('ask_*: passou do prazo de quem chama, segue em segundo plano e ask_status 
     assert.match(r.text, /RESUMO: pronto depois de 9000/);
     const history = timeline();
     assert.deepEqual(history.map((e) => e.status), ['in_progress', 'completed', 'delivered']);
+    assert.ok(history[0].deadlineAt > history[0].startedAt);
     assert.equal(new Set(history.map((e) => e.id)).size, 1);
     assert.match(history[1].result, /RESUMO: pronto depois de 9000/);
     // entregue uma vez só
