@@ -375,12 +375,14 @@ class AgySubagentWatcher {
     const key = JSON.stringify(list.map((x) => [x.id, x.status, x.steps, x.activity, x.context, x.error, x.limit, x.resetAt, x.failedAt]));
     // nada mudou: espaça as checagens até slowMs; mudou: volta para fastMs
     if (key !== this.lastKey) {
-      this.lastKey = key;
-      this.delay = this.fastMs;
       try {
         this.onChange(list);
+        this.lastKey = key;
+        this.delay = this.fastMs;
       } catch (e) {
         this.log(`[subagentes] ${e.message}\n`);
+        this.delay = Math.min(this.slowMs, Math.round(this.delay * 1.5));
+        return;
       }
     } else this.delay = Math.min(this.slowMs, Math.round(this.delay * 1.5));
     const running = list.some((x) => x.status === 'running');

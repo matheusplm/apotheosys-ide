@@ -1,7 +1,29 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { buildDiagnostics, redactAll } = require('../diagnostics');
+const { buildDiagnostics, redactAll, asksForTurnLog, recentTurnDiagnostics } = require('../diagnostics');
+
+test('log de um turno anterior usa os registros do chat e oculta segredos', () => {
+  for (const prompt of ['me de um log do que aconteceu para dar erro', 'me mostra o log do erro anterior', 'Mostre o log desse agente']) {
+    assert.equal(asksForTurnLog(prompt), true, prompt);
+  }
+  for (const prompt of ['me de o log do build', 'me mostra o log do terminal', 'analise este log', 'me mostra o log desse agente no arquivo erro.log']) {
+    assert.equal(asksForTurnLog(prompt), false, prompt);
+  }
+  const events = [
+    { type: 'user', at: 1797196657000 },
+    { type: 'note', text: 'O agente ficou 10 minutos sem atualização. A conclusão de Pesquisador não foi confirmada.' },
+    { type: 'turnEnd', stopReason: 'error', engine: 'agy', errorMessage: 'Falha ao ler C:\\Users\\mathe\\log.txt, TOKEN=exemplo123' },
+    { type: 'user' }, { type: 'turnEnd', stopReason: 'end_turn', engine: 'agy' },
+    { type: 'user' },
+  ];
+  const output = recentTurnDiagnostics(events);
+  assert.match(output, /Antigravity/);
+  assert.match(output, /Pesquisador/);
+  assert.match(output, /TOKEN=\[segredo\]/);
+  assert.doesNotMatch(output, /mathe|exemplo123/);
+  assert.equal(recentTurnDiagnostics([{ type: 'user' }, { type: 'turnEnd', stopReason: 'end_turn' }]), '');
+});
 
 const NOW = Date.UTC(2026, 10, 27, 12, 30, 0);
 

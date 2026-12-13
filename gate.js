@@ -70,6 +70,7 @@ function gatePrompt(text, recent, engines, options = {}) {
       ? 'Escolha o campo "orquestrador" entre ' + eng.map((e) => `"${e}" (${ENGINE_HINT[e]})`).join(', ') + ' se houver motivo para escolher.\n' : '') +
     `Responda só com JSON: {"rota":"${ROUTES.join('|')}","resposta":"","prompt":""${eng.length ? ',"orquestrador":"' + eng.join('|') + '"' : ''}}\n\n` +
     (clarification ? `Pedido aguardando esclarecimento:\n${clarification}\n\n` : last ? `Última troca da conversa:\n${last}\n\n` : '') +
+    (options.turnDiagnostics ? `Registro operacional da conversa para localizar a falha mencionada:\n${options.turnDiagnostics}\n\n` : '') +
     `Pedido do usuário:\n${String(text || '').trim()}`
   );
 }

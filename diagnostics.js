@@ -130,6 +130,56 @@ function codeFence(content, lang) {
   return `${fence}${lang || ''}\n${text}\n${fence}`;
 }
 
+function plainText(text) {
+  return String(text || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim();
+}
+
+function asksForTurnLog(text) {
+  const value = plainText(text).replace(/[,?!\.]+$/g, '');
+  const match = /^(?:(?:me\s+)?(?:da|de|mostra|mostre|manda|mande|traz|traga|quero ver|preciso ver|gera|gere|pega|pegue|passe|envie)(?:\s+(?:pra mim|para mim|me))?\s+)?(?:(?:o|um|os)\s+)?logs?(?:\s+(.*))?$/.exec(value);
+  if (!match) return false;
+  const subject = match[1] || '';
+  if (/\.(?:log|txt)\b|\b(?:build|compilacao|terminal|emulador|servidor)\b/.test(subject)) return false;
+  return !subject || /^(?:do que aconteceu|d[oa]s? (?:erros?|falhas?|turno|agente|chat)|des[st][ea] (?:erro|falha|turno|agente|chat)|da ultima (?:falha|execucao)|aqui no chat)\b/.test(subject);
+}
+
+function refersToTurnFailure(text) {
+  const value = plainText(text);
+  return /\b(?:erro|falh[ao]|falhou|travou|timeout|travamento|interrompido|parou|encerrou)\b/.test(value) &&
+    /\b(?:o que aconteceu|por que|porque|anterior|ultimo|ultima|esse|essa|isso|aquele|aquela|aqui|agora|turno)\b/.test(value);
+}
+
+function recentTurnDiagnostics(events) {
+  let end;
+  let notes = [];
+  let turns = 0;
+  const agentFailure = /a conclusão de .+ não foi confirmada|o agente ficou .+ sem atualização|a ponte parou de enviar sinais|a espera pelos agentes atingiu|cota .+ acabou/i;
+  for (let i = (events || []).length - 1; i >= 0 && turns < 6; i--) {
+    const event = events[i];
+    if (event.type === 'turnEnd' && !end) end = event;
+    if (event.type === 'note' && typeof event.text === 'string' && (agentFailure.test(event.text) || /^Atenção: o subagente/.test(event.text))) {
+      if (notes.length < 4) notes.unshift(event.text);
+    }
+    if (event.type !== 'user') continue;
+    turns++;
+    if (end?.stopReason === 'error' || notes.some(note => agentFailure.test(note))) {
+      const time = at => typeof at === 'number' && at > 0 ? new Date(at).toLocaleString('pt-BR') : '';
+      const engine = { agy: 'Antigravity', agyc: 'Claude via Antigravity', claude: 'Claude', codex: 'Codex', gemini: 'Gemini' }[end?.engine];
+      const details = [
+        time(event.at) && `Início do pedido em ${time(event.at)}.`,
+        engine && `Orquestrador ${engine}.`,
+        ...notes,
+        end?.errorMessage,
+        end?.stopReason === 'error' && `O turno terminou com erro${time(end.at) ? ` em ${time(end.at)}` : ''}.`,
+      ].filter(Boolean).map(line => firstLine(redactAll(line)).slice(0, 500));
+      return codeFence([...new Set(details)].join('\n'), 'text');
+    }
+    end = null;
+    notes = [];
+  }
+  return '';
+}
+
 async function probeCliVersion(name, exe, run) {
   if (!exe) return `- CLI \`${name}\`: não encontrado`;
   if (typeof run !== 'function') return `- CLI \`${name}\`: não verificado (\`${exe}\`)`;
@@ -348,4 +398,4 @@ async function buildDiagnostics(deps) {
   return redactAll(report);
 }
 
-module.exports = { buildDiagnostics, redactAll };
+module.exports = { buildDiagnostics, redactAll, asksForTurnLog, refersToTurnFailure, recentTurnDiagnostics };

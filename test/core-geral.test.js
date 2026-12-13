@@ -882,6 +882,35 @@ test('contexto das consultas: grava a conversa de quem pediu, com o pedido atual
   }
 });
 
+test('aba filha recebe o estado da instalação e reconcilia a conclusão do subagente Gemini', () => {
+  const parent = { providers: {}, loginPolls: {}, installing: { claude: true }, agentLog: new Map(), channelSeq: 1 };
+  const context = { globalState: { get: (_, fallback) => fallback } };
+  const child = new ApotheosysProvider(context, parent);
+  const other = new ApotheosysProvider(context, parent);
+  try {
+    const posts = [];
+    child.post = msg => posts.push(msg);
+    child.accountQueue = () => [];
+    child.usageAccountId = () => '';
+    child.accountLabel = () => '';
+    child.accountsSummary = () => [];
+    child.postProviders();
+    assert.equal(posts[0].list.find(item => item.id === 'claude').installing, true);
+    const call = { toolCallId: 'call', kind: 'gemini', rawInput: { subagent_type: 'Pesquisador', description: 'Leia os testes' } };
+    child.recordAgent({ ...call, status: 'in_progress' });
+    child.recordAgent({ ...call, status: 'completed', asyncAgent: true });
+    assert.equal(other.subMeta.has('Pesquisador'), false);
+    const completed = { id: 'researcher', role: 'Pesquisador', status: 'done', steps: 96 };
+    child.agySubs = [completed];
+    child.recordSubagents(child.agySubs);
+    assert.equal(parent.agentLog.has('call'), false);
+    assert.equal(parent.agentLog.get('sub:researcher').task, 'Leia os testes');
+    assert.equal(child.agentsRunning(), 0);
+  } finally {
+    for (const chat of [child, other]) for (const item of chat.disposables) item.dispose();
+  }
+});
+
 test('painel de agentes: invoke_subagent do Gemini não fica "rodando" para sempre e passa tarefa e modelo ao subagente', () => {
   const p = Object.create(ApotheosysProvider.prototype);
   p.agentLog = new Map();
@@ -1928,6 +1957,33 @@ test('porta de entrada esclarece antes de chamar a engine e passa o pedido reesc
     p.gateAsk = async () => ({ rota: 'orquestrar' });
     await p.prompt('revise o módulo de login, sem mudar arquivos');
     assert.ok(engine.calls[1].some(block => block.text === 'revise o módulo de login, sem mudar arquivos'));
+  } finally { p.cleanup(); }
+});
+
+test('pedido de log usa o evento da conversa e o próximo pedido de correção passa esse contexto às IAs', async () => {
+  const engine = makeEngine('claude', async () => ({ stopReason: 'end_turn' }));
+  const p = makeProvider({ 'claude:sonnet': engine });
+  const failure = 'O agente ficou 10 minutos sem atualização. A conclusão de Pesquisador do Jogo 2 não foi confirmada.';
+  const reviewed = [];
+  try {
+    p.newSessionRecord();
+    p.store.record(p.session, { type: 'user', text: 'Estude o projeto' });
+    p.store.record(p.session, { type: 'note', text: failure });
+    p.store.record(p.session, { type: 'turnEnd', stopReason: 'error', engine: 'agy' });
+    p.gateConfig = () => ({ enabled: true, model: 'haiku', provider: 'claude', name: 'Haiku', effort: 'auto' });
+    p.gateOptions = () => [{ value: 'haiku', efforts: ['low', 'medium'] }];
+    p.quickAiExes = async () => ({});
+    p.gateAsk = async (text) => { reviewed.push(text); return { rota: 'orquestrar' }; };
+    await p.prompt('me de um log do que aconteceu para dar erro');
+    assert.equal(reviewed.length, 0);
+    assert.equal(engine.calls.length, 0);
+    assert.match(p.turnText, /Pesquisador do Jogo 2/);
+    assert.match(p.turnText, /Antigravity/);
+    assert.equal(p.posts.findLast(m => m.type === 'turnEnd').engine, 'local');
+
+    await p.prompt('corrige esse erro aqui');
+    assert.ok(reviewed[0].includes(failure));
+    assert.ok(engine.calls[0].some(block => block.text.includes(failure)));
   } finally { p.cleanup(); }
 });
 

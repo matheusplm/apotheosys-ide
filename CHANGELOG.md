@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.22.1
+
+- A conversa aberta em outra aba recebe o estado de instalação das IAs e registra corretamente a conclusão dos subagentes Gemini. Um relatório entregue deixa de gerar aviso de falta de sinal.
+- Pedidos de log da falha recente retornam o registro da conversa sem chamar uma IA. Pedidos de explicação ou correção levam esse registro à porta de entrada e ao orquestrador.
+
 ## 2.22.0
 
 - A porta de entrada revisa os pedidos antes do orquestrador. Ela encaminha pedidos claros, melhora a redação quando isso ajuda e pergunta quando falta uma informação essencial. Combine com o Haiku para usar um modelo econômico.

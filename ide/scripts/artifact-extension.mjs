@@ -7,6 +7,8 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const files = [
 	'package.json',
 	'extension.js',
+	'diagnostics.js',
+	'gate.js',
 	'providers.js',
 	'sessions.js',
 	'lib/model-policy.js',

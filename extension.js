@@ -59,7 +59,7 @@ const { registerBrowserView } = require('./browser-view');
 const { registerTerminalView } = require('./terminal-view');
 const { checkAgyOnUpdate } = require('./agy-probe');
 const { InflightStore, resumePrompt } = require('./inflight');
-const { buildDiagnostics } = require('./diagnostics');
+const { buildDiagnostics, recentTurnDiagnostics, asksForTurnLog, refersToTurnFailure, redactAll } = require('./diagnostics');
 const { buildSpendReport, formatSpendReport } = require('./spend-report');
 const updates = require('./updates');
 const { QuotaForecast, forecastText } = require('./quota-forecast');
@@ -451,6 +451,7 @@ const SHARED_KEYS = [
   'providers',
   'detecting',
   'loginPolls',
+  'installing',
   'forcedLimits',
   'liveLimits',
   'autonomy',
@@ -554,6 +555,7 @@ class ApotheosysProvider {
     this.helperNoteKey = '';
     this.runningAgents = new Map();
     this.agySubs = [];
+    this.subMeta = new Map();
     this.subWarned = new Set();
     this.pendingKills = new Set();
     this.pendingProviderChanges = new Map();
@@ -720,8 +722,6 @@ class ApotheosysProvider {
     this.ideBridge.setUiRegistry(this.uiRegistry);
     this.ideBridge.setVault(this.vault);
     this.agentLog = new Map();
-    // papel do subagente do Gemini -> tarefa e modelo que o orquestrador pediu no invoke_subagent
-    this.subMeta = new Map();
     this.sideViews = null;
     this.autonomy = context.globalState.get('autonomy', 'perguntar');
     this.efforts = context.globalState.get('efforts', {});
@@ -7666,8 +7666,15 @@ class ApotheosysProvider {
         this.saveSession();
       }
       await (this.parent || this)._modelPolicyUpdate;
+      let turnDiagnostics = '';
       if (!isVerifyFix && !opts?.agentFollowUp && !opts?.resumePaused) {
-        if (!this.cancelPending && await this.tryGate(text, images, { ...opts, _fromOrchestrator: false, editorBlocks: request.editorBlocks, attach })) {
+        const wantsLog = asksForTurnLog(text);
+        if (wantsLog || refersToTurnFailure(text)) turnDiagnostics = recentTurnDiagnostics(this.session?.events);
+        if (!this.cancelPending && wantsLog && !attach && !(images || []).length && !request.editorBlocks.length) {
+          this.finishQuickAnswer(text, turnDiagnostics || 'O histórico desta conversa não contém uma falha recente registrada.', 'Diagnóstico da conversa', 'local');
+          return;
+        }
+        if (!this.cancelPending && await this.tryGate(text, images, { ...opts, _fromOrchestrator: false, editorBlocks: request.editorBlocks, attach, turnDiagnostics })) {
           wasCancelled = this.cancelPending;
           return;
         }
@@ -7796,6 +7803,7 @@ class ApotheosysProvider {
           this.gateHint = null;
         }
         if (clarification) notes.push(`[Apotheosys: a porta de entrada pediu esclarecimento no turno anterior. Use a troca abaixo se a mensagem atual for a resposta à pergunta.]\n${clarification}`);
+        if (turnDiagnostics) notes.push(`[Apotheosys: registro operacional desta conversa. Use este registro para interpretar referências à falha anterior e descreva os fatos registrados.]\n${turnDiagnostics}`);
         if (focusedMap) notes.push('[Apotheosys: o arquivo anexado pertence ao pacote abaixo:\n' + formatRepoMap(focusedMap) + ']');
         if (activeSkills.length) notes.push('[Apotheosys: skills candidatas para este pedido: ' + activeSkills.map((s) => s.name).join(', ') + '. Use skill_load se a descrição se aplicar.]');
         if (this.handoff) {
@@ -8018,6 +8026,7 @@ class ApotheosysProvider {
         type: 'turnEnd',
         stopReason: 'error',
         agentsSettled: true,
+        errorMessage: redactAll(e?.message || String(e)).slice(0, 500),
         ...(errAgents ? { agents: errAgents } : {}),
         ...(errCheckpoint ? { checkpoint: errCheckpoint } : {}),
       });
@@ -8175,7 +8184,7 @@ class ApotheosysProvider {
       const exes = { ...base, order: [cfg.provider], preferred: { claude: cfg.model }, geminiModel: cfg.provider === 'gemini' ? cfg.model.slice(7) : undefined, gptModel, effort };
       // no modo "todas as IAs" a porta também escolhe quem conduz o pedido (entre as conectadas e com cota)
       const pickable = !forcedEngine(text) && String(this.orchestrator || '').startsWith('unified') ? this.unifiedMembers().filter((id) => !this.quota(id).exhausted) : [];
-      r = await gate.runGate(this.gateAsk || quickAI, exes, text, this.transcript, pickable.length > 1 ? pickable : [], Math.max(1, gate.TIMEOUT_MS - (Date.now() - started)), controller, { hasAttachments: v.hasAttachments });
+      r = await gate.runGate(this.gateAsk || quickAI, exes, text, this.transcript, pickable.length > 1 ? pickable : [], Math.max(1, gate.TIMEOUT_MS - (Date.now() - started)), controller, { hasAttachments: v.hasAttachments, turnDiagnostics: opts?.turnDiagnostics });
       if (r.route === 'melhorar' && (r.prompt === text || r.prompt.startsWith('/') || forcedEngine(r.prompt) !== forcedEngine(text))) {
         r = { route: 'orquestrar', engine: r.engine };
       }

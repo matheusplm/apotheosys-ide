@@ -272,6 +272,24 @@ test('agy-subagents: espaça a checagem quando nada muda e volta ao ritmo rápid
   }
 });
 
+test('agy-subagents: tenta entregar de novo o estado final se a primeira entrega falhar', () => {
+  const delivered = [];
+  const logs = [];
+  let attempts = 0;
+  const watcher = new AgySubagentWatcher({ parentId: 'p', log: line => logs.push(line), onChange(list) {
+    if (++attempts === 1) throw new Error('aba ainda inicializando');
+    delivered.push(list);
+  } });
+  watcher.snapshot = () => [{ id: 'a', status: 'done', steps: 96 }];
+  watcher.tick();
+  assert.equal(delivered.length, 0);
+  assert.match(logs[0], /aba ainda inicializando/);
+  watcher.tick();
+  watcher.tick();
+  assert.equal(attempts, 2);
+  assert.equal(delivered[0][0].status, 'done');
+});
+
 test('agy-subagents: aviso de erro do agy (cota) na pasta messages marca o subagente como falho', () => {
   const { subagentFailure } = require('../engines/agy-subagents');
   const { brain } = brainWith('p', [
