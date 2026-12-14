@@ -30,6 +30,7 @@ const files = [
 	'orchestrator/prompt.js',
 	'media/main.js',
 	'media/main.css',
+	'media/chat/flow-graph.js',
 	'media/hub.js',
 	'media/side.js',
 	'media/shared/utils.js',

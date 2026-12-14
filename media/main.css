@@ -1625,6 +1625,51 @@ a.loc {
 .flow-detail .tool {
   margin-top: 8px;
 }
+.fn-compare {
+  margin-top: 4px;
+  padding: 1px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--vscode-textLink-foreground);
+  font-size: 0.95em;
+}
+.fn-compare:hover {
+  text-decoration: underline;
+}
+.fn-compare:focus-visible,
+.flow-prompt-text:focus-visible {
+  outline: 1px solid var(--focus);
+  outline-offset: 2px;
+}
+.flow-prompt-comparison {
+  margin-top: 10px;
+}
+.flow-prompt-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 8px;
+}
+.flow-prompt-column {
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+}
+.flow-prompt-label {
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.flow-prompt-text {
+  max-height: 40vh;
+  margin: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font: inherit;
+}
 .fnode.st-partial {
   border-color: var(--vscode-editorWarning-foreground, #d7ba7d);
 }

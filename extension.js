@@ -8212,7 +8212,7 @@ class ApotheosysProvider {
     }
     if (r.route === 'subir') this.gateHint = gate.HINT_SUBIR;
     if (r.route === 'melhorar') this.gateRewrite = r.prompt;
-    status(r.route);
+    status(r.route, this.gateRewrite ? { rewrittenPrompt: this.gateRewrite } : undefined);
     if (r.route !== 'perguntar') return false;
     const answer = v.hasAttachments ? `${r.answer}\n\nSe o anexo ainda fizer parte do pedido, envie-o com a resposta.` : r.answer;
     this.finishQuickAnswer(text, answer, `Porta de entrada · ${cfg.name}`, 'gate', cfg.provider, { clarification: true });

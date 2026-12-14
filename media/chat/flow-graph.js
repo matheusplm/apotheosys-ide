@@ -24,6 +24,7 @@
     const flows = new Set();
     const subNodes = new Map();
     let tickTimer = null;
+    let comparisonId = 0;
 
     function hasAnyRunning() {
       let running = false;
@@ -278,6 +279,49 @@
       paintNode(root);
     }
 
+    function showPromptComparison(f, n, revised) {
+      if (!n.compareButton) {
+        const panel = el('section', 'flow-prompt-comparison');
+        panel.id = `flow-prompt-comparison-${++comparisonId}`;
+        panel.setAttribute('aria-label', 'Comparação do pedido');
+        panel.hidden = true;
+        const columns = el('div', 'flow-prompt-columns');
+        for (const [key, label] of [['originalPrompt', 'Seu pedido'], ['revisedPrompt', 'Pedido revisado']]) {
+          const column = el('div', 'flow-prompt-column');
+          const heading = el('div', 'flow-prompt-label');
+          heading.textContent = label;
+          const prompt = el('pre', 'flow-prompt-text');
+          prompt.tabIndex = 0;
+          prompt.setAttribute('aria-label', label);
+          column.append(heading, prompt);
+          columns.appendChild(column);
+          n[key] = prompt;
+          if (key === 'revisedPrompt') n.revisedLabel = heading;
+        }
+        panel.appendChild(columns);
+        f.detail.prepend(panel);
+
+        const button = el('button', 'fn-compare');
+        button.type = 'button';
+        button.textContent = 'Ver o que mudou';
+        button.setAttribute('aria-expanded', 'false');
+        button.setAttribute('aria-controls', panel.id);
+        button.addEventListener('click', () => {
+          panel.hidden = !panel.hidden;
+          button.textContent = panel.hidden ? 'Ver o que mudou' : 'Ocultar alterações';
+          button.setAttribute('aria-expanded', String(!panel.hidden));
+          if (!panel.hidden) panel.scrollIntoView({ block: 'nearest' });
+        });
+        n.el.appendChild(button);
+        n.compareButton = button;
+      }
+      const label = n.model ? `Pedido revisado pelo ${n.model}` : 'Pedido revisado';
+      n.originalPrompt.textContent = f.requestText;
+      n.revisedLabel.textContent = label;
+      n.revisedPrompt.setAttribute('aria-label', label);
+      n.revisedPrompt.textContent = revised;
+    }
+
     // Porta de entrada no desenho: pedido -> porta -> orquestrador, ou porta -> resposta (e o
     // orquestrador fica apagado ao lado, para ficar claro que não foi chamado).
     function gate(f, info) {
@@ -296,6 +340,7 @@
       }
       const state = info.state;
       const stoppedAtGate = state === 'answered' || state === 'perguntar';
+      const hasRevision = state === 'melhorar' && typeof info.rewrittenPrompt === 'string' && !!info.rewrittenPrompt;
       f.gateState = state;
       n.model = prettyModel(info.model);
       if (info.provider) n.eng = info.provider;
@@ -303,7 +348,7 @@
         state === 'checking' ? 'revisando o pedido'
         : state === 'answered' ? 'respondeu sozinha'
         : state === 'perguntar' ? 'pediu esclarecimento'
-        : state === 'melhorar' ? 'melhorou o pedido'
+        : state === 'melhorar' ? hasRevision ? 'melhorou o pedido' : 'texto revisado não salvo'
         : state === 'subir' || state === 'orquestrar' ? 'encaminhou o pedido original'
         : state === 'failed' ? 'revisão indisponível'
         : 'encaminhado sem revisão';
@@ -332,6 +377,7 @@
       }
       paintNode(n);
       paintNode(root);
+      if (hasRevision) showPromptComparison(f, n, info.rewrittenPrompt);
       flowSummary(f);
       scheduleDraw(f);
       syncTimer();
@@ -395,7 +441,7 @@
       const turn = deps.ensureTurn();
       deps.closeThought();
       deps.clearCur();
-      const f = { rows: [], nodes: new Map(), edges: new Map(), drawQueued: false, collapsed: false, svgW: 0, svgH: 0 };
+      const f = { requestText: requestText || '', rows: [], nodes: new Map(), edges: new Map(), drawQueued: false, collapsed: false, svgW: 0, svgH: 0 };
       f.el = el('div', 'flow');
       f.head = el('div', 'flow-head', '<span class="flow-title"><span class="flow-chev">▾</span>Fluxo de agentes</span><span class="flow-sum"></span>');
       f.head.setAttribute('role', 'button');

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.22.2
+
+- Quando a porta de entrada reescreve um pedido, o botão **Ver o que mudou** abre o original e a revisão lado a lado. O texto das novas revisões fica no histórico e pode ser consultado ao reabrir o chat.
+
 ## 2.22.1
 
 - A conversa aberta em outra aba recebe o estado de instalação das IAs e registra corretamente a conclusão dos subagentes Gemini. Um relatório entregue deixa de gerar aviso de falta de sinal.

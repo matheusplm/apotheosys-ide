@@ -2056,7 +2056,7 @@
       }
       case 'gate_status': {
         const t = ensureTurn();
-        flowMgr.gate(t._flow || flowMgr.createFlow(), u);
+        flowMgr.gate(t._flow || flowMgr.createFlow(lastUser?._text), u);
         return;
       }
       case 'codex_agents': {

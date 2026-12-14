@@ -9,7 +9,7 @@ const path = require('path');
 const vm = require('vm');
 
 function fakeEl() {
-  const store = { children: [], dataset: {}, style: {}, attrs: {} };
+  const store = { children: [], dataset: {}, style: {}, attrs: {}, handlers: {} };
   const target = function () {};
   return new Proxy(target, {
     get(t, k) {
@@ -22,6 +22,8 @@ function fakeEl() {
       if (k === 'classList') return { add() {}, remove() {}, toggle() {}, contains: () => false };
       if (k === 'getAttribute') return (n) => store.attrs[n];
       if (k === 'setAttribute') return (n, v) => (store.attrs[n] = v);
+      if (k === 'addEventListener') return (name, handler) => (store.handlers[name] = handler);
+      if (k === 'click') return () => store.handlers.click?.();
       if (/^(offset|client|scroll)(Width|Height|Top|Left)$/.test(String(k))) return 0;
       if (k === 'textContent' || k === 'innerHTML' || k === 'className' || k === 'title') return store[k] || '';
       return () => fakeEl();
@@ -247,6 +249,33 @@ test('desenho: esclarecimento libera o chat sem chamar o orquestrador', () => {
   assert.equal(f.nodes.get('root').status, 'skipped');
   assert.equal(f.nodes.get('final').title, 'Aguardando sua resposta');
   assert.equal(f.sumEl.textContent, 'aguardando seu esclarecimento');
+});
+
+test('desenho: a revisão exibe os dois textos sob demanda e a versão antiga não inventa um texto', () => {
+  const { mgr, f } = loadFlow();
+  const text = 'Explique a estrutura do Jogo 2.\nPreserve <arquivo> literalmente.';
+  mgr.gate(f, { state: 'checking', model: 'Haiku 5.5' });
+  mgr.gate(f, { state: 'melhorar', model: 'Haiku 5.5', rewrittenPrompt: text });
+  mgr.finishFlow(f, 'end_turn');
+  const node = f.nodes.get('gate');
+  const panel = f.detail.children[0];
+  assert.equal(node.compareButton.textContent, 'Ver o que mudou');
+  assert.equal(node.compareButton.getAttribute('aria-expanded'), 'false');
+  assert.equal(panel.hidden, true);
+  node.compareButton.click();
+  assert.equal(panel.hidden, false);
+  assert.equal(node.compareButton.getAttribute('aria-expanded'), 'true');
+  assert.equal(node.originalPrompt.textContent, 'pedido');
+  assert.equal(node.revisedPrompt.textContent, text);
+  assert.equal(node.revisedPrompt.innerHTML, '');
+  node.compareButton.click();
+  assert.equal(panel.hidden, true);
+
+  const old = loadFlow();
+  old.mgr.gate(old.f, { state: 'melhorar', model: 'Haiku 5.5' });
+  const oldGate = old.f.nodes.get('gate');
+  assert.equal(oldGate.compareButton, undefined);
+  assert.equal(oldGate.sub, 'texto revisado não salvo');
 });
 
 test('desenho: agente das pontes mostra o motivo da escolha', () => {

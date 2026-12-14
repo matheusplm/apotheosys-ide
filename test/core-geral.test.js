@@ -1929,6 +1929,10 @@ test('porta de entrada esclarece antes de chamar a engine e passa o pedido reesc
   const rewrite = 'Implemente login com Google no painel só para contas existentes. Preserve os outros modos de autenticação e atualize os testes.';
   try {
     p.saveSession = () => p.store.save({ ...p.session, transcript: p.transcript });
+    p.post = (msg) => {
+      p.posts.push(msg);
+      if (msg.update?.sessionUpdate === 'gate_status') p.store.record(p.session, msg);
+    };
     p.gateConfig = () => ({ enabled: true, model: 'haiku', provider: 'claude', name: 'Haiku', effort: 'auto' });
     p.gateOptions = () => [{ value: 'haiku', efforts: ['low', 'medium'] }];
     p.quickAiExes = async () => ({});
@@ -1953,7 +1957,8 @@ test('porta de entrada esclarece antes de chamar a engine e passa o pedido reesc
     assert.equal(engine.calls.length, 1);
     assert.ok(engine.calls[0].some(block => block.text === rewrite));
     assert.equal(p.transcript.at(-2).text, 'Só as existentes.');
-    assert.ok(p.posts.some(m => m.update?.state === 'melhorar'));
+    assert.equal(p.posts.find(m => m.update?.state === 'melhorar').update.rewrittenPrompt, rewrite);
+    assert.equal(p.store.load(p.session.id).events.find(e => e.update?.state === 'melhorar').update.rewrittenPrompt, rewrite);
     p.gateAsk = async () => ({ rota: 'orquestrar' });
     await p.prompt('revise o módulo de login, sem mudar arquivos');
     assert.ok(engine.calls[1].some(block => block.text === 'revise o módulo de login, sem mudar arquivos'));
