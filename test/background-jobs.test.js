@@ -45,8 +45,8 @@ function fakeClaude(dir) {
 }
 
 // sessão MCP com várias chamadas no mesmo processo da ponte
-function session(env) {
-  const child = cp.spawn(process.execPath, [BRIDGE], { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
+function session(env, script = BRIDGE) {
+  const child = cp.spawn(process.execPath, [script], { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
   const waiters = new Map();
   let buf = '';
   let seq = 0;
@@ -267,7 +267,28 @@ test('a ponte em segundo plano publica a falha de cota mesmo sem solicitarem o r
       if (!failure) await new Promise(resolve => setTimeout(resolve, 50));
     } while (!failure && Date.now() < deadline);
     assert.equal(failure?.quota?.key, 'claude');
+    assert.equal(failure.workerStarted, true);
     assert.ok(failure.quota.resetAt > Date.now() / 1000);
+  } finally {
+    s.close();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test('Gemini informa a causa e distingue o worktree ausente de um processo que iniciou', async () => {
+  const { dir, env, events } = setup();
+  const script = path.join(__dirname, '..', 'mcp', 'gemini-agy.mjs');
+  const s = session(env, script);
+  try {
+    const result = await s.call('ask_gemini', { prompt: 'Implemente a API da central de permissões', mode: 'edit', cwd: path.join(dir, 'worktree-ausente') });
+    assert.equal(result.isError, true);
+    assert.match(result.text, /worktree-ausente.*não existe/);
+    const failure = fs.readFileSync(events, 'utf8').trim().split('\n').map(line => JSON.parse(line)).find(event => event.status === 'failed');
+    assert.equal(failure?.workerStarted, false);
+    assert.match(failure.result, /worktree-ausente.*não existe/);
+    assert.equal(failure.recovery.failureCode, 'APO_WORKTREE_MISSING');
+    assert.equal(failure.recovery.cwd, path.join(dir, 'worktree-ausente'));
+    assert.equal(failure.recovery.goal, 'Implemente a API da central de permissões');
   } finally {
     s.close();
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

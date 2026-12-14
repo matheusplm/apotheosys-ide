@@ -1742,6 +1742,59 @@ test('resultado em segundo plano que o líder não buscou chega à síntese', as
   assert.match(prompts[0], /O caso de teste passou\./);
 });
 
+test('frente Gemini falha antes de iniciar e o orquestrador retoma o worktree uma só vez', async () => {
+  const { p, engine, prompts, posts } = providerWithRunningAgents();
+  p.agySubs = [];
+  p.agentLog.clear();
+  p.onUpdate = (source, update) => p.recordAgent(update);
+  const now = Date.now();
+  const edit = { id: 'fase4', kind: 'gemini', title: 'Central de permissões', taskKey: 'phase4-worktree', at: now, startedAt: now,
+    managed: true, workerStarted: false, recovery: { goal: 'Implemente a API da central, /me/access e testes', cwd: '~/Documentos/worktree',
+      mode: 'edit', files: ['api/src', 'api/test'], failureCode: 'APO_WORKTREE_MISSING' } };
+  p.onDelegatedAgent({ ...edit, status: 'failed', result: 'A pasta não existe.' });
+  p.onDelegatedAgent({ ...edit, status: 'delivered' });
+  const outcome = await p.finishDelegatedTurn(engine, { stopReason: 'end_turn', usage: { input: 2 } });
+  assert.equal(outcome.stopReason, 'end_turn');
+  assert.equal(outcome.usage.input, 7);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /Retome somente as frentes pendentes/);
+  assert.match(prompts[0], /worktree registrado do mesmo repositório/);
+  assert.match(prompts[0], /~\/Documentos\/worktree/);
+  assert.match(prompts[0], /\/me\/access e testes/);
+  assert.match(prompts[0], /api\/src/);
+  assert.ok(posts.some(m => m.type === 'note' && /Retomando 1 frente pendente/.test(m.text)));
+  await p.finishDelegatedTurn(engine, { stopReason: 'end_turn' });
+  assert.equal(prompts.length, 1);
+});
+
+test('recuperação não repete frente já substituída e respeita bloqueio, cota e cancelamento', async () => {
+  const { p, engine, prompts } = providerWithRunningAgents();
+  p.agySubs = [];
+  p.agentLog.clear();
+  p.onUpdate = (source, update) => p.recordAgent(update);
+  p.onSubagentLimit = () => {};
+  p.limitsConfig = () => ({ autoSwitch: false });
+  const now = Date.now();
+  const base = { kind: 'gemini', title: 'Editar Fase 4', at: now, startedAt: now, managed: true, workerStarted: false,
+    recovery: { goal: 'Implementar /me/access', mode: 'edit', cwd: '~/Documentos/worktree' } };
+  const delivered = ({ ...event }) => {
+    p.onDelegatedAgent(event);
+    p.onDelegatedAgent({ ...event, status: 'delivered' });
+  };
+  delivered({ ...base, id: 'locked', status: 'failed', recovery: { ...base.recovery, failureCode: 'APO_WORKTREE_DENIED' } });
+  delivered({ ...base, id: 'limited', status: 'failed', quota: { key: 'gemini' } });
+  delivered({ ...base, id: 'original', taskKey: 'same-task', status: 'failed' });
+  delivered({ ...base, id: 'done', kind: 'claude', taskKey: 'same-task', status: 'completed' });
+  delivered({ ...base, id: 'failed-before-stop', taskKey: 'stopped-task', status: 'failed' });
+  delivered({ ...base, id: 'cancelled', taskKey: 'stopped-task', status: 'cancelled' });
+  assert.equal((await p.finishDelegatedTurn(engine, { stopReason: 'end_turn' })).stopReason, 'end_turn');
+  assert.deepEqual(prompts, []);
+  delivered({ ...base, id: 'later', status: 'failed' });
+  p.cancelPending = true;
+  assert.equal((await p.finishDelegatedTurn(engine, { stopReason: 'end_turn' })).stopReason, 'cancelled');
+  assert.deepEqual(prompts, []);
+});
+
 test('árvore liga as frentes ao pai e injeta apenas o relatório consolidado na síntese', async () => {
   const { p, engine, prompts } = providerWithRunningAgents();
   p.agySubs = [];
@@ -2139,6 +2192,22 @@ test('uma triagem que insiste em perguntar entrega ao orquestrador um pedido com
     assert.match(notes, /Use o histórico disponível e o projeto aberto/);
     assert.equal(p.posts.some(msg => msg.update?.state === 'perguntar'), false);
     assert.match(p.posts.find(msg => msg.update?.state === 'melhorar').update.reason, /reuniu o pedido/);
+  } finally { p.cleanup(); }
+});
+
+test('erro do provedor da porta é explicado e o pedido segue para o orquestrador', async () => {
+  const engine = makeEngine('claude', async () => ({ stopReason: 'end_turn' }));
+  const p = makeProvider({ 'claude:sonnet': engine });
+  try {
+    p.gateConfig = () => ({ enabled: true, model: 'gemini:gemini-4-hydrogen', provider: 'gemini', name: 'Gemini 4 Hydrogen', effort: 'auto' });
+    p.gateOptions = () => [];
+    p.quickAiExes = async () => ({ agyExe: 'agy', quotaStatus: () => ({ exhausted: true }) });
+    const request = 'Explique como o módulo de login valida as sessões.';
+    await p.prompt(request);
+    const failure = p.posts.find(msg => msg.update?.sessionUpdate === 'gate_status' && msg.update.state === 'failed');
+    assert.match(failure.update.reason, /limite de cota/);
+    assert.equal(engine.calls.length, 1);
+    assert.ok(engine.calls[0].some(block => block.text === request));
   } finally { p.cleanup(); }
 });
 

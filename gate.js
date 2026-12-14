@@ -1,6 +1,7 @@
 'use strict';
 const { classify, forcedEngine, PROJECT_LOOKUP } = require('./engines/unified');
 const { initialHistory, expandHistory, historyText } = require('./lib/gate-context');
+const { isLimitError } = require('./limits');
 
 const ROUTES = ['subir', 'orquestrar', 'melhorar', 'perguntar'];
 const CONTEXT_ROUTE = 'buscar_contexto';
@@ -134,6 +135,17 @@ function parseGate(j, engines) {
 
 const TIMEOUT_MS = 20000;
 
+function reviewFailureReason(error) {
+  const message = String(error?.message || '');
+  if (error?.code === 'QUICK_AI_QUOTA' || isLimitError(message)) return 'O provedor da porta atingiu o limite de cota.';
+  if (/^a porta demorou|timed? ?out|timeout/i.test(message)) return 'A revisão excedeu o tempo de espera.';
+  if (/sem JSON|invalid JSON/i.test(message)) return 'O modelo respondeu fora do formato da revisão.';
+  if (/não conectado|nenhuma IA disponível|nenhuma IA conectada|\bENOENT\b/i.test(message)) return 'O provedor selecionado está indisponível para a revisão.';
+  if (/unauthori[sz]ed|authentication|not logged in|login required/i.test(message)) return 'O provedor pediu autenticação.';
+  if (/model[^\n]{0,100}(?:not found|not available|not supported|unsupported|unknown)|(?:unknown|unsupported|invalid) model/i.test(message)) return 'O provedor recusou o modelo selecionado para a revisão.';
+  return 'O provedor falhou durante a revisão. O erro técnico está no canal de saída Apotheosys.';
+}
+
 function withTimeout(promise, ms, controller) {
   let timer;
   let onAbort;
@@ -222,7 +234,7 @@ async function runGate(ask, exes, text, recent, engines, timeoutMs, controller =
     return await withTimeout(Promise.resolve().then(review), timeoutMs || TIMEOUT_MS, controller);
   } catch (error) {
     if (mustResolve && (!controller.signal.aborted || /^a porta demorou/.test(error.message))) {
-      return contextualHandoff('A porta reuniu as referências disponíveis após a revisão ficar indisponível.');
+      return { ...contextualHandoff('A IDE reuniu as referências recentes para o orquestrador.'), reviewFailure: error };
     }
     throw error;
   }
@@ -238,4 +250,4 @@ function pendingNote(list) {
 const HINT_SUBIR = '[Apotheosys: a porta de entrada achou este pedido pequeno e claro. Faça direto, sem plano e sem criar agentes. Se na verdade for maior do que parece, trate como de costume.]';
 const HINT_INVESTIGAR = '[Apotheosys: comece pelas referências que a porta reuniu. Investigue primeiro com as ferramentas autorizadas. Use o histórico disponível e o projeto aberto para localizar arquivos, testes e ferramentas mencionados. Procure evidências antes de pedir caminhos, comandos ou informações que a IDE pode descobrir. Em caso de ambiguidade, faça o levantamento em leitura e pergunte somente pela decisão que ainda impedir o avanço. As perguntas anteriores da porta são hipóteses, não requisitos confirmados.]';
 
-module.exports = { TIMEOUT_MS, withTimeout, autoEffort, parseModel, shouldGate, gatePrompt, parseGate, runGate, pendingNote, clarificationContext, requestsDiscovery, HINT_SUBIR, HINT_INVESTIGAR, ROUTES };
+module.exports = { TIMEOUT_MS, withTimeout, reviewFailureReason, autoEffort, parseModel, shouldGate, gatePrompt, parseGate, runGate, pendingNote, clarificationContext, requestsDiscovery, HINT_SUBIR, HINT_INVESTIGAR, ROUTES };

@@ -151,23 +151,35 @@ function refersToTurnFailure(text) {
 
 function recentTurnDiagnostics(events) {
   let end;
+  let gateFailure;
+  let agentError;
   let notes = [];
   let turns = 0;
   const agentFailure = /a conclusão de .+ não foi confirmada|o agente ficou .+ sem atualização|a ponte parou de enviar sinais|a espera pelos agentes atingiu|cota .+ acabou|a ia ficou .+ sem enviar sinal|o turno atingiu .+ sem uma resposta|limite de cota configurado|margem de cota .+ foi atingida/i;
   for (let i = (events || []).length - 1; i >= 0 && turns < 6; i--) {
     const event = events[i];
     if (event.type === 'turnEnd' && !end) end = event;
+    const update = event.update;
+    if (!gateFailure && update?.sessionUpdate === 'gate_status') {
+      if (update.state === 'failed') gateFailure = update.reason || 'A revisão falhou. O histórico não registrou o motivo.';
+      else if (update.reviewFailure) gateFailure = update.reviewFailure;
+    }
+    if (!agentError && update?.status === 'failed' && update.agentStats?.failureReason) {
+      agentError = `${update.agentStats.workerStarted === false ? 'O agente falhou antes de iniciar' : 'Falha do agente'}. ${update.agentStats.failureReason}`;
+    }
     if (event.type === 'note' && typeof event.text === 'string' && (agentFailure.test(event.text) || /^Atenção: o subagente/.test(event.text))) {
       if (notes.length < 4) notes.unshift(event.text);
     }
     if (event.type !== 'user') continue;
     turns++;
-    if (end?.stopReason === 'error' || notes.some(note => agentFailure.test(note))) {
+    if (end?.stopReason === 'error' || gateFailure || agentError || notes.some(note => agentFailure.test(note))) {
       const time = at => typeof at === 'number' && at > 0 ? new Date(at).toLocaleString('pt-BR') : '';
       const engine = { agy: 'Antigravity', agyc: 'Claude via Antigravity', claude: 'Claude', codex: 'Codex', gemini: 'Gemini' }[end?.engine];
       const details = [
         time(event.at) && `Início do pedido em ${time(event.at)}.`,
         engine && `Orquestrador ${engine}.`,
+        gateFailure && `Porta de entrada. ${gateFailure}`,
+        agentError,
         ...notes,
         end?.errorMessage,
         end?.stopReason === 'error' && `O turno terminou com erro${time(end.at) ? ` em ${time(end.at)}` : ''}.`,
@@ -175,6 +187,8 @@ function recentTurnDiagnostics(events) {
       return codeFence([...new Set(details)].join('\n'), 'text');
     }
     end = null;
+    gateFailure = null;
+    agentError = null;
     notes = [];
   }
   return '';

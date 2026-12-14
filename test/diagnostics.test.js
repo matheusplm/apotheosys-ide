@@ -23,6 +23,18 @@ test('log de um turno anterior usa os registros do chat e oculta segredos', () =
   assert.match(output, /TOKEN=\[segredo\]/);
   assert.doesNotMatch(output, /mathe|exemplo123/);
   assert.equal(recentTurnDiagnostics([{ type: 'user' }, { type: 'turnEnd', stopReason: 'end_turn' }]), '');
+  const gateOnly = recentTurnDiagnostics([
+    { type: 'user' },
+    { type: 'update', update: { sessionUpdate: 'gate_status', state: 'failed', reason: 'O modelo respondeu fora do formato da revisão.' } },
+    { type: 'turnEnd', stopReason: 'end_turn', engine: 'agy' },
+  ]);
+  assert.match(gateOnly, /Porta de entrada\. O modelo respondeu fora do formato/);
+  const failedAgent = recentTurnDiagnostics([
+    { type: 'user' },
+    { type: 'update', update: { sessionUpdate: 'tool_call_update', status: 'failed', agentStats: { workerStarted: false, failureReason: 'A pasta do worktree não existe.' } } },
+    { type: 'turnEnd', stopReason: 'end_turn', engine: 'claude' },
+  ]);
+  assert.match(failedAgent, /falhou antes de iniciar\. A pasta do worktree não existe/);
 });
 
 const NOW = Date.UTC(2026, 10, 27, 12, 30, 0);

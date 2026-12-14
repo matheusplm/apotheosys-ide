@@ -336,11 +336,16 @@ test('pasta fora do projeto: acesso total aceita (ex.: projeto irmão); nos outr
     delete process.env.APO_ADD_DIRS;
     process.env.APO_ACCESS = 'edits';
     assert.throws(() => resolveCwd(jogo2), /fora do projeto[\s\S]*Adicionar pasta[\s\S]*Avise o usuário/);
+    const relativeWorktree = path.join(jogo1, 'worktree');
+    fs.mkdirSync(relativeWorktree);
+    assert.equal(resolveCwd('worktree'), relativeWorktree);
+    assert.throws(() => resolveCwd('~'), { code: 'APO_WORKTREE_DENIED' });
     process.env.APO_ADD_DIRS = jogo2;
     assert.equal(resolveCwd(jogo2), path.resolve(jogo2));
     delete process.env.APO_ADD_DIRS;
     process.env.APO_ACCESS = 'full';
     assert.equal(resolveCwd(jogo2), path.resolve(jogo2));
+    assert.equal(resolveCwd('~'), os.homedir());
     assert.throws(() => resolveCwd(path.join(base, 'nao-existe')), /não existe/);
   } finally {
     for (const [k, v] of [['APO_CWD', saved.cwd], ['APO_ACCESS', saved.access], ['APO_ADD_DIRS', saved.dirs]]) {

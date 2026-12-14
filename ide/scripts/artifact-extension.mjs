@@ -9,6 +9,7 @@ const files = [
 	'extension.js',
 	'diagnostics.js',
 	'gate.js',
+	'ai-quick.js',
 	'providers.js',
 	'sessions.js',
 	'checkpoints.js',

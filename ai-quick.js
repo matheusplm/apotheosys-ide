@@ -176,6 +176,10 @@ function quickSelection(x, id, preferred) {
 }
 const EXE_KEY = { claude: 'claudeExe', gemini: 'agyExe', gpt: 'gptExe' };
 
+function quotaFor(id, x) {
+  return typeof x.quotaStatus === 'function' ? x.quotaStatus(id) : x.quotaStatus?.[id];
+}
+
 function isAvailable(id, x) {
   if (!x[EXE_KEY[id]]) return false;
   if (modelPolicy.restricted(x.modelPolicy, id) && !modelPolicy.filterChoices((x.modelCatalog || []).filter(c => c.value.startsWith(id + ':')), x.modelPolicy, id).length) return false;
@@ -185,16 +189,18 @@ function isAvailable(id, x) {
     if (x.available instanceof Set && !x.available.has(id)) return false;
     if (typeof x.available === 'object' && !Array.isArray(x.available) && !(x.available instanceof Set) && !x.available[id]) return false;
   }
-  if (x.quotaStatus !== undefined && x.quotaStatus !== null) {
-    const st = typeof x.quotaStatus === 'function' ? x.quotaStatus(id) : x.quotaStatus[id];
-    if (st && st.exhausted) return false;
-  }
-  return true;
+  return !quotaFor(id, x)?.exhausted;
 }
 
 async function quickAI(prompt, exes) {
   const x = exes || {};
-  const order = (x.order && x.order.length ? x.order : ['claude', 'gemini', 'gpt']).filter((id) => ASKERS[id] && isAvailable(id, x));
+  const requested = x.order?.length ? x.order : ['claude', 'gemini', 'gpt'];
+  const order = requested.filter(id => ASKERS[id] && isAvailable(id, x));
+  if (!order.length && requested.length === 1 && x[EXE_KEY[requested[0]]] && quotaFor(requested[0], x)?.exhausted) {
+    const error = new Error('O provedor selecionado está no limite de cota.');
+    error.code = 'QUICK_AI_QUOTA';
+    throw error;
+  }
   const errors = [];
   for (const id of order) {
     if (x.signal?.aborted) throw new Error('consulta cancelada');

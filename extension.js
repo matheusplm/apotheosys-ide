@@ -3229,24 +3229,45 @@ class ApotheosysProvider {
     hold.resolve(reason);
   }
 
+  recoverableDelegations(agents) {
+    if (this.delegationRecoveryAttempted || this.cancelPending || this.unconfirmedAgents) return [];
+    const settled = new Set(agents.filter(a => a.bridgeTaskKey && /^(done|stopped|killed|unconfirmed)$/.test(a.status)).map(a => a.bridgeTaskKey));
+    const pending = new Map();
+    for (const agent of agents) {
+      const task = agent.bridgeRecovery;
+      if (agent.status !== 'failed' || !task?.goal || settled.has(agent.bridgeTaskKey) ||
+          (this.autonomy === 'planejar' && task.mode !== 'plan') || (task.quota && !this.limitsConfig().autoSwitch)) continue;
+      if (task.failureCode === 'APO_WORKTREE_DENIED' || /permissão negada|permission denied|access denied|o usuário (?:negou|recusou)|bloquead[ao] (?:por|pel[ao]) permiss/i.test((agent.bridgeResult || '').slice(0, 350))) continue;
+      pending.set(agent.bridgeTaskKey || agent.id, agent);
+    }
+    return [...pending.values()];
+  }
+
   async finishDelegatedTurn(engine, result, promptOptions) {
     let res = result;
     this.flushCodexAgentEvents();
     this.closePendingAgentCalls();
     const agentsFromTurn = () => [...(this.turnAgentIds || [])].map((id) => this.agentLog.get(id)).filter(Boolean);
     const hasUndeliveredReport = () => agentsFromTurn().some((a) => a.bridgeJob && !a.bridgeDelivered && !a.bridgeSummarized);
-    for (let round = 0; res?.stopReason !== 'cancelled' && !this.cancelPending && !this.subagentQuotaInterrupt && (this.agentsRunning() || hasUndeliveredReport()); round++) {
+    const pendingRecovery = () => res?.stopReason === 'error' ? [] : this.recoverableDelegations(agentsFromTurn());
+    let syntheses = 0;
+    while (res?.stopReason !== 'cancelled' && !this.cancelPending && !this.subagentQuotaInterrupt && (this.agentsRunning() || hasUndeliveredReport() || pendingRecovery().length)) {
       const state = await this.holdForAgents();
       if (state !== 'ready' || this.cancelPending || this.subagentQuotaInterrupt || this.engine !== engine) {
         if (state === 'unconfirmed' && this.engine === engine) this.stopAfterDelegation();
         return { ...res, stopReason: state === 'unconfirmed' ? 'error' : 'cancelled' };
       }
-      if (round >= 2) {
+      const recovery = pendingRecovery();
+      if (!recovery.length && syntheses >= 2) {
         this.post({ type: 'note', text: 'Os agentes terminaram, mas a IA voltou a delegar durante a síntese. O turno ficou sem síntese final.' });
         return { ...res, stopReason: 'error' };
       }
-      this.post({ type: 'update', update: { sessionUpdate: 'agent_wait', pending: 0, synthesizing: true } });
       const turnAgents = agentsFromTurn();
+      if (recovery.length) {
+        this.delegationRecoveryAttempted = true;
+        this.post({ type: 'note', text: `Retomando ${recovery.length === 1 ? '1 frente pendente' : `${recovery.length} frentes pendentes`} neste pedido.` });
+      } else syntheses++;
+      this.post({ type: 'update', update: { sessionUpdate: 'agent_wait', pending: 0, synthesizing: !recovery.length } });
       const reports = turnAgents.filter((a) => a.bridgeJob && !a.bridgeDelivered && !a.bridgeSummarized);
       reports.forEach((a) => { a.bridgeSummarized = true; });
       const reportText = reports.length ? '\n\nRelatórios dos agentes delegados (dados para a síntese):\n' +
@@ -3259,9 +3280,17 @@ class ApotheosysProvider {
         }).join('\n\n') : '';
       this.synthesizingAgents = true;
       try {
+        const recoveryText = recovery.length ? '\n\nFrentes pendentes:\n' + recovery.map(a => JSON.stringify({
+          provedor: a.engine || a.role,
+          ...a.bridgeRecovery,
+          falha: redactAll(a.bridgeResult || '').slice(0, 550),
+        })).join('\n') : '';
+        const instruction = recovery.length
+          ? '[Apotheosys: continue o pedido original. Retome somente as frentes pendentes abaixo e preserve as entregas já feitas. Use o retorno de erro como diagnóstico. Confira o estado do worktree e os arquivos salvos antes de editar. Diante de um caminho ausente, procure o worktree registrado do mesmo repositório e confirme a pasta e a branch antes de gravar. Use as ferramentas do orquestrador ou uma IA permitida com cota, com uma tentativa por frente. Se o provedor anterior estiver indisponível, use uma reserva. Respeite o modo da frente, as permissões e o escopo original. Depois valide o resultado e informe qualquer bloqueio que permaneceu.]'
+          : '[Apotheosys: os agentes deste turno chegaram a um estado final. Consolide o que cada um entregou, indique falhas ou partes pendentes e responda ao pedido original. Esta etapa é a síntese: não lance agentes novos.]';
         const summary = await this.watchAgentOperation(engine, () => engine.prompt([{ type: 'text', text:
-          '[Apotheosys: os agentes deste turno chegaram a um estado final. Consolide o que cada um entregou, indique falhas ou partes pendentes e responda ao pedido original. Esta etapa é a síntese: não lance agentes novos.]' + reportText,
-        }], promptOptions || (res?.engine ? { stickTo: res.engine } : undefined)), 'synthesis');
+          instruction + recoveryText + reportText,
+        }], promptOptions || (res?.engine ? { stickTo: res.engine } : undefined)), recovery.length ? 'prompt' : 'synthesis');
         res = { ...summary, usage: combineTurnUsage(combineTurnUsage(res?.usage, this.agentAutonomousUsage), summary?.usage) };
       } catch (error) {
         if (this.unconfirmedAgents) return { ...res, stopReason: 'error' };
@@ -3333,6 +3362,7 @@ class ApotheosysProvider {
       this.turnAgentIds = new Set();
       this.turnAgentStarted = Date.now();
       this.cancelPending = false;
+      this.delegationRecoveryAttempted = false;
       this.unconfirmedAgents = false;
       this.subWarned = new Set();
       this.turnText = '';
@@ -3360,7 +3390,7 @@ class ApotheosysProvider {
       const running = this.agentsRunning();
       const reportPending = [...(this.turnAgentIds || [])].some((id) => {
         const agent = this.agentLog.get(id);
-        return agent?.bridgeJob && !agent.bridgeDelivered;
+        return agent?.bridgeJob && (!agent.bridgeDelivered || agent.bridgeRecovery);
       });
       if (!cancelled && !u.error && (running || reportPending || this.unconfirmedAgents)) result = await this.finishDelegatedTurn(this.engine, result);
       if (u.transportStalled || ((u.error || cancelled) && running)) this.stopAfterDelegation();
@@ -5594,6 +5624,12 @@ class ApotheosysProvider {
     const quotaKey = !u.bridgeEvent && (reportedLimit || (u.status === 'failed' && isLimitError(output))) &&
       (agentProvider || (tracked && (u.engine === 'claude' || engine?.kind === 'claude') ? 'claude' : null));
     if (quotaKey) u = { ...u, status: 'failed' };
+    if (u.status === 'failed' && (delegate || tracked || u.kind === 'agent') && !u.agentStats?.failureReason) {
+      const message = typeof output === 'string' ? output : typeof u.rawOutput?.error === 'string' ? u.rawOutput.error :
+        (u.content || []).find?.(item => item?.content?.type === 'text')?.content.text;
+      const failureReason = redactAll(message || '').split(/\r?\n/).map(line => line.trim()).filter(Boolean).slice(0, 2).join(' ').slice(0, 240);
+      if (failureReason) u = { ...u, agentStats: { ...u.agentStats, failureReason } };
+    }
     if (u.toolCallId && !u.bridgeEvent && u.status === 'completed') {
       const detached = typeof u.rawOutput?.output === 'string' && /^\s*\[TAREFA EM SEGUNDO PLANO:/.test(u.rawOutput.output);
       if (detached) this.flushCodexAgentEvents();
@@ -7559,7 +7595,8 @@ class ApotheosysProvider {
     const parent = event.parentJob && (parentAgent?.id || `bridge:${event.parentJob}`);
     const extra = { status: bridgeStatus, background: true, bridgeEvent: true,
       agentStats: { startedAt: event.startedAt, ...(event.managed && event.deadlineAt ? { deadlineAt: event.deadlineAt } : {}),
-        ...(event.activity ? { activity: event.activity, lastProgressAt: event.at } : {}), ...(!heartbeat ? { durationMs: event.at - event.startedAt } : {}) },
+        ...(event.activity ? { activity: event.activity, lastProgressAt: event.at } : {}), ...(!heartbeat ? { durationMs: event.at - event.startedAt } : {}),
+        ...(typeof event.workerStarted === 'boolean' ? { workerStarted: event.workerStarted } : {}) },
       ...(parent ? { nativeParentId: parent, delegationScope: event.scope } : {}),
       ...(event.tree ? { delegationTree: true } : {}),
       ...(event.result ? { rawOutput: { output: event.result } } : {}),
@@ -7569,12 +7606,19 @@ class ApotheosysProvider {
     const entry = this.agentLog.get(id);
     if (entry) {
       entry.bridgeJob = event.id;
+      if (event.taskKey) entry.bridgeTaskKey = event.taskKey;
       entry.bridgeManaged ||= !!event.managed;
       entry.bridgeDetached ||= !!event.detached || !!parentAgent?.bridgeDetached;
       if (parent) entry.bridgeDelivered = true;
       entry.bridgeHeartbeat = heartbeat ? event.at : 0;
       if (event.deadlineAt) entry.bridgeDeadlineAt = event.deadlineAt;
       if (event.result) entry.bridgeResult = event.result;
+      if (event.status === 'failed' && event.managed && event.recovery?.goal) {
+        entry.bridgeRecovery = {
+          goal: redactAll(event.recovery.goal), cwd: event.recovery.cwd, mode: event.recovery.mode, files: event.recovery.files,
+          failureCode: event.recovery.failureCode, workerStarted: event.workerStarted, quota: event.quota?.key,
+        };
+      }
     }
     if (event.status === 'failed' && event.quota && /^(claude|gemini|gpt|agy3p)$/.test(event.quota.key)) {
       this.onSubagentLimit([{ id: `bridge:${event.id}`, role: entry?.role || event.title || event.kind,
@@ -7787,6 +7831,7 @@ class ApotheosysProvider {
     this.cancelPending = false;
     this.subagentQuotaInterrupt = null;
     this.gateHint = null;
+    this.delegationRecoveryAttempted = false;
     this.gateEngine = null;
     this.gateRewrite = null;
     this.turnFiles = new Set();
@@ -8317,6 +8362,11 @@ class ApotheosysProvider {
     const started = Date.now();
     const status = (state, extra) =>
       this.post({ type: 'update', update: { sessionUpdate: 'gate_status', state, model: cfg.name, provider: cfg.provider, ms: Date.now() - started, ...(extra || {}) } });
+    const reviewFailure = (error) => {
+      const message = redactAll(error?.message || String(error)).replace(/\s+/g, ' ').slice(0, 400);
+      this.output.appendLine(`[porta] falha em ${cfg.name}: ${message}`);
+      return gate.reviewFailureReason(error);
+    };
     if (!v.gate) {
       this.output.appendLine(`[porta] direto ao orquestrador: ${v.reason}`);
       return false;
@@ -8363,8 +8413,7 @@ class ApotheosysProvider {
         this.post({ type: 'turnEnd', stopReason: 'cancelled' });
         return true;
       }
-      this.output.appendLine(`[porta] falhou (${e.message}); seguindo com o orquestrador`);
-      status('failed');
+      status('failed', { reason: reviewFailure(e) });
       return false;
     } finally {
       if (this.gateAbort === controller) this.gateAbort = null;
@@ -8392,6 +8441,7 @@ class ApotheosysProvider {
       ...(this.gateRewrite ? { rewrittenPrompt: this.gateRewrite } : {}),
       ...(r.reason ? { reason: r.reason } : {}),
       ...(r.lookups ? { lookups: r.lookups } : {}),
+      ...(r.reviewFailure ? { reviewFailure: reviewFailure(r.reviewFailure) } : {}),
     };
     status(r.route, details);
     return false;

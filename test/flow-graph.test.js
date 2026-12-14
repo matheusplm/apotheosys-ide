@@ -357,6 +357,26 @@ test('desenho: porta sem alterações mantém o pedido e funciona no teclado', (
   assert.equal(node.el.getAttribute('aria-expanded'), 'true');
 });
 
+test('desenho: falha da porta mostra o motivo e mantém visível o encaminhamento', () => {
+  const { mgr, f } = loadFlow();
+  const reason = 'O provedor da porta atingiu o limite de cota.';
+  mgr.gate(f, { state: 'failed', model: 'Gemini 4 Hydrogen', reason });
+  const node = f.nodes.get('gate');
+  assert.equal(node.sub, reason);
+  assert.equal(f.nodes.get('root').status, 'running');
+  node.el.click();
+  assert.match(node.gateOutcome.textContent, /O pedido original seguiu/);
+  assert.ok(node.gateOutcome.textContent.includes(reason));
+
+  const recovered = loadFlow();
+  recovered.mgr.gate(recovered.f, { state: 'melhorar', model: 'Gemini 4 Hydrogen', rewrittenPrompt: 'Retome o trabalho pendente.', reviewFailure: reason });
+  const local = recovered.f.nodes.get('gate');
+  assert.equal(local.sub, 'usou o histórico local');
+  local.el.click();
+  assert.match(local.gateColumns[1].label.textContent, /histórico local/);
+  assert.ok(local.gateOutcome.textContent.includes(reason));
+});
+
 test('desenho: detalhes acompanham uma revisão interrompida e uma pergunta registrada', () => {
   const a = loadFlow();
   a.mgr.gate(a.f, { state: 'checking', model: 'haiku' });
@@ -381,4 +401,23 @@ test('desenho: agente das pontes mostra o motivo da escolha', () => {
   update(t, { toolCallId: 'g9', kind: 'gemini', status: 'in_progress', title: 'ler log', rawInput: { motivo: 'log grande: Gemini leve lê barato', peso: 'leve' } });
   mgr.agentNode(t, 'g9');
   assert.equal(f.nodes.get('g9').why, 'log grande: Gemini leve lê barato');
+});
+
+test('desenho: falha rápida mostra a causa e distingue o agente que não iniciou', () => {
+  const { mgr, f } = loadFlow();
+  const message = 'A pasta worktree-ausente não existe.';
+  const agent = { node: fakeEl(), data: { kind: 'gemini', status: 'failed', title: 'Implementar Fase 4',
+    rawInput: { motivo: 'Implementar API e testes' }, agentStats: { durationMs: 0, workerStarted: false, failureReason: message } } };
+  mgr.agentNode(agent, 'failed-gemini');
+  const node = f.nodes.get('failed-gemini');
+  assert.equal(node.subEl.textContent, `falhou antes de iniciar · ${message}`);
+  assert.equal(node.statsEl.textContent, '<1s');
+  assert.equal(node.whyEl.textContent, 'Motivo da delegação · Implementar API e testes');
+  assert.match(node.el.title, /Implementar Fase 4/);
+  node.el.click();
+  assert.equal(agent.node.hidden, false);
+
+  const old = { node: fakeEl(), data: { kind: 'gemini', status: 'failed', title: 'Uma chamada antiga' } };
+  mgr.agentNode(old, 'failed-without-metrics');
+  assert.equal(f.nodes.get('failed-without-metrics').statsEl.textContent, 'tempo não registrado');
 });

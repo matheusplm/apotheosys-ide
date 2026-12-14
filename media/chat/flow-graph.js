@@ -130,7 +130,8 @@
         } else if (n.status === 'stopped') {
           subLabel = 'encerrado (sem erro)';
         } else if (n.status === 'failed') {
-          subLabel = n.sub && !n.subId ? `falhou · ${n.sub}` : 'falhou';
+          const failed = n.workerStarted === false ? 'falhou antes de iniciar' : 'falhou';
+          subLabel = n.failure ? `${failed} · ${n.failure}` : failed;
         } else if (n.status === 'idle' || n.status === 'skipped') {
           subLabel = n.status === 'idle' ? 'preparando chamada' : 'não iniciou';
         }
@@ -139,7 +140,7 @@
         n.whyEl = el('div', 'fn-why');
         n.subEl.after(n.whyEl);
       }
-      if (n.whyEl) n.whyEl.textContent = n.why ? `por quê: ${n.why}` : '';
+      if (n.whyEl) n.whyEl.textContent = n.why ? `Motivo da delegação · ${n.why}` : '';
       n.subEl.textContent = warn
         ? `⚠ ${warn}${n.activity ? ' · ' + n.activity : ''}`
         : subLabel;
@@ -147,7 +148,12 @@
       const parts = [];
       if (n.actions) parts.push(`${n.actions} ${n.subId ? (n.actions === 1 ? 'passo' : 'passos') : n.actions === 1 ? 'ação' : 'ações'}`);
       if (n.tokens) parts.push(`${deps.fmt(n.tokens)} ${n.subId ? 'de contexto' : 'tokens'}`);
-      if (!n.final && !n.request && n.status !== 'idle' && n.status !== 'skipped') parts.push(fmtDuration((n.end || Date.now()) - n.start));
+      if (!n.final && !n.request && n.status !== 'idle' && n.status !== 'skipped') {
+        const duration = Math.max(0, (n.end || Date.now()) - n.start);
+        const failed = n.tool && n.status === 'failed';
+        if (failed && !n.hasTiming) parts.push('tempo não registrado');
+        else parts.push(failed && duration < 1000 ? '<1s' : fmtDuration(duration));
+      }
       if (n.tool && n.status === 'running' && Date.now() - (n.lastProgress || n.start) >= 120000) {
         parts.push(n.deadlineAt
           ? `prazo restante ${fmtDuration(Math.max(0, n.deadlineAt - Date.now()))}`
@@ -162,7 +168,7 @@
           : n.status === 'stopped' && n.tool
           ? 'Encerrado antes do fim (não houve erro)'
           : n.status === 'failed' && n.tool
-          ? `Falhou com erro${n.activity ? ': ' + n.activity : ''}`
+          ? [subLabel, n.sub].filter(Boolean).join('\n')
           : n.sub || '';
       let kill = n.killEl;
       if (n.subId && n.status === 'running') {
@@ -328,7 +334,8 @@
       const input = ['Pedido recebido', f.requestText || 'O histórico não contém o texto do pedido.'];
       let output;
       if (state === 'melhorar') {
-        output = [n.model ? `Pedido revisado pelo ${n.model}` : 'Pedido revisado', n.rewrittenPrompt || 'O texto revisado não foi salvo nesta conversa.'];
+        const label = n.reviewFailure ? 'Pedido preparado com o histórico local' : n.model ? `Pedido revisado pelo ${n.model}` : 'Pedido revisado';
+        output = [label, n.rewrittenPrompt || 'O texto revisado não foi salvo nesta conversa.'];
       } else if (state === 'perguntar' || state === 'answered') {
         output = [state === 'perguntar' ? 'Pergunta da porta' : 'Resposta da porta', n.gateAnswer || 'Nenhum texto de saída disponível.'];
       } else if (['orquestrar', 'subir', 'skip', 'failed'].includes(state)) {
@@ -336,7 +343,7 @@
       }
       const lookupSummary = n.contextLookups
         ? (n.contextLookups === 1 ? 'Fez uma consulta adicional ao contexto.' : `Fez ${n.contextLookups} consultas adicionais ao contexto.`) : '';
-      n.gateOutcome.textContent = [status, n.decisionReason, lookupSummary].filter(Boolean).join(' ');
+      n.gateOutcome.textContent = [status, n.reviewFailure, n.decisionReason, lookupSummary].filter(Boolean).join(' ');
       n.gateColumns.forEach(({ column, label, text }, i) => {
         const value = i ? output : input;
         column.hidden = !value;
@@ -380,6 +387,7 @@
       f.gateState = state;
       n.rewrittenPrompt = hasRevision ? info.rewrittenPrompt : '';
       n.decisionReason = typeof info.reason === 'string' ? info.reason : '';
+      n.reviewFailure = typeof info.reviewFailure === 'string' ? info.reviewFailure : '';
       n.contextLookups = Number(info.lookups) || 0;
       if (typeof info.answer === 'string' && info.answer) {
         n.gateAnswer = info.answer;
@@ -391,9 +399,9 @@
         state === 'checking' ? n.contextLookups ? 'consultando mais contexto' : 'revisando o pedido'
         : state === 'answered' ? 'respondeu sozinha'
         : state === 'perguntar' ? 'pediu esclarecimento'
-        : state === 'melhorar' ? hasRevision ? 'melhorou o pedido' : 'texto revisado não salvo'
+        : state === 'melhorar' ? n.reviewFailure ? 'usou o histórico local' : hasRevision ? 'melhorou o pedido' : 'texto revisado não salvo'
         : state === 'subir' || state === 'orquestrar' ? 'encaminhou o pedido original'
-        : state === 'failed' ? 'revisão indisponível'
+        : state === 'failed' ? n.decisionReason || 'revisão indisponível'
         : 'encaminhado sem revisão';
       n.status = state === 'checking' ? 'running' : state === 'failed' ? 'failed' : 'done';
       if (n.status !== 'running') {
@@ -678,10 +686,12 @@
       if (s.deadlineAt) n.deadlineAt = s.deadlineAt;
       n.tokens = s.tokens || 0;
       n.activity = s.activity || t.sub?.title || n.activity;
+      n.failure = s.failureReason || n.failure;
+      if (typeof s.workerStarted === 'boolean') n.workerStarted = s.workerStarted;
       n.lastProgress = s.lastProgressAt || t.sub?.lastAt || n.lastProgress;
       if (s.model) n.model = prettyModel(s.model);
       else if (!n.model && ri.model && d.kind === 'agent') n.model = prettyModel(ri.model);
-      if (s.durationMs) {
+      if (Number.isFinite(s.durationMs)) {
         if (d.status === 'completed' || d.status === 'failed') n.end = n.start + s.durationMs;
         else if (!n.end) n.start = Math.min(n.start, Date.now() - s.durationMs);
       }
@@ -689,6 +699,7 @@
       // Gemini (invoke_subagent): a chamada "conclui" na hora e o subagente segue; o fim vem pelo leitor
       // do agy. Agente em segundo plano do Claude: o fim vem pelo próprio aviso de conclusão (vale)
       if (d.asyncAgent && !d.background && st === 'done' && !t.returned) st = 'running';
+      n.hasTiming ||= Number.isFinite(s.durationMs) || (!!s.startedAt && (!deps.isReplaying() || !!d.at)) || (st === 'running' && !deps.isReplaying());
       if (st !== 'running' && st !== 'idle' && !n.end) n.end = s.durationMs ? n.start + s.durationMs : Date.now();
       n.status = st;
       paintNode(n);
@@ -753,6 +764,7 @@
         }
         if (sub.role) n.title = sub.role;
         if (sub.startedAt) n.start = sub.startedAt;
+        n.hasTiming ||= !!(sub.startedAt && sub.lastAt) || (sub.status === 'running' && !deps.isReplaying());
         n.actions = sub.steps || 0;
         n.tokens = sub.context || 0;
         n.activity = sub.activity || '';
@@ -822,6 +834,7 @@
       f.nodes.forEach((n) => {
         if (n.tool && (n.status === 'running' || n.status === 'idle')) {
           n.status = n.status === 'idle' ? 'skipped' : stopReason === 'error' ? 'failed' : 'stopped';
+          if (n.status === 'failed') n.failure = 'O turno terminou antes de confirmar a conclusão do agente.';
           n.end = n.end || Date.now();
           paintNode(n);
         }

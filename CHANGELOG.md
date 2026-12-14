@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.22.4
+
+- Quando uma frente delegada falha, o orquestrador faz uma rodada de recuperação no mesmo pedido. Ele recebe o objetivo, o worktree, os arquivos e a causa da falha para retomar apenas a parte pendente.
+- Caminhos de trabalho como `~/Documentos/...` e caminhos relativos ao projeto são resolvidos antes de iniciar o agente, respeitando as pastas permitidas.
+- O cartão da porta de entrada mostra o motivo da falha na revisão e indica quando a IDE usou o histórico local para preparar o pedido.
+- O cartão do agente mostra a causa da falha e distingue uma chamada que falhou antes de iniciar de uma execução com menos de um segundo. O diagnóstico do chat guarda essa informação.
+
 ## 2.22.3
 
 - Investigações amplas podem crescer em uma árvore de agentes. O chat mostra o escopo de cada frente, seus filhos e a entrega consolidada.

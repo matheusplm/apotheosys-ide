@@ -78,9 +78,9 @@ export async function runDelegationTree({ args, ctx, rootId, deadline, runNode, 
     let pending = '';
     let quota;
     let heartbeat;
+    const childCtx = Object.create(ctx);
     try {
       if (ctx.cancelled) return;
-      const childCtx = Object.create(ctx);
       childCtx.treeWorker = true;
       childCtx.onStart = () => {
         node.started = Date.now();
@@ -130,6 +130,7 @@ export async function runDelegationTree({ args, ctx, rootId, deadline, runNode, 
       pending = clip(error.message, 250);
     } finally {
       clearInterval(heartbeat);
+      node.workerStarted = !!childCtx.workerStarted;
       if (ctx.cancelled) outcome = 'cancelled';
       const result = [summary, pending && `Pendente: ${pending}`].filter(Boolean).join(' · ');
       results.push({ ...node, outcome, result, pending, quota });

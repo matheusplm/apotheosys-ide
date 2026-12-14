@@ -9,6 +9,7 @@ const require = createRequire(import.meta.url);
 const proc = require("../../lib/proc.js");
 const { credentialGuidance } = require("../../lib/credential-policy.js");
 const { projectEnvironmentNote } = require("../../lib/project-environment.js");
+const { redactAll } = require('../../diagnostics.js');
 const modelPolicy = require('../../lib/model-policy.js');
 const { promptKey } = require('../../lib/codex-agents.js');
 
@@ -230,8 +231,9 @@ function canonical(p) {
 }
 
 function within(child, parent) {
-  const a = canonical(child).toLowerCase();
-  const b = canonical(parent).toLowerCase().replace(/[\\/]+$/, "");
+  const normalize = path => process.platform === 'win32' ? path.toLowerCase() : path;
+  const a = normalize(canonical(child));
+  const b = normalize(canonical(parent)).replace(/[\\/]+$/, "");
   if (/^[a-z]:$/.test(b) || b === "") return a.startsWith(b);
   return a === b || a.startsWith(b + sep.toLowerCase()) || a.startsWith(b + "/");
 }
@@ -261,21 +263,18 @@ export function allowedRoots() {
 
 export function resolveCwd(cwd) {
   const roots = allowedRoots();
-  if (!cwd) return roots[0];
-  const full = resolve(String(cwd));
-  if (!existsSync(full)) throw new Error(`A pasta "${cwd}" não existe.`);
-  try {
-    if (!statSync(full).isDirectory()) throw new Error(`"${cwd}" não é uma pasta.`);
-  } catch (e) {
-    throw new Error(e.message);
-  }
+  const root = resolve(roots[0]);
+  const requested = cwd ? String(cwd) : root;
+  const full = /^~(?:[\\/]|$)/.test(requested) ? resolve(homedir(), requested.slice(2)) : resolve(root, requested);
+  if (!existsSync(full)) throw Object.assign(new Error(`A pasta "${requested}" não existe.`), { code: 'APO_WORKTREE_MISSING' });
+  if (!statSync(full).isDirectory()) throw Object.assign(new Error(`"${requested}" não é uma pasta.`), { code: 'APO_WORKTREE_MISSING' });
   // acesso total: o usuário liberou o disco; a pasta só precisa existir (ex.: projeto irmão do aberto)
   if (accessLevel() === "full") return full;
   if (!roots.some((r) => within(full, r)))
-    throw new Error(
+    throw Object.assign(new Error(
       `A pasta "${cwd}" está fora do projeto e das pastas liberadas pelo usuário. ` +
         "Para trabalhar nela, o usuário precisa liberá-la em Configurações do chat → Acesso → Onde podem mexer (+ Adicionar pasta ou Computador inteiro), ou escolher o nível Acesso total. Avise o usuário em vez de tentar outro caminho."
-    );
+    ), { code: 'APO_WORKTREE_DENIED' });
   return full;
 }
 
@@ -387,6 +386,7 @@ export function runChild(command, args, { cwd, env, input, timeoutMs, ctx, maxBy
       proc.killTree(child);
       return done({ code: -1, out: "", err: "", cancelled: true });
     }
+    if (ctx) child.once('spawn', () => { ctx.workerStarted = true; });
     if (ctx) ctx.track(child, () => finish({ code: -1, cancelled: true }));
     timer = setTimeout(() => {
       proc.killTree(child);
@@ -653,6 +653,7 @@ export function serve({ name, version, tools, call, maxConcurrent, core, delegat
       ctx.onStart?.();
       return await call(toolName, args, ctx);
     } catch (e) {
+      if (e?.code === 'APO_WORKTREE_MISSING' || e?.code === 'APO_WORKTREE_DENIED') ctx.failureCode = e.code;
       return text(e && e.message ? e.message : String(e), true);
     } finally {
       release();
@@ -679,6 +680,7 @@ export function serve({ name, version, tools, call, maxConcurrent, core, delegat
         : args;
       return await execute(toolName, scopedArgs, ctx);
     } catch (error) {
+      if (error?.code === 'APO_WORKTREE_MISSING' || error?.code === 'APO_WORKTREE_DENIED') ctx.failureCode = error.code;
       return text(error.message, true);
     } finally {
       if (releaseWrites) {
@@ -711,6 +713,10 @@ export function serve({ name, version, tools, call, maxConcurrent, core, delegat
     job.agentKey = `${process.pid}-${job.id}`;
     job.promptKey = promptKey(args.prompt);
     job.title = String(args.prompt || '').replace(/\s+/g, ' ').slice(0, 150);
+    job.taskKey = promptKey(JSON.stringify([job.promptKey, args.cwd || '', args.mode || 'plan', args.arquivos || []]));
+    job.scope = { goal: redactAll(String(args.prompt || '').slice(0, 6400)).slice(0, 3200), cwd: typeof args.cwd === 'string' ? args.cwd.slice(0, 1024) : '',
+      mode: typeof args.mode === 'string' ? args.mode.slice(0, 24) : 'plan',
+      files: Array.isArray(args.arquivos) ? args.arquivos.filter(file => typeof file === 'string').slice(0, 12).map(file => file.slice(0, 256)) : [] };
     job.tree = tree;
     const timeout = tree ? Math.min(900, delegationTimeout(args.timeout_seconds, 900)) : delegationTimeout(args.timeout_seconds, delegationTimeoutS);
     const deadline = job.started + timeout * 1000;
@@ -734,6 +740,7 @@ export function serve({ name, version, tools, call, maxConcurrent, core, delegat
         runNode: (nodeArgs, child) => execute(toolName, nodeArgs, child),
         onState: node => writeAgentEvent({ id: node.id, parentJob: node.parentId, kind: toolName.slice(4),
           title: node.title, scope: node.scope, startedAt: node.started, deadlineAt: node.deadlineAt, status: node.status, managed: true, detached: !!job.detached,
+          ...(node.status === 'failed' ? { workerStarted: !!node.workerStarted } : {}),
           ...(node.status === 'in_progress' ? { activity: node.result } : { result: node.result }) }),
       }).then(out => ({
         ...text(out.report, out.failed),
@@ -777,7 +784,10 @@ export function serve({ name, version, tools, call, maxConcurrent, core, delegat
     const result = (job.result?.content || []).filter((entry) => entry.type === 'text').map((entry) => entry.text).join('\n').slice(0, job.tree ? 6400 : 2400);
     const quota = status === 'failed' ? job.result?._meta?.apotheosysQuota : undefined;
     writeAgentEvent({ id: job.agentKey, kind: job.tool.slice(4), promptKey: job.promptKey, title: job.title, startedAt: job.started,
-      status, activity, result, quota, managed: true, detached: !!job.detached, deadlineAt: job.ctx.delegationDeadline, ...(job.tree ? { tree: true } : {}) });
+      status, activity, result, quota, managed: true, detached: !!job.detached, deadlineAt: job.ctx.delegationDeadline,
+      taskKey: job.taskKey,
+      ...(status === 'failed' && !job.tree && !job.timedOut ? { recovery: { ...job.scope, failureCode: job.ctx.failureCode } } : {}),
+      ...(job.tree ? { tree: true } : status === 'failed' ? { workerStarted: !!job.ctx.workerStarted } : {}) });
   }
 
   function pendingNote(job) {
