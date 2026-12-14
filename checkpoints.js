@@ -10,6 +10,8 @@ const MAX_BEFORE_FILES = 40;
 const NON_GIT_MAX_DEPTH = 3;
 const NON_GIT_MAX_FILES = 600;
 const NON_GIT_BUDGET_BYTES = 16 * 1024 * 1024;
+const REVIEW_SNAPSHOT_BYTES = 16 * 1024 * 1024;
+const REVIEW_PREVIEW_BYTES = 6 * 1024 * 1024;
 
 const IGNORED_DIRS = new Set([
   'node_modules',
@@ -55,7 +57,7 @@ function readFileBuffer(file) {
     return { existed: false, buf: null, skipped: false };
   }
   if (!st.isFile()) return { existed: false, buf: null, skipped: true };
-  if (st.size > MAX_FILE_BYTES) return { existed: true, buf: null, skipped: true };
+  if (st.size > MAX_FILE_BYTES) return { existed: true, buf: null, skipped: true, size: st.size, mtimeMs: st.mtimeMs };
   try {
     const buf = fs.readFileSync(file);
     return { existed: true, buf, skipped: false, size: st.size, mtimeMs: st.mtimeMs };
@@ -122,6 +124,46 @@ function isInsideRoot(root, rel) {
   const full = path.resolve(base, rel);
   const diff = path.relative(base, full);
   return !!diff && !diff.startsWith('..') && !path.isAbsolute(diff);
+}
+
+function reviewWorkspacePath(root, rel) {
+  if (!isInsideRoot(root, rel)) return null;
+  try {
+    const realRoot = fs.realpathSync.native(root);
+    const file = fs.realpathSync.native(path.resolve(root, rel));
+    return isInsideRoot(realRoot, path.relative(realRoot, file)) && fs.statSync(file).isFile() ? file : null;
+  } catch {
+    return null;
+  }
+}
+
+function reviewRead(file, limit = REVIEW_PREVIEW_BYTES) {
+  if (!file) return { state: 'unavailable' };
+  try {
+    const st = fs.statSync(file);
+    if (!st.isFile()) return { state: 'unavailable' };
+    if (st.size > limit) return { state: 'tooLarge', size: st.size };
+    const fd = fs.openSync(file, 'r');
+    try {
+      const buf = Buffer.alloc(st.size);
+      let total = 0;
+      while (total < buf.length) {
+        const read = fs.readSync(fd, buf, total, buf.length - total, total);
+        if (!read) break;
+        total += read;
+      }
+      return { state: 'available', size: total, buf: buf.subarray(0, total) };
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return { state: 'unavailable' };
+  }
+}
+
+function reviewBlob(dir, blob) {
+  if (typeof blob !== 'string' || !/^[\w-]+$/.test(blob)) return { state: 'unavailable' };
+  return reviewRead(path.join(dir, 'blobs', blob));
 }
 
 function parsePorcelainZ(out) {
@@ -288,7 +330,7 @@ class CheckpointStore {
         const abs = path.join(root, e.path);
         const info = readFileBuffer(abs);
         if (info.skipped) {
-          dirtyBefore[e.path] = { existed: info.existed, skipped: true };
+          dirtyBefore[e.path] = { existed: info.existed, skipped: true, size: info.size, mtimeMs: info.mtimeMs };
           continue;
         }
         if (!info.existed) {
@@ -313,7 +355,7 @@ class CheckpointStore {
       for (const f of scan.files) {
         const info = statFileMeta(f.full);
         if (info.skipped || !info.existed) {
-          treeBefore[f.rel] = { existed: info.existed, skipped: true };
+          treeBefore[f.rel] = { existed: info.existed, skipped: true, size: info.size, mtimeMs: info.mtimeMs };
           continue;
         }
         treeBefore[f.rel] = { existed: true, size: info.size, mtimeMs: info.mtimeMs };
@@ -448,7 +490,14 @@ class CheckpointStore {
       if (!rec) return { ok: false, error: 'checkpoint não encontrado' };
       const root = path.resolve(String(cwd || rec.cwd));
       const changes = [];
+      const reviewOnly = [];
       const keepBlobs = new Set();
+      const addReviewOnly = (rel, existed, existsNow) => {
+        if (!existed && !existsNow) return;
+        reviewOnly.push({ path: rel, existed, action: !existsNow ? 'deleted' : existed ? 'modified' : 'created', canUndo: false });
+      };
+      const metadataChanged = (before, after) => !!before?.existed !== after.existed ||
+        (after.existed && typeof before?.size === 'number' && (before.size !== after.size || before.mtimeMs !== after.mtimeMs));
 
       if (rec.isGit) {
         const afterEntries = await this.gitStatus(root);
@@ -467,15 +516,24 @@ class CheckpointStore {
           if (!isInsideRoot(root, rel)) continue;
           const abs = path.join(root, rel);
           const nowInfo = readFileBuffer(abs);
-          if (nowInfo.skipped) continue;
-          const nowHash = nowInfo.existed ? sha256(nowInfo.buf) : null;
           const before = rec.dirtyBefore && rec.dirtyBefore[rel];
+          if (before?.skipped || nowInfo.skipped) {
+            const entry = afterMap.get(rel);
+            if (before ? metadataChanged(before, nowInfo) : !!entry) {
+              const existed = before?.existed ?? (entry?.status !== '??' && !entry?.status.includes('A') && !entry?.orig);
+              addReviewOnly(rel, existed, nowInfo.existed);
+            }
+            continue;
+          }
+          const nowHash = nowInfo.existed ? sha256(nowInfo.buf) : null;
 
           if (before) {
-            if (before.skipped) continue;
             const changed = before.existed !== nowInfo.existed || before.hash !== nowHash;
             if (!changed) continue;
-            if (before.existed && !before.blob) continue;
+            if (before.existed && !before.blob) {
+              addReviewOnly(rel, true, nowInfo.existed);
+              continue;
+            }
             if (before.blob) keepBlobs.add(before.blob);
             changes.push({
               path: rel,
@@ -496,7 +554,10 @@ class CheckpointStore {
           }
 
           const headRes = await readGitBlob(root, rel);
-          if (headRes.tooBig) continue;
+          if (headRes.tooBig) {
+            addReviewOnly(rel, true, nowInfo.existed);
+            continue;
+          }
           if (!headRes.ok) {
             if (nowInfo.existed) changes.push({ path: rel, existed: false, blob: null, action: 'created' });
             continue;
@@ -527,6 +588,17 @@ class CheckpointStore {
         for (const rel of allPaths) {
           if (!isInsideRoot(root, rel)) continue;
           const abs = path.join(root, rel);
+          const beforeMeta = Object.prototype.hasOwnProperty.call(treeBefore, rel) ? treeBefore[rel] : null;
+          const nowMeta = statFileMeta(abs);
+          const before = (Object.prototype.hasOwnProperty.call(notedMap, rel) && notedMap[rel]) ||
+            (Object.prototype.hasOwnProperty.call(legacyBefore, rel) && legacyBefore[rel]) || beforeMeta;
+          if (before?.skipped || (nowMeta.skipped && nowMeta.existed)) {
+            if (!before && rec.truncated && nowMeta.mtimeMs < rec.created - 1000) continue;
+            if (metadataChanged(before?.skipped && beforeMeta ? beforeMeta : before, nowMeta)) {
+              addReviewOnly(rel, !!before?.existed, nowMeta.existed);
+            }
+            continue;
+          }
 
           // 1) arquivo registrado sob demanda via noteFile
           if (Object.prototype.hasOwnProperty.call(notedMap, rel)) {
@@ -565,9 +637,6 @@ class CheckpointStore {
           }
 
           // 3) detecção barata por mtime e tamanho para arquivos sem noteFile
-          const beforeMeta = Object.prototype.hasOwnProperty.call(treeBefore, rel) ? treeBefore[rel] : null;
-          const nowMeta = statFileMeta(abs);
-
           if (!beforeMeta) {
             if (!nowMeta.existed || nowMeta.skipped) continue;
             if (rec.truncated && nowMeta.mtimeMs < rec.created - 1000) continue;
@@ -588,7 +657,7 @@ class CheckpointStore {
 
       // turno sem alteração não vira checkpoint: não há o que desfazer, e guardá-lo empurrava
       // checkpoints úteis para fora do limite de MAX_CHECKPOINTS
-      if (!changes.length) {
+      if (!changes.length && !reviewOnly.length) {
         try {
           fs.rmSync(cpDirPath, { recursive: true, force: true });
         } catch {}
@@ -596,12 +665,22 @@ class CheckpointStore {
       }
 
       const blobsDir = path.join(cpDirPath, 'blobs');
-      for (const c of changes) {
-        if (c.action !== 'modified' || !c.blob) continue;
+      let reviewBytes = REVIEW_SNAPSHOT_BYTES;
+      for (const c of [...changes, ...reviewOnly]) {
+        if (c.action === 'deleted') continue;
         try {
-          const afterInfo = readFileBuffer(path.join(root, c.path));
-          if (!afterInfo.existed || afterInfo.skipped) continue;
-          c.lines = countChangedLines(fs.readFileSync(path.join(blobsDir, c.blob)), afterInfo.buf);
+          const after = reviewRead(reviewWorkspacePath(root, c.path), MAX_FILE_BYTES);
+          c.afterSize = after.size ?? null;
+          if (after.state !== 'available') continue;
+          if (c.action === 'modified' && c.blob) {
+            const before = reviewBlob(cpDirPath, c.blob);
+            if (before.buf && !before.buf.includes(0) && !after.buf.includes(0)) c.lines = countChangedLines(before.buf, after.buf);
+          }
+          if (after.size <= reviewBytes) {
+            c.afterBlob = this.writeBlob(cpDirPath, after.buf);
+            keepBlobs.add(c.afterBlob);
+            reviewBytes -= after.size;
+          }
         } catch {}
       }
       try {
@@ -623,6 +702,7 @@ class CheckpointStore {
         finalizedAt: Date.now(),
         meta: rec.meta || {},
         changes,
+        reviewOnly,
       };
       writeAtomicJson(path.join(cpDirPath, 'meta.json'), finalRecord);
       this.prune(root);
@@ -631,6 +711,7 @@ class CheckpointStore {
         id: rec.id,
         changedCount: changes.length,
         changes: changes.map((c) => ({ path: c.path, action: c.action, lines: typeof c.lines === 'number' ? c.lines : null })),
+        reviewOnly: reviewOnly.map(({ path, action, canUndo }) => ({ path, action, canUndo })),
       };
     } finally {
       this.pending.delete(checkpointId);
@@ -647,6 +728,39 @@ class CheckpointStore {
     const blobFile = item.blob ? path.join(cpDirPath, 'blobs', item.blob) : null;
     if (!blobFile || !fs.existsSync(blobFile)) return { ok: false, error: 'conteúdo original indisponível' };
     return { ok: true, existed: true, buf: fs.readFileSync(blobFile) };
+  }
+
+  review(checkpointId, cwd, rel) {
+    if (typeof checkpointId !== 'string' || !/^cp_[a-z0-9]+_[a-f0-9]+$/.test(checkpointId)) return { ok: false, error: 'Identificador de turno inválido.' };
+    const dir = this.findCpDir(checkpointId, cwd);
+    const rec = readJsonSafe(path.join(dir, 'meta.json'));
+    if (!rec?.finalized || rec.id !== checkpointId || !rec.cwd) return { ok: false, error: 'O histórico de arquivos deste turno não está disponível.' };
+    const files = [...(rec.changes || []), ...(rec.reviewOnly || [])].filter(item => item?.path && isInsideRoot(rec.cwd, item.path));
+    if (rel === undefined) return {
+      ok: true,
+      files: files.map(item => {
+        const { path: file, action, lines, afterSize, afterBlob, blob } = item;
+        let size = null;
+        if (action !== 'deleted' && Number.isFinite(afterSize)) size = afterSize;
+        else {
+          const saved = action === 'deleted' ? blob : afterBlob;
+          const source = typeof saved === 'string' && /^[\w-]+$/.test(saved) ? path.join(dir, 'blobs', saved)
+            : action !== 'deleted' ? reviewWorkspacePath(rec.cwd, file) : null;
+          try { if (source) size = fs.statSync(source).size; }
+          catch {}
+        }
+        return { path: file, action, lines, size };
+      }),
+      finalizedAt: rec.finalizedAt || rec.created,
+    };
+    const item = files.find(file => file.path === rel);
+    if (!item) return { ok: false, error: 'O arquivo não faz parte deste turno.' };
+    const current = reviewWorkspacePath(rec.cwd, rel);
+    const before = item.existed ? reviewBlob(dir, item.blob) : { state: 'absent' };
+    const after = item.action === 'deleted' ? { state: 'absent' }
+      : item.afterBlob ? reviewBlob(dir, item.afterBlob)
+      : { ...reviewRead(current), current: true };
+    return { ok: true, before, after, current };
   }
 
   async undo(checkpointId, cwd, onlyPaths) {
@@ -735,6 +849,7 @@ class CheckpointStore {
           undoneAt: rec.undoneAt || null,
           meta: rec.meta || {},
           changedCount: Array.isArray(rec.changes) ? rec.changes.length : 0,
+          reviewCount: Array.isArray(rec.reviewOnly) ? rec.reviewOnly.length : 0,
         });
       }
     };
@@ -763,6 +878,7 @@ class CheckpointStore {
               undoneAt: rec.undoneAt || null,
               meta: rec.meta || {},
               changedCount: Array.isArray(rec.changes) ? rec.changes.length : 0,
+              reviewCount: Array.isArray(rec.reviewOnly) ? rec.reviewOnly.length : 0,
             });
           }
         } else {

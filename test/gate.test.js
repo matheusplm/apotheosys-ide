@@ -2,7 +2,11 @@
 // Porta de entrada: um modelo barato lê o pedido antes do orquestrador.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const gate = require('../gate');
+const { projectContext } = require('../lib/gate-context');
 
 test('porta: revisa implementação, leitura, continuação e pedidos com anexo', () => {
   const s = (text, extra) => gate.shouldGate({ text, ...(extra || {}) });
@@ -71,4 +75,64 @@ test('porta: passou do limite de tempo, falha rápido para o fluxo seguir sem el
   assert.equal(aborted, true);
   assert.ok(Date.now() - t0 < 2000);
   assert.equal((await gate.runGate(async () => ({ rota: 'subir' }), {}, 'oi', [], [], 50)).route, 'subir');
+});
+
+test('porta: pesquisa explícita e informação localizável seguem para investigação', async () => {
+  assert.equal(gate.requestsDiscovery('pesquisa aí!'), true);
+  assert.equal(gate.requestsDiscovery('não precisa pesquisar na internet'), false);
+  const ask = async () => ({ rota: 'perguntar', resposta: 'Onde está o simulador? Informe o caminho do projeto ou o comando para iniciar.' });
+  const research = await gate.runGate(ask, {}, 'pesquisa aí!', []);
+  assert.equal(research.route, 'orquestrar');
+  assert.match(research.reason, /pesquisa/);
+  assert.equal(research.answer, '');
+  const project = await gate.runGate(ask, {}, 'use o simulador que já construí', [], [], 1000, undefined, { hasWorkspace: true });
+  assert.equal(project.route, 'orquestrar');
+  assert.match(project.reason, /procurar no projeto/);
+  assert.equal((await gate.runGate(async () => ({ rota: 'perguntar', resposta: 'Qual opção você quer aprovar?' }), {},
+    'publique conforme a escolha', [], [], 1000, undefined, { hasWorkspace: true })).route, 'perguntar');
+});
+
+test('porta: começa com as mensagens recentes e busca a referência antes de reescrever', async () => {
+  const recent = [
+    { role: 'assistant', text: 'Assunto distante sem relação com o pedido.' },
+    { role: 'user', text: 'A IA desenvolveu o mobile-preview para o Ponto de Volta.' },
+    { role: 'assistant', text: 'O simulador web está na pasta mobile-preview.' },
+    { role: 'user', text: 'Segue com o app Android.' },
+    { role: 'assistant', text: 'Os recursos de tela foram revisados.' },
+    { role: 'user', text: 'Use aquele simulador do Ponto de Volta.' },
+    { role: 'assistant', text: 'Vou conferir o ambiente.' },
+  ];
+  const prompts = [];
+  const lookups = [];
+  const result = await gate.runGate(async (prompt) => {
+    prompts.push(prompt);
+    if (prompts.length === 1) {
+      assert.match(prompt, /Use aquele simulador do Ponto de Volta/);
+      assert.doesNotMatch(prompt, /A IA desenvolveu o mobile-preview/);
+      return { rota: 'buscar_contexto', consulta: 'Ponto de Volta simulador mobile-preview' };
+    }
+    assert.match(prompt, /A IA desenvolveu o mobile-preview/);
+    assert.match(prompt, /Pastas encontradas para conferir/);
+    return { rota: 'melhorar', prompt: 'Localize o simulador web mobile-preview desenvolvido para o Ponto de Volta e informe como iniciá-lo.' };
+  }, {}, 'pesquisa aí', recent, [], 1000, undefined, {
+    lookupProjects: async () => ['Pastas encontradas para conferir: Ponto de Volta/front/mobile-preview'],
+    onContext: (lookupsDone) => lookups.push(lookupsDone),
+  });
+  assert.equal(prompts.length, 2);
+  assert.deepEqual(lookups, [1]);
+  assert.equal(result.route, 'melhorar');
+  assert.match(result.prompt, /Localize o simulador web mobile-preview/);
+});
+
+test('porta: lookup de projeto nomeado respeita a raiz liberada e encontra o mobile-preview', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'apo-gate-projects-'));
+  const workspace = path.join(root, 'Jogo');
+  const project = path.join(root, 'Ponto de Volta');
+  const preview = path.join(project, 'front', 'mobile-preview');
+  fs.mkdirSync(workspace);
+  fs.mkdirSync(preview, { recursive: true });
+  assert.deepEqual(await projectContext('simulador do Ponto de Volta', { workspace, projects: [project] }), []);
+  const found = await projectContext('simulador do Ponto de Volta', { workspace, projects: [project], directories: [project] });
+  assert.equal(found.length, 1);
+  assert.ok(found[0].includes(path.join('front', 'mobile-preview')));
 });

@@ -3,6 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { orchestratorPrompt } = require('../orchestrator/prompt');
 const { bridgeProviders } = require('../lib/delegation');
+const { kindOf } = require('../engines/claude');
 const { tagBridge } = require('../engines/gemini');
 
 const DASH_RE = /[\u2013\u2014]/;
@@ -47,6 +48,16 @@ test('trava ativa anuncia a ponte para a própria IA no lugar do lançador nativ
   const prompt = orchestratorPrompt({ cwd: '/repo', lead: 'gpt', helpers, modelPolicy });
   assert.match(prompt, /`mcp__gpt__ask_gpt`/);
   assert.doesNotMatch(prompt, /spawn_agent/);
+});
+
+test('uma única IA disponível também pode conduzir a árvore gerenciada', () => {
+  const helpers = { gemini: true };
+  assert.deepEqual(bridgeProviders('gemini', helpers), ['gemini']);
+  const prompt = orchestratorPrompt({ cwd: '/repo', lead: 'gemini', helpers });
+  assert.match(prompt, /ServerName.*"gemini".*ToolName.*"ask_gemini"/);
+  assert.match(prompt, /frentes com 2 ou 3 entradas/);
+  assert.equal(kindOf('mcp__claude__ask_claude'), 'claude');
+  assert.deepEqual(bridgeProviders('gemini', {}), []);
 });
 
 test('orchestratorPrompt varia conforme git, lead, repoMap, routing, verify e access.level', () => {
@@ -135,7 +146,8 @@ test('orchestratorPrompt varia conforme git, lead, repoMap, routing, verify e ac
   });
   assert.match(claudeLeadAuto, /ask_gemini[^\n]*mode "edit"/);
   assert.match(claudeLeadAuto, /\(isolation: "worktree"\)/);
-  assert.match(claudeLeadAuto, /Regra de encapsulamento em agentes/);
+  assert.match(claudeLeadAuto, /use frentes para permitir subdivisões/);
+  assert.match(claudeLeadAuto, /árvore de agentes na ponte mais adequada/);
   assert.equal(DASH_RE.test(claudeLeadAuto), false);
 });
 
@@ -157,12 +169,15 @@ test('prompt traz a economia de contexto e o mapa lista arquivos grandes', () =>
   assert.equal(DASH_RE.test(p), false);
 });
 
-test('orquestrador Gemini sabe que ask_* longa segue em segundo plano (ask_status); os outros não recebem a linha', () => {
+test('cada orquestrador recebe as ferramentas de acompanhamento de leitura e edição', () => {
   const gemini = orchestratorPrompt({ cwd: 'C:\\p', lead: 'gemini', helpers: { claude: true }, access: { level: 'edits' } });
   assert.match(gemini, /TAREFA EM SEGUNDO PLANO/);
   assert.match(gemini, /ask_status/);
   const claude = orchestratorPrompt({ cwd: 'C:\\p', lead: 'claude', helpers: { gemini: true, gpt: true }, access: { level: 'edits' } });
-  assert.doesNotMatch(claude, /ask_status/);
+  assert.match(claude, /mcp__gemini__ask_status/);
+  assert.match(claude, /Enquanto uma edição estiver em andamento, adiante somente partes independentes/);
+  assert.match(claude, /passe arquivos com a lista de caminhos relativos exatos/);
+  assert.match(claude, /mudança de um contrato e de todos os pontos que o usam como uma frente única/);
   const unifiedAgy = orchestratorPrompt({ cwd: 'C:\\p', lead: 'unified', member: 'agy', helpers: { claude: true, gemini: true }, access: { level: 'edits' } });
   assert.match(unifiedAgy, /ask_status/);
 });

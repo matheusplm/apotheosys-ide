@@ -1388,12 +1388,118 @@ a.loc {
 .flow-head {
   display: flex;
   justify-content: space-between;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
   margin-bottom: 8px;
   font-size: 0.86em;
+}
+.flow-collapse {
+  display: flex;
+  flex: 1;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 2px 8px;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  text-align: left;
+  font: inherit;
   cursor: pointer;
   user-select: none;
+}
+.flow-control {
+  flex: none;
+  padding: 3px 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--vscode-button-secondaryBackground, transparent);
+  color: var(--vscode-button-secondaryForeground, var(--fg));
+  font: inherit;
+  cursor: pointer;
+}
+.flow-control:hover {
+  background: var(--vscode-button-secondaryHoverBackground, var(--vscode-toolbar-hoverBackground));
+}
+.flow-control[aria-pressed="true"] {
+  border-color: var(--focus);
+}
+.flow-control:focus-visible,
+.flow-collapse:focus-visible,
+.flow-expanded-scroll:focus-visible {
+  outline: 1px solid var(--focus);
+  outline-offset: 2px;
+}
+.flow-expanded {
+  position: fixed;
+  inset: 8px;
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--fg);
+  background: var(--vscode-editor-background);
+}
+.flow-expanded[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.flow-expanded::backdrop {
+  background: var(--vscode-widget-shadow, rgba(0, 0, 0, 0.45));
+}
+.flow-expanded-head,
+.flow-expanded-controls,
+.flow-expanded-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.flow-expanded-head {
+  justify-content: space-between;
+}
+.flow-expanded-scroll {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+}
+.flow-expanded-canvas {
+  position: relative;
+  margin-inline: auto;
+  overflow: clip;
+}
+.flow-expanded .flow-stage {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: max-content;
+  padding: 8px;
+  transform-origin: top left;
+}
+.flow-expanded .flow-row {
+  flex-wrap: nowrap;
+}
+.flow-expanded .fnode {
+  box-sizing: border-box;
+  flex: 0 0 auto;
+  width: 172px;
+  animation: none;
+}
+.flow-expanded .fnode.root.gate {
+  flex-basis: auto;
+  width: 220px;
+}
+.flow-expanded > .flow-detail {
+  flex: none;
+  max-height: 40%;
+  overflow: auto;
 }
 .flow-title {
   display: inline-flex;
@@ -1625,7 +1731,8 @@ a.loc {
 .flow-detail .tool {
   margin-top: 8px;
 }
-.fn-compare {
+.fn-gate-action {
+  display: inline-block;
   margin-top: 4px;
   padding: 1px 4px;
   border: 0;
@@ -1634,16 +1741,20 @@ a.loc {
   color: var(--vscode-textLink-foreground);
   font-size: 0.95em;
 }
-.fn-compare:hover {
+.fnode.clickable:hover .fn-gate-action {
   text-decoration: underline;
 }
-.fn-compare:focus-visible,
+.fnode.gate:focus-visible,
 .flow-prompt-text:focus-visible {
   outline: 1px solid var(--focus);
   outline-offset: 2px;
 }
 .flow-prompt-comparison {
   margin-top: 10px;
+}
+.flow-prompt-status {
+  margin-bottom: 6px;
+  color: var(--muted);
 }
 .flow-prompt-columns {
   display: grid;

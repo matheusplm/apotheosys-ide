@@ -114,6 +114,37 @@ test('pausa mostra interrupção pendente e permite continuar depois de reabrir 
 
 const user = { type: 'user', text: 'refatora o loader de fases' };
 
+test('reabrir a sessão preserva o pedido que a porta encaminhou sem reescrever', () => {
+  const h = harness();
+  h.send({ type: 'replay', events: [
+    user,
+    { type: 'update', update: { sessionUpdate: 'gate_status', state: 'checking', model: 'haiku' } },
+    { type: 'update', update: { sessionUpdate: 'gate_status', state: 'orquestrar', model: 'haiku' } },
+    { type: 'turnEnd', stopReason: 'end_turn' },
+  ] });
+  const node = h.made.find(e => /\bfnode.*\bgate\b/.test(e.className));
+  assert.ok(node);
+  node.dispatch('click');
+  const input = h.made.find(e => e.__store.tag === 'pre' && e.className === 'flow-prompt-text');
+  assert.equal(input?.textContent, user.text);
+  assert.match(h.texts().join('\n'), /Pedido encaminhado sem alterações/);
+});
+
+test('histórico antigo recupera a pergunta exibida pela porta de entrada', () => {
+  const h = harness();
+  h.send({ type: 'replay', events: [
+    user,
+    { type: 'update', update: { sessionUpdate: 'gate_status', state: 'perguntar', model: 'haiku' } },
+    { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Qual módulo?\n' } } },
+    { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'O loader atual ou o antigo?' } } },
+    { type: 'turnEnd', stopReason: 'end_turn' },
+  ] });
+  const node = h.made.find(e => /\bfnode.*\bgate\b/.test(e.className));
+  node.dispatch('click');
+  const blocks = h.made.filter(e => e.__store.tag === 'pre' && e.className === 'flow-prompt-text');
+  assert.deepEqual(blocks.map(b => b.textContent), [user.text, 'Qual módulo?\nO loader atual ou o antigo?']);
+});
+
 test('Acesso total informa que as permissões do provedor continuam valendo', () => {
   const h = harness();
   h.send({ type: 'settings', access: { level: 'full', web: true } });
@@ -375,6 +406,9 @@ test('fim do turno: lista arquivos alterados com diff e desfazer por arquivo, e 
   assert.match(html, /3 linhas/);
   assert.match(html, /1 regra · 1 skill/);
   assert.match(html, /Sem comentários/);
+  const review = h.made.find((e) => e.__store.textContent === 'Ver alterações');
+  review.dispatch('click');
+  assert.deepEqual({ ...h.posted.at(-1) }, { type: 'reviewChanges', id: 'cp1' });
   // desfazer pede confirmação antes de mandar
   const undo = h.made.find((e) => e.__store.innerHTML === 'desfazer');
   undo.dispatch('click');
@@ -386,6 +420,17 @@ test('fim do turno: lista arquivos alterados com diff e desfazer por arquivo, e 
   const diff = h.made.find((e) => e.__store.innerHTML === 'diff');
   diff.dispatch('click');
   assert.deepEqual({ ...h.posted.at(-1) }, { type: 'fileDiff', id: 'cp1', path: 'a.js' });
+});
+
+test('arquivo visível sem cópia para desfazer ainda abre a revisão do turno', () => {
+  const h = harness();
+  h.send({ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Sprites atualizados.' } } });
+  h.send({ type: 'turnEnd', stopReason: 'end_turn', checkpoint: {
+    id: 'cp-media', files: [], changes: [{ path: 'assets/atlas.png', action: 'modified', canUndo: false }],
+  } });
+  assert.match(h.texts().join('\n'), /Ver alterações/);
+  assert.match(h.texts().join('\n'), /assets\/atlas.png/);
+  assert.ok(!h.texts().some(text => text === 'Desfazer turno' || text === 'desfazer'));
 });
 
 test('economia no rodapé: porta que respondeu mostra que o orquestrador não foi chamado, com a média de custo', () => {

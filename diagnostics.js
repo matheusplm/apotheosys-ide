@@ -153,7 +153,7 @@ function recentTurnDiagnostics(events) {
   let end;
   let notes = [];
   let turns = 0;
-  const agentFailure = /a conclusão de .+ não foi confirmada|o agente ficou .+ sem atualização|a ponte parou de enviar sinais|a espera pelos agentes atingiu|cota .+ acabou/i;
+  const agentFailure = /a conclusão de .+ não foi confirmada|o agente ficou .+ sem atualização|a ponte parou de enviar sinais|a espera pelos agentes atingiu|cota .+ acabou|a ia ficou .+ sem enviar sinal|o turno atingiu .+ sem uma resposta|limite de cota configurado|margem de cota .+ foi atingida/i;
   for (let i = (events || []).length - 1; i >= 0 && turns < 6; i--) {
     const event = events[i];
     if (event.type === 'turnEnd' && !end) end = event;

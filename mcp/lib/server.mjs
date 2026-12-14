@@ -2,6 +2,8 @@ import { createRequire } from "node:module";
 import { appendFileSync, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
+import { runDelegationTree } from './delegation-tree.mjs';
+import { reserveAgentWrites, writeScopes } from './agent-writes.mjs';
 
 const require = createRequire(import.meta.url);
 const proc = require("../../lib/proc.js");
@@ -18,8 +20,8 @@ export { proc };
 
 export const text = (t, isError) => ({ content: [{ type: "text", text: String(t) }], isError: !!isError });
 
-export const quotaError = (message, key, untilMs) => ({ ...text(message, true),
-  _meta: { apotheosysQuota: { key, resetAt: Math.ceil(untilMs / 1000) } },
+export const quotaError = (message, key, untilMs, protection = false) => ({ ...text(message, true),
+  _meta: { apotheosysQuota: { key, resetAt: Math.ceil(untilMs / 1000), ...(protection ? { protection: true } : {}) } },
 });
 
 // ---------- contexto da conversa para as consultas entre IAs (ask_*) ----------
@@ -368,12 +370,13 @@ export function runChild(command, args, { cwd, env, input, timeoutMs, ctx, maxBy
     let finished = false;
     let child;
     let timer = null;
+    let budget = '';
     const finish = (r) => {
       if (finished) return;
       finished = true;
       if (timer) clearTimeout(timer);
       if (ctx) ctx.untrack(child);
-      done({ out: outBuf.value(), err: errBuf.value(), ...r });
+      done({ out: outBuf.value(), err: errBuf.value(), ...r, ...(budget && !r.cancelled ? { budget } : {}) });
     };
     try {
       child = proc.guardStreams(proc.spawnSafe(command, args, { cwd, env, group: true }));
@@ -392,8 +395,11 @@ export function runChild(command, args, { cwd, env, input, timeoutMs, ctx, maxBy
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
     const stop = (reason) => {
+      if (finished || budget) return;
+      budget = String(reason || "orçamento");
       proc.killTree(child);
-      finish({ code: -1, budget: String(reason || "orçamento") });
+      clearTimeout(timer);
+      timer = setTimeout(() => finish({ code: -1 }), EXIT_GRACE_MS + 1500);
     };
     child.stdout.on("data", (d) => {
       outBuf.push(d);
@@ -483,7 +489,7 @@ const statusTool = (deadlineS) => ({
 
 const secs = (ms) => `${Math.round(ms / 1000)}s`;
 
-export function serve({ name, version, tools, call, maxConcurrent, core, deadlineMs = callDeadlineMs() }) {
+export function serve({ name, version, tools, call, maxConcurrent, core, delegationTimeoutS = 900, deadlineMs = callDeadlineMs() }) {
   const send = (msg) => {
     try {
       process.stdout.write(JSON.stringify(msg) + "\n");
@@ -493,21 +499,40 @@ export function serve({ name, version, tools, call, maxConcurrent, core, deadlin
   let jobSeq = 0;
   const running = new Map();
   const children = new Set();
+  const closingWrites = new Set();
   const limit = Math.max(1, maxConcurrent || 3);
   let active = 0;
   const queue = [];
   let closing = false;
 
-  const acquire = () =>
+  const acquire = (ctx) =>
     new Promise((ok) => {
+      if (ctx.cancelled) return ok(false);
       if (active < limit) {
         active++;
-        ok();
-      } else queue.push(ok);
+        return ok(true);
+      }
+      let timer;
+      const finish = (granted) => {
+        clearTimeout(timer);
+        ctx.signal.removeEventListener('abort', onAbort);
+        if (!granted) {
+          const index = queue.indexOf(finish);
+          if (index !== -1) queue.splice(index, 1);
+        }
+        ok(granted);
+      };
+      const onAbort = () => finish(false);
+      queue.push(finish);
+      ctx.signal.addEventListener('abort', onAbort, { once: true });
+      if (ctx.delegationDeadline) {
+        timer = setTimeout(onAbort, Math.max(0, ctx.delegationDeadline - Date.now()));
+        timer.unref?.();
+      }
     });
   const release = () => {
     const next = queue.shift();
-    if (next) next();
+    if (next) next(true);
     else active--;
   };
 
@@ -520,13 +545,17 @@ export function serve({ name, version, tools, call, maxConcurrent, core, deadlin
   const shutdown = () => {
     if (closing) return;
     closing = true;
+    const writes = [...closingWrites];
     killAll();
     running.forEach((r) => r.cancel());
+    jobs.forEach((job) => { if (!job.done) job.cancel(); });
     killAll();
-    setTimeout(() => {
+    const exit = () => {
       killAll();
       process.exit(0);
-    }, 300).unref();
+    };
+    setTimeout(exit, writes.length ? 3500 : 300).unref();
+    if (writes.length) void Promise.all(writes).then(exit);
   };
 
   const allTools = () => (typeof tools === "function" ? tools() : tools);
@@ -573,27 +602,39 @@ export function serve({ name, version, tools, call, maxConcurrent, core, deadlin
   // contexto de uma execução: rastreia os processos filhos para poder cancelar
   function makeCtx(progressToken) {
     const own = new Map();
-    let cancelled = false;
+    const cancellation = new AbortController();
     let quiet = false;
     const ctx = {
+      signal: cancellation.signal,
       get cancelled() {
-        return cancelled;
+        return cancellation.signal.aborted;
       },
       track(child, onCancel) {
         children.add(child);
         own.set(child, onCancel);
+        if (ctx.writeProcesses) {
+          let settled;
+          const done = new Promise(resolve => { settled = resolve; });
+          ctx.writeProcesses.add(done);
+          closingWrites.add(done);
+          child.once('close', () => {
+            ctx.writeProcesses.delete(done);
+            closingWrites.delete(done);
+            settled();
+          });
+        }
       },
       untrack(child) {
         children.delete(child);
         own.delete(child);
       },
       progress(message, progress) {
-        if (progressToken === undefined || cancelled || quiet) return;
+        if (progressToken === undefined || ctx.cancelled || quiet) return;
         send({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken, progress: progress || 0, message } });
       },
     };
     const cancel = () => {
-      cancelled = true;
+      cancellation.abort();
       own.forEach((onCancel, child) => {
         proc.killTree(child);
         if (onCancel) onCancel();
@@ -605,14 +646,45 @@ export function serve({ name, version, tools, call, maxConcurrent, core, deadlin
   }
 
   async function execute(toolName, args, ctx) {
-    await acquire();
+    if (!await acquire(ctx)) return text(ctx.cancelled ? 'Cancelado.' : 'A frente ficou na fila até o prazo terminar.', true);
     try {
       if (ctx.cancelled) return text("Cancelado.", true);
+      if (ctx.delegationDeadline && Date.now() >= ctx.delegationDeadline) return text('A frente ficou na fila até o prazo terminar.', true);
+      ctx.onStart?.();
       return await call(toolName, args, ctx);
     } catch (e) {
       return text(e && e.message ? e.message : String(e), true);
     } finally {
       release();
+    }
+  }
+
+  async function executeEdit(toolName, args, ctx) {
+    const editing = toolName === 'ask_gemini' ? ['edit', 'accept-edits', 'auto'].includes(args.mode) : args.mode === 'edit';
+    if (!editing || ['plan', 'ask'].includes(accessLevel())) return execute(toolName, args, ctx);
+    let releaseWrites;
+    try {
+      const scopes = writeScopes(resolveCwd(args.cwd), args.arquivos);
+      releaseWrites = await reserveAgentWrites(process.env.APO_AGENT_WRITES_DIR || join(tmpdir(), 'apotheosys-agent-writes'), scopes, {
+        signal: ctx.signal,
+        deadline: ctx.delegationDeadline,
+        onWait: () => ctx.progress('aguardando outra edição nos mesmos arquivos', 0),
+      });
+      if (!releaseWrites) return text(ctx.cancelled ? 'Cancelado.' : 'O prazo acabou antes de liberar o escopo de escrita. Esta edição não iniciou.', true);
+      ctx.progress('aguardando uma vaga na ponte', 0);
+      ctx.writeProcesses = new Set();
+      const scopedArgs = args.arquivos?.length && typeof args.prompt === 'string' && args.prompt.trim()
+        ? { ...args, _telemetryPrompt: args.prompt,
+            prompt: `${args.prompt}\n\nLimite suas alterações a estes caminhos relativos ao cwd: ${JSON.stringify(args.arquivos)}. Se outra alteração for necessária, informe a pendência ao líder.` }
+        : args;
+      return await execute(toolName, scopedArgs, ctx);
+    } catch (error) {
+      return text(error.message, true);
+    } finally {
+      if (releaseWrites) {
+        if (ctx.writeProcesses?.size) await Promise.all(ctx.writeProcesses);
+        releaseWrites();
+      }
     }
   }
 
@@ -633,26 +705,57 @@ export function serve({ name, version, tools, call, maxConcurrent, core, deadlin
     return job.waiting;
   }
 
-  function startJob(toolName, args, progressToken) {
+  function startJob(toolName, args, progressToken, tree) {
     const { ctx, cancel, silence } = makeCtx(progressToken);
     const job = { id: `t${++jobSeq}-${Date.now().toString(36)}`, tool: toolName, started: Date.now(), done: false, result: null, cancel, silence, ctx };
     job.agentKey = `${process.pid}-${job.id}`;
     job.promptKey = promptKey(args.prompt);
     job.title = String(args.prompt || '').replace(/\s+/g, ' ').slice(0, 150);
+    job.tree = tree;
+    const timeout = tree ? Math.min(900, delegationTimeout(args.timeout_seconds, 900)) : delegationTimeout(args.timeout_seconds, delegationTimeoutS);
+    const deadline = job.started + timeout * 1000;
+    ctx.delegationDeadline = deadline;
+    agentEvent(job, 'in_progress', tree ? 'coordenando as frentes' : 'aguardando uma vaga na ponte');
+    job.heartbeat = setInterval(() => agentEvent(job, 'in_progress'), 20000);
+    job.heartbeat.unref?.();
     const sendProgress = ctx.progress;
     ctx.progress = (message, progress) => {
       sendProgress(message, progress);
-      if (job.detached && Date.now() - (job.progressAt || 0) >= 2000) {
+      const activity = String(message || '').slice(0, 180);
+      if (activity !== job.activity || Date.now() - (job.progressAt || 0) >= 2000) {
+        job.activity = activity;
         job.progressAt = Date.now();
-        agentEvent(job, 'in_progress', String(message || '').slice(0, 180));
+        agentEvent(job, 'in_progress', activity);
       }
     };
-    job.promise = execute(toolName, args, ctx).then((result) => {
+    let run;
+    if (tree) {
+      run = runDelegationTree({ args, ctx, rootId: job.agentKey, deadline,
+        runNode: (nodeArgs, child) => execute(toolName, nodeArgs, child),
+        onState: node => writeAgentEvent({ id: node.id, parentJob: node.parentId, kind: toolName.slice(4),
+          title: node.title, scope: node.scope, startedAt: node.started, deadlineAt: node.deadlineAt, status: node.status, managed: true, detached: !!job.detached,
+          ...(node.status === 'in_progress' ? { activity: node.result } : { result: node.result }) }),
+      }).then(out => ({
+        ...text(out.report, out.failed),
+        ...(out.quota ? { _meta: { apotheosysQuota: out.quota } } : {}),
+      }), error => text(error.message, true));
+    } else run = executeEdit(toolName, args, ctx);
+    let deadlineTimer;
+    const expired = new Promise((resolve) => {
+      deadlineTimer = setTimeout(() => {
+        job.timedOut = true;
+        cancel();
+        resolve(text(`Prazo de ${timeout}s da delegação encerrado. Confira os arquivos salvos antes de retomar a frente.`, true));
+      }, Math.max(0, deadline - Date.now()) + 2000);
+      deadlineTimer.unref?.();
+    });
+    job.promise = Promise.race([run, expired]).catch(error => text(error.message, true)).then((result) => {
+      clearTimeout(deadlineTimer);
       clearInterval(job.heartbeat);
       job.done = true;
       job.finished = Date.now();
       job.result = result;
-      if (job.detached) agentEvent(job, job.cancelled ? 'cancelled' : result?.isError ? 'failed' : 'completed');
+      agentEvent(job, job.timedOut ? 'failed' : job.cancelled || ctx.cancelled ? 'cancelled' : result?.isError ? 'failed' : 'completed');
       // resultado nunca buscado: some depois de um tempo para não acumular
       const t = setTimeout(() => jobs.delete(job.id), JOB_KEEP_MS);
       if (t.unref) t.unref();
@@ -661,15 +764,20 @@ export function serve({ name, version, tools, call, maxConcurrent, core, deadlin
     return job;
   }
 
-  function agentEvent(job, status, activity) {
+  function writeAgentEvent(event) {
     const file = process.env.APO_DELEGATION_EVENTS_FILE;
-    if (!file || !/^ask_(claude|gpt|gemini)$/.test(job.tool)) return;
-    const result = (job.result?.content || []).filter((entry) => entry.type === 'text').map((entry) => entry.text).join('\n').slice(0, 2400);
-    const quota = status === 'failed' ? job.result?._meta?.apotheosysQuota : undefined;
+    if (!file) return;
     try {
-      appendFileSync(file, JSON.stringify({ sessionUpdate: 'bridge_agent', id: job.agentKey, kind: job.tool.slice(4),
-        promptKey: job.promptKey, title: job.title, startedAt: job.started, at: Date.now(), status, activity, result, quota, deadlineAt: job.ctx.delegationDeadline }) + '\n');
+      appendFileSync(file, JSON.stringify({ sessionUpdate: 'bridge_agent', at: Date.now(), ...event }) + '\n');
     } catch {}
+  }
+
+  function agentEvent(job, status, activity) {
+    if (!/^ask_(claude|gpt|gemini)$/.test(job.tool)) return;
+    const result = (job.result?.content || []).filter((entry) => entry.type === 'text').map((entry) => entry.text).join('\n').slice(0, job.tree ? 6400 : 2400);
+    const quota = status === 'failed' ? job.result?._meta?.apotheosysQuota : undefined;
+    writeAgentEvent({ id: job.agentKey, kind: job.tool.slice(4), promptKey: job.promptKey, title: job.title, startedAt: job.started,
+      status, activity, result, quota, managed: true, detached: !!job.detached, deadlineAt: job.ctx.delegationDeadline, ...(job.tree ? { tree: true } : {}) });
   }
 
   function pendingNote(job) {
@@ -687,7 +795,7 @@ export function serve({ name, version, tools, call, maxConcurrent, core, deadlin
     return prefixed(job.result || text("", false), `[tarefa ${job.id} terminou em ${secs(job.finished - job.started)}]\n\n`);
   }
 
-  async function status(args) {
+  async function status(args, requestCancelled) {
     const id = args.tarefa ? String(args.tarefa).trim() : "";
     if (!id) {
       const list = [...jobs.values()].map((j) => `${j.id} · ${j.tool} · ${j.done ? "terminou, resultado esperando" : `rodando há ${secs(Date.now() - j.started)}`}`);
@@ -702,7 +810,9 @@ export function serve({ name, version, tools, call, maxConcurrent, core, deadlin
       return text(`Tarefa ${id} cancelada depois de ${secs(Date.now() - job.started)}.`);
     }
     await waitForJob(job);
+    if (requestCancelled()) return;
     if (job.cancelled) return text('A tarefa foi cancelada.');
+    if (jobs.get(id) !== job) return text(`Tarefa "${id}" já foi entregue.`, true);
     if (job.done) return deliver(job);
     return text(`[TAREFA AINDA RODANDO: ${id}] há ${secs(Date.now() - job.started)}. Avance nas frentes independentes antes de consultar de novo.`);
   }
@@ -727,7 +837,7 @@ export function serve({ name, version, tools, call, maxConcurrent, core, deadlin
     if (isStatus) {
       running.set(id, { cancel: () => (answered = true) });
       try {
-        reply(await status(args));
+        reply(await status(args, () => answered));
       } finally {
         running.delete(id);
       }
@@ -737,8 +847,9 @@ export function serve({ name, version, tools, call, maxConcurrent, core, deadlin
     let beatCtx = null;
     const beat = progressToken === undefined ? null : setInterval(() => beatCtx && beatCtx.progress(`rodando há ${secs(Date.now() - started)}`, Math.round((Date.now() - started) / 1000)), 15000);
     try {
-      if (tool.background && deadlineMs > 0) {
-        const job = startJob(toolName, args, progressToken);
+      const tree = !!tool.inputSchema?.properties?.frentes && Object.hasOwn(args, 'frentes');
+      if (tool.background) {
+        const job = startJob(toolName, args, progressToken, tree);
         beatCtx = { progress: (m, p) => !answered && progressToken !== undefined && send({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken, progress: p || 0, message: m } }) };
         // enquanto a chamada original está aberta, cancelar ela cancela a tarefa
         running.set(id, {
@@ -747,15 +858,17 @@ export function serve({ name, version, tools, call, maxConcurrent, core, deadlin
             if (!job.detached) job.cancel();
           },
         });
-        await waitForJob(job);
+        if (deadlineMs > 0) await waitForJob(job);
+        else await job.promise;
         if (answered) return;
-        if (job.done) return reply(job.result);
+        if (job.done) {
+          agentEvent(job, 'delivered');
+          return reply(job.result);
+        }
         job.detached = true;
         job.silence();
         jobs.set(job.id, job);
         agentEvent(job, 'in_progress');
-        job.heartbeat = setInterval(() => agentEvent(job, 'in_progress'), 20000);
-        job.heartbeat.unref?.();
         return reply(pendingNote(job));
       }
       const { ctx, cancel } = makeCtx(progressToken);

@@ -25,11 +25,13 @@
     const subNodes = new Map();
     let tickTimer = null;
     let comparisonId = 0;
+    let expandedFlow = null;
 
     function hasAnyRunning() {
       let running = false;
       flows.forEach((f) => {
         if (!f.el || !f.el.isConnected) {
+          closeExpanded(f, false);
           if (f.ro) f.ro.disconnect();
           flows.delete(f);
           return;
@@ -49,6 +51,7 @@
           let stillRunning = false;
           flows.forEach((f) => {
             if (!f.el || !f.el.isConnected) {
+              closeExpanded(f, false);
               if (f.ro) f.ro.disconnect();
               flows.delete(f);
               return;
@@ -97,10 +100,10 @@
         (n.id === 'gate' ? ' gate' : '') +
         (n.final ? ' final' : '') +
         (n.open ? ' open' : '') +
-        (n.tool ? ' clickable' : '') +
+        (n.tool || n.id === 'gate' ? ' clickable' : '') +
         (warn ? ' warn' : '') +
         (n.killed ? ' killed' : '');
-      if (n.tool) {
+      if (n.tool || n.id === 'gate') {
         n.el.setAttribute('tabindex', '0');
         n.el.setAttribute('role', 'button');
         n.el.setAttribute('aria-expanded', n.open ? 'true' : 'false');
@@ -146,7 +149,9 @@
       if (n.tokens) parts.push(`${deps.fmt(n.tokens)} ${n.subId ? 'de contexto' : 'tokens'}`);
       if (!n.final && !n.request && n.status !== 'idle' && n.status !== 'skipped') parts.push(fmtDuration((n.end || Date.now()) - n.start));
       if (n.tool && n.status === 'running' && Date.now() - (n.lastProgress || n.start) >= 120000) {
-        parts.push(`sem atualização há ${fmtDuration(Date.now() - (n.lastProgress || n.start))}`);
+        parts.push(n.deadlineAt
+          ? `prazo restante ${fmtDuration(Math.max(0, n.deadlineAt - Date.now()))}`
+          : `sem atualização há ${fmtDuration(Date.now() - (n.lastProgress || n.start))}`);
       }
       n.statsEl.textContent = parts.join(' · ');
       n.el.title =
@@ -229,15 +234,14 @@
       n.stEl = n.el.querySelector('.fn-st');
       n.statsEl = n.el.querySelector('.fn-stats');
       n.killEl = null;
-      if (n.tool) {
-        n.el.setAttribute('tabindex', '0');
-        n.el.setAttribute('role', 'button');
-        n.el.addEventListener('click', () => toggleDetail(f, n));
+      const toggle = id === 'gate' ? () => toggleGateDetail(f, n) : n.tool ? () => toggleDetail(f, n) : null;
+      if (toggle) {
+        n.el.addEventListener('click', toggle);
         n.el.addEventListener('keydown', (e) => {
           if (e.target !== n.el) return;
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            toggleDetail(f, n);
+            toggle();
           }
         });
       }
@@ -279,47 +283,76 @@
       paintNode(root);
     }
 
-    function showPromptComparison(f, n, revised) {
-      if (!n.compareButton) {
+    function toggleGateDetail(f, n) {
+      if (!n.gateDetail) {
         const panel = el('section', 'flow-prompt-comparison');
         panel.id = `flow-prompt-comparison-${++comparisonId}`;
-        panel.setAttribute('aria-label', 'Comparação do pedido');
-        panel.hidden = true;
+        panel.setAttribute('aria-label', 'Detalhes da porta de entrada');
+        n.gateDetail = panel;
+        n.gateOutcome = el('div', 'flow-prompt-status');
         const columns = el('div', 'flow-prompt-columns');
-        for (const [key, label] of [['originalPrompt', 'Seu pedido'], ['revisedPrompt', 'Pedido revisado']]) {
+        n.gateColumns = ['input', 'output'].map(() => {
           const column = el('div', 'flow-prompt-column');
-          const heading = el('div', 'flow-prompt-label');
-          heading.textContent = label;
-          const prompt = el('pre', 'flow-prompt-text');
-          prompt.tabIndex = 0;
-          prompt.setAttribute('aria-label', label);
-          column.append(heading, prompt);
+          const label = el('div', 'flow-prompt-label');
+          const text = el('pre', 'flow-prompt-text');
+          text.tabIndex = 0;
+          column.append(label, text);
           columns.appendChild(column);
-          n[key] = prompt;
-          if (key === 'revisedPrompt') n.revisedLabel = heading;
-        }
-        panel.appendChild(columns);
-        f.detail.prepend(panel);
-
-        const button = el('button', 'fn-compare');
-        button.type = 'button';
-        button.textContent = 'Ver o que mudou';
-        button.setAttribute('aria-expanded', 'false');
-        button.setAttribute('aria-controls', panel.id);
-        button.addEventListener('click', () => {
-          panel.hidden = !panel.hidden;
-          button.textContent = panel.hidden ? 'Ver o que mudou' : 'Ocultar alterações';
-          button.setAttribute('aria-expanded', String(!panel.hidden));
-          if (!panel.hidden) panel.scrollIntoView({ block: 'nearest' });
+          return { column, label, text };
         });
-        n.el.appendChild(button);
-        n.compareButton = button;
+        panel.append(n.gateOutcome, columns);
+        f.detail.prepend(panel);
+        n.el.setAttribute('aria-controls', panel.id);
       }
-      const label = n.model ? `Pedido revisado pelo ${n.model}` : 'Pedido revisado';
-      n.originalPrompt.textContent = f.requestText;
-      n.revisedLabel.textContent = label;
-      n.revisedPrompt.setAttribute('aria-label', label);
-      n.revisedPrompt.textContent = revised;
+      n.open = !n.open;
+      n.gateDetail.hidden = !n.open;
+      renderGateDetail(f, n);
+      paintNode(n);
+      if (n.open) n.gateDetail.scrollIntoView({ block: 'nearest' });
+    }
+
+    function renderGateDetail(f, n) {
+      n.gateAction.textContent = n.open ? 'Ocultar detalhes' : n.rewrittenPrompt ? 'Ver o que mudou' : 'Ver detalhes';
+      if (!n.gateDetail) return;
+      const state = f.gateState;
+      const status = {
+        orquestrar: 'Pedido encaminhado sem alterações.',
+        subir: 'Pedido encaminhado sem alterações para execução direta.',
+        skip: 'A revisão foi pulada. O pedido original seguiu.',
+        failed: 'A revisão ficou indisponível. O pedido original seguiu.',
+        melhorar: n.rewrittenPrompt ? 'A porta encaminhou o pedido revisado.' : 'O histórico registrou uma revisão.',
+        perguntar: 'A porta devolveu uma pergunta de esclarecimento.',
+        answered: 'A porta respondeu ao pedido.',
+        checking: n.status === 'stopped' ? 'A revisão foi interrompida antes de produzir uma saída.' : 'Aguardando a decisão da porta de entrada.',
+      }[state] || n.sub;
+      const input = ['Pedido recebido', f.requestText || 'O histórico não contém o texto do pedido.'];
+      let output;
+      if (state === 'melhorar') {
+        output = [n.model ? `Pedido revisado pelo ${n.model}` : 'Pedido revisado', n.rewrittenPrompt || 'O texto revisado não foi salvo nesta conversa.'];
+      } else if (state === 'perguntar' || state === 'answered') {
+        output = [state === 'perguntar' ? 'Pergunta da porta' : 'Resposta da porta', n.gateAnswer || 'Nenhum texto de saída disponível.'];
+      } else if (['orquestrar', 'subir', 'skip', 'failed'].includes(state)) {
+        input[0] = 'Pedido recebido e encaminhado';
+      }
+      const lookupSummary = n.contextLookups
+        ? (n.contextLookups === 1 ? 'Fez uma consulta adicional ao contexto.' : `Fez ${n.contextLookups} consultas adicionais ao contexto.`) : '';
+      n.gateOutcome.textContent = [status, n.decisionReason, lookupSummary].filter(Boolean).join(' ');
+      n.gateColumns.forEach(({ column, label, text }, i) => {
+        const value = i ? output : input;
+        column.hidden = !value;
+        if (!value) return;
+        label.textContent = value[0];
+        text.setAttribute('aria-label', value[0]);
+        text.textContent = value[1];
+      });
+    }
+
+    function gateReply(f, text) {
+      if (!f || !['perguntar', 'answered'].includes(f.gateState) || typeof text !== 'string' || !text) return;
+      const n = f.nodes.get('gate');
+      if (!n || n.recordedGateAnswer) return;
+      n.gateAnswer = (n.gateAnswer || '') + text;
+      renderGateDetail(f, n);
     }
 
     // Porta de entrada no desenho: pedido -> porta -> orquestrador, ou porta -> resposta (e o
@@ -331,6 +364,9 @@
       let n = f.nodes.get('gate');
       if (!n) {
         n = makeNode(f, 'gate', { title: 'Porta de entrada', eng: 'claude', status: 'running', root: true });
+        n.gateAction = el('span', 'fn-gate-action');
+        n.gateAction.setAttribute('aria-hidden', 'true');
+        n.el.appendChild(n.gateAction);
         const row = el('div', 'flow-row');
         row.appendChild(n.el);
         const at = f.rows.findIndex((r) => r.nodes.includes(root));
@@ -342,10 +378,17 @@
       const stoppedAtGate = state === 'answered' || state === 'perguntar';
       const hasRevision = state === 'melhorar' && typeof info.rewrittenPrompt === 'string' && !!info.rewrittenPrompt;
       f.gateState = state;
+      n.rewrittenPrompt = hasRevision ? info.rewrittenPrompt : '';
+      n.decisionReason = typeof info.reason === 'string' ? info.reason : '';
+      n.contextLookups = Number(info.lookups) || 0;
+      if (typeof info.answer === 'string' && info.answer) {
+        n.gateAnswer = info.answer;
+        n.recordedGateAnswer = true;
+      }
       n.model = prettyModel(info.model);
       if (info.provider) n.eng = info.provider;
       n.sub =
-        state === 'checking' ? 'revisando o pedido'
+        state === 'checking' ? n.contextLookups ? 'consultando mais contexto' : 'revisando o pedido'
         : state === 'answered' ? 'respondeu sozinha'
         : state === 'perguntar' ? 'pediu esclarecimento'
         : state === 'melhorar' ? hasRevision ? 'melhorou o pedido' : 'texto revisado não salvo'
@@ -377,7 +420,7 @@
       }
       paintNode(n);
       paintNode(root);
-      if (hasRevision) showPromptComparison(f, n, info.rewrittenPrompt);
+      renderGateDetail(f, n);
       flowSummary(f);
       scheduleDraw(f);
       syncTimer();
@@ -419,14 +462,14 @@
       if (!f || !f.el) return;
       f.collapsed = !f.collapsed;
       f.el.classList.toggle('collapsed', f.collapsed);
-      if (f.head) f.head.setAttribute('aria-expanded', f.collapsed ? 'false' : 'true');
+      f.collapseButton.setAttribute('aria-expanded', String(!f.collapsed));
       if (f.chevEl) f.chevEl.textContent = f.collapsed ? '▸' : '▾';
       if (!f.collapsed) scheduleDraw(f);
     }
 
     function collapseFinished(except) {
       flows.forEach((f) => {
-        if (f === except || f.collapsed || !f.el || !f.el.isConnected) return;
+        if (f === except || f.expanded || f.collapsed || !f.el || !f.el.isConnected) return;
         const root = f.nodes.get('root');
         if (root && root.status === 'running') return;
         let running = false;
@@ -437,26 +480,111 @@
       });
     }
 
+    function openExpanded(f) {
+      if (f.expanded) return;
+      closeExpanded(expandedFlow, false);
+      const dialog = el('dialog', 'flow-expanded');
+      dialog.setAttribute('aria-label', 'Fluxo de agentes expandido');
+      const header = el('div', 'flow-expanded-head');
+      const heading = el('div', 'flow-expanded-title', '<strong>Fluxo de agentes</strong>');
+      heading.appendChild(f.sumEl);
+      const controls = el('div', 'flow-expanded-controls');
+      const fitButton = el('button', 'flow-control', 'Ajustar à tela');
+      const actualButton = el('button', 'flow-control', 'Tamanho original');
+      const closeButton = el('button', 'flow-control', 'Fechar');
+      for (const button of [fitButton, actualButton, closeButton]) button.type = 'button';
+      const viewport = el('div', 'flow-expanded-scroll');
+      viewport.tabIndex = 0;
+      viewport.setAttribute('aria-label', 'Diagrama de agentes');
+      const canvas = el('div', 'flow-expanded-canvas');
+      const resize = new ResizeObserver(() => scheduleDraw(f));
+      f.expanded = { dialog, viewport, canvas, fit: true, resize };
+      expandedFlow = f;
+
+      const size = (fit) => {
+        f.expanded.fit = fit;
+        fitButton.setAttribute('aria-pressed', String(fit));
+        actualButton.setAttribute('aria-pressed', String(!fit));
+        viewport.scrollTop = viewport.scrollLeft = 0;
+        scheduleDraw(f);
+      };
+      fitButton.addEventListener('click', () => size(true));
+      actualButton.addEventListener('click', () => size(false));
+      closeButton.addEventListener('click', () => closeExpanded(f));
+      dialog.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape') return;
+        event.preventDefault();
+        event.stopPropagation();
+        closeExpanded(f);
+      });
+      dialog.addEventListener('cancel', (event) => {
+        event.preventDefault();
+        closeExpanded(f);
+      });
+      dialog.addEventListener('close', () => {
+        if (f.expanded?.dialog === dialog) closeExpanded(f);
+      });
+      controls.append(fitButton, actualButton, closeButton);
+      header.append(heading, controls);
+      canvas.appendChild(f.stage);
+      viewport.appendChild(canvas);
+      dialog.append(header, viewport, f.detail);
+      document.body.appendChild(dialog);
+      dialog.showModal();
+      closeButton.focus();
+      resize.observe(viewport);
+      size(true);
+    }
+
+    function closeExpanded(f, restoreFocus = true) {
+      const view = f?.expanded;
+      if (!view) return;
+      f.expanded = null;
+      expandedFlow = null;
+      view.resize.disconnect();
+      if (view.dialog.open) view.dialog.close();
+      f.stage.style.transform = '';
+      f.el.append(f.stage, f.detail);
+      f.collapseButton.appendChild(f.sumEl);
+      view.dialog.remove();
+      if (restoreFocus && f.el.isConnected) f.expandButton.focus({ preventScroll: true });
+      scheduleDraw(f);
+    }
+
+    function expandedScale(f) {
+      const view = f.expanded;
+      if (!view) return 1;
+      const w = f.stage.offsetWidth;
+      const h = f.stage.offsetHeight;
+      const scale = view.fit && w && h && view.viewport.clientWidth && view.viewport.clientHeight
+        ? Math.min(1, view.viewport.clientWidth / w, view.viewport.clientHeight / h) : 1;
+      view.canvas.style.width = `${w * scale}px`;
+      view.canvas.style.height = `${h * scale}px`;
+      f.stage.style.transform = scale === 1 ? '' : `scale(${scale})`;
+      return scale;
+    }
+
     function createFlow(requestText) {
       const turn = deps.ensureTurn();
+      requestText ??= turn._requestText;
       deps.closeThought();
       deps.clearCur();
       const f = { requestText: requestText || '', rows: [], nodes: new Map(), edges: new Map(), drawQueued: false, collapsed: false, svgW: 0, svgH: 0 };
       f.el = el('div', 'flow');
-      f.head = el('div', 'flow-head', '<span class="flow-title"><span class="flow-chev">▾</span>Fluxo de agentes</span><span class="flow-sum"></span>');
-      f.head.setAttribute('role', 'button');
-      f.head.setAttribute('tabindex', '0');
-      f.head.setAttribute('aria-expanded', 'true');
-      f.head.title = 'Fixo no topo da conversa. Clique para recolher ou expandir.';
-      f.chevEl = f.head.querySelector('.flow-chev');
-      f.sumEl = f.head.querySelector('.flow-sum');
-      f.head.addEventListener('click', () => toggleCollapse(f));
-      f.head.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          toggleCollapse(f);
-        }
-      });
+      const head = el('div', 'flow-head');
+      f.collapseButton = el('button', 'flow-collapse', '<span class="flow-title"><span class="flow-chev" aria-hidden="true">▾</span>Fluxo de agentes</span>');
+      f.collapseButton.type = 'button';
+      f.collapseButton.setAttribute('aria-expanded', 'true');
+      f.chevEl = f.collapseButton.querySelector('.flow-chev');
+      f.sumEl = el('span', 'flow-sum');
+      f.collapseButton.appendChild(f.sumEl);
+      f.collapseButton.addEventListener('click', () => toggleCollapse(f));
+      f.expandButton = el('button', 'flow-control', 'Expandir');
+      f.expandButton.type = 'button';
+      f.expandButton.setAttribute('aria-label', 'Expandir diagrama de agentes');
+      f.expandButton.setAttribute('aria-haspopup', 'dialog');
+      f.expandButton.addEventListener('click', () => openExpanded(f));
+      head.append(f.collapseButton, f.expandButton);
       f.stage = el('div', 'flow-stage');
       f.svg = document.createElementNS(SVGNS, 'svg');
       f.svg.setAttribute('class', 'flow-edges');
@@ -464,7 +592,7 @@
       f.rowsEl = el('div', 'flow-rows');
       f.stage.append(f.svg, f.rowsEl);
       f.detail = el('div', 'flow-detail');
-      f.el.append(f.head, f.stage, f.detail);
+      f.el.append(head, f.stage, f.detail);
       turn.prepend(f.el);
       turn._flow = f;
       if (requestText) {
@@ -540,8 +668,14 @@
         n.model = ri.model || '';
         n.sub = deps.cleanTitle(d.title || '');
       }
+      if (d.delegationTree) n.title = 'Árvore de agentes';
+      if (d.delegationScope) {
+        n.title = deps.cleanTitle(d.title || 'Frente');
+        n.sub = d.delegationScope;
+      }
       n.actions = s.toolUses != null ? s.toolUses : (t.sub && t.sub.count) || 0;
       if (s.startedAt) n.start = s.startedAt;
+      if (s.deadlineAt) n.deadlineAt = s.deadlineAt;
       n.tokens = s.tokens || 0;
       n.activity = s.activity || t.sub?.title || n.activity;
       n.lastProgress = s.lastProgressAt || t.sub?.lastAt || n.lastProgress;
@@ -680,6 +814,8 @@
       if (door && door.status === 'running') {
         door.status = 'stopped';
         door.end = Date.now();
+        door.sub = 'revisão interrompida';
+        renderGateDetail(f, door);
         paintNode(door);
       }
       const never = root.status === 'idle';
@@ -744,6 +880,7 @@
 
     function removeFlow(f) {
       if (!f) return;
+      closeExpanded(f, false);
       if (f.ro) f.ro.disconnect();
       flows.delete(f);
       subNodes.forEach((n, id) => {
@@ -756,6 +893,7 @@
     function drawFlow(f) {
       if (!f || !f.stage || !f.stage.isConnected) return;
 
+      const scale = expandedScale(f);
       const box = f.stage.getBoundingClientRect();
       if (!box.width) return;
 
@@ -779,10 +917,10 @@
         if (!ra || !rb) return;
         const key = from + '>' + to;
         want.add(key);
-        const x1 = ra.left + ra.width / 2 - box.left;
-        const y1 = ra.bottom - box.top;
-        const x2 = rb.left + rb.width / 2 - box.left;
-        const y2 = rb.top - box.top;
+        const x1 = (ra.left + ra.width / 2 - box.left) / scale;
+        const y1 = (ra.bottom - box.top) / scale;
+        const x2 = (rb.left + rb.width / 2 - box.left) / scale;
+        const y2 = (rb.top - box.top) / scale;
         const dy = Math.max(6, (y2 - y1) / 2);
         const d = `M${x1},${y1} C${x1},${y1 + dy} ${x2},${y2 - dy} ${x2},${y2}`;
         edgeSpecs.push({ key, d, target: b.final ? a : b, b });
@@ -796,12 +934,14 @@
       }
       if (!agents.length) connect(f.gateState === 'answered' ? 'gate' : 'root', 'final');
 
-      if (f.svgW !== box.width || f.svgH !== box.height) {
-        f.svgW = box.width;
-        f.svgH = box.height;
-        f.svg.setAttribute('width', String(box.width));
-        f.svg.setAttribute('height', String(box.height));
-        f.svg.setAttribute('viewBox', `0 0 ${box.width} ${box.height}`);
+      const width = box.width / scale;
+      const height = box.height / scale;
+      if (f.svgW !== width || f.svgH !== height) {
+        f.svgW = width;
+        f.svgH = height;
+        f.svg.setAttribute('width', String(width));
+        f.svg.setAttribute('height', String(height));
+        f.svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
       }
 
       const newEdges = [];
@@ -876,6 +1016,7 @@
     }
 
     function reset() {
+      closeExpanded(expandedFlow, false);
       flows.forEach((f) => {
         if (f.ro) f.ro.disconnect();
       });
@@ -890,6 +1031,7 @@
     return {
       createFlow,
       gate,
+      gateReply,
       agentNode,
       applySubagents,
       agentCount,

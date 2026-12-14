@@ -515,6 +515,7 @@
     if (!turn && pendingTurn && !busy) turn = pendingTurn;
     if (!turn) {
       turn = add(el('div', 'turn'));
+      turn._requestText = lastUser?._text || '';
       lastTurnEl = turn;
       lastUser = null;
     }
@@ -945,8 +946,17 @@
     if (!target || id == null) return;
     const footer = ensureTurnFooter(target);
     if (!footer) return;
+    if (footer._reviewId !== String(id)) {
+      const review = el('button', 'btn small');
+      review.type = 'button';
+      review.textContent = 'Ver alterações';
+      review.addEventListener('click', () => post({ type: 'reviewChanges', id }));
+      footer.prepend(review);
+      footer._reviewId = String(id);
+    }
     const list = Array.isArray(files) ? files : [];
     const count = list.length;
+    if (Array.isArray(files) && !count) return;
     const label = count ? `Desfazer turno (${count} ${count === 1 ? 'arq.' : 'arqs.'})` : 'Desfazer turno';
     let btn = checkpointBtns.get(String(id));
     if (!btn) {
@@ -1005,29 +1015,31 @@
       diff.type = 'button';
       diff.title = 'Ver antes e depois no editor';
       diff.addEventListener('click', () => post({ type: 'fileDiff', id, path: c.path }));
-      const undo = el('button', 'linkbtn chg-btn', 'desfazer');
-      undo.type = 'button';
-      undo.title = c.action === 'created' ? 'Apagar este arquivo novo' : 'Voltar este arquivo como estava antes do turno';
-      undo.addEventListener('click', () => {
-        if (undo.disabled === true) return;
-        if (!undo.classList.contains('confirm')) {
-          undo.classList.add('confirm');
-          undo.textContent = 'confirmar?';
-          setTimeout(() => {
-            if (undo.disabled !== true) {
-              undo.classList.remove('confirm');
-              undo.textContent = 'desfazer';
-            }
-          }, 4000);
-          return;
-        }
-        undo.disabled = true;
-        undo.textContent = 'desfazendo…';
-        post({ type: 'undoFile', id, path: c.path });
-      });
-      if (c.action !== 'deleted') row.appendChild(diff);
-      row.appendChild(undo);
-      changeRows.set(`${id}|${c.path}`, { row, undo });
+      row.appendChild(diff);
+      if (c.canUndo !== false) {
+        const undo = el('button', 'linkbtn chg-btn', 'desfazer');
+        undo.type = 'button';
+        undo.title = c.action === 'created' ? 'Apagar este arquivo novo' : 'Voltar este arquivo como estava antes do turno';
+        undo.addEventListener('click', () => {
+          if (undo.disabled === true) return;
+          if (!undo.classList.contains('confirm')) {
+            undo.classList.add('confirm');
+            undo.textContent = 'confirmar?';
+            setTimeout(() => {
+              if (undo.disabled !== true) {
+                undo.classList.remove('confirm');
+                undo.textContent = 'desfazer';
+              }
+            }, 4000);
+            return;
+          }
+          undo.disabled = true;
+          undo.textContent = 'desfazendo…';
+          post({ type: 'undoFile', id, path: c.path });
+        });
+        row.appendChild(undo);
+        changeRows.set(`${id}|${c.path}`, { row, undo });
+      }
       box.appendChild(row);
     });
     const footer = target.querySelector(':scope > .turn-footer');
@@ -2032,7 +2044,9 @@
     markEngine(u);
     switch (u.sessionUpdate) {
       case 'agent_message_chunk':
-        return chunk('text', u.content);
+        chunk('text', u.content);
+        flowMgr.gateReply(turn?._flow, u.content?.type === 'text' ? u.content.text : '');
+        return;
       case 'agent_thought_chunk':
         return chunk('thought', u.content);
       case 'user_message_chunk': {
@@ -2056,7 +2070,7 @@
       }
       case 'gate_status': {
         const t = ensureTurn();
-        flowMgr.gate(t._flow || flowMgr.createFlow(lastUser?._text), u);
+        flowMgr.gate(t._flow || flowMgr.createFlow(), u);
         return;
       }
       case 'codex_agents': {

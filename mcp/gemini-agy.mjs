@@ -10,6 +10,8 @@ const { policy: modelLimits, catalog: modelCatalog } = modelPolicy.fromEnv();
 const geminiCatalog = modelCatalog.filter(c => /^gemini:gemini/i.test(c.value));
 const allowedTiers = routing.modelsFromChoices(modelPolicy.filterChoices(geminiCatalog, modelLimits, 'gemini')).agy;
 import { serve, runChild, resolveCwd, safeOption, delegationTimeout, delegationTimeLeft, MAX_TIMEOUT_S, accessLevel, validAddDirs, proc, text, quotaError, conversationContext, executionEnvironment, CONTEXT_PARAM, ESCALATE_TAIL, ESCALATE_PARAM, escalationRequest, escalatedPrompt, prefixed, commitContext, capReply, recordUsage, contextWanted, CLI_RESTRICT } from "./lib/server.mjs";
+import { TREE_PARAM } from './lib/delegation-tree.mjs';
+import { WRITE_PARAM } from './lib/agent-writes.mjs';
 
 const AGY =
   process.env.AGY_PATH ||
@@ -126,6 +128,8 @@ const TOOLS = [
         },
         ...CONTEXT_PARAM,
         ...ESCALATE_PARAM,
+        ...TREE_PARAM,
+        ...WRITE_PARAM,
         timeout_seconds: { type: "number", description: `Limite em segundos. Padrão: ${DEFAULT_TIMEOUT_S}. Máximo: ${MAX_TIMEOUT_S}, sujeito ao orçamento do chat.` },
       },
       required: ["prompt"],
@@ -224,9 +228,11 @@ async function askGemini(a, ctx) {
   const downgraded = mode === "plan" && wanted !== "plan";
   const restrictedModels = modelPolicy.restricted(modelLimits, 'gemini');
   const skipping = mode === "auto";
-  const sandboxed = SANDBOX_COMMANDS && (CLI_RESTRICT || mode === "plan");
+  const sandboxed = !ctx.treeWorker && SANDBOX_COMMANDS && (CLI_RESTRICT || mode === "plan");
   const freeShell = !CLI_RESTRICT && mode === "accept-edits";
-  const guard = skipping || freeShell
+  const guard = ctx.treeWorker
+    ? "Use as ferramentas de ler, listar e buscar arquivos. Terminal e edição estão indisponíveis.\n\n"
+    : skipping || freeShell
     ? ""
     : sandboxed
       ? "IMPORTANTE: o terminal roda num sandbox SO DE LEITURA: comandos podem ler, rodar git status/diff/log, checar sintaxe e linter, " +
@@ -237,11 +243,12 @@ async function askGemini(a, ctx) {
   let settingsFile = null;
   const viaCmd = proc.resolveCommand(AGY).viaCmd;
   try {
-    if (!skipping) settingsFile = writeSettingsFile([...(freeShell ? [] : mode === "accept-edits" ? DENY_EDITS : DENY_READONLY), ...(restrictedModels ? ['invoke_subagent(*)'] : [])], freeShell ? ["command(*)"] : ALLOW_SANDBOXED);
+    if (ctx.treeWorker) settingsFile = writeSettingsFile(["write_file(*)", "command(*)", "invoke_subagent(*)"], []);
+    else if (!skipping) settingsFile = writeSettingsFile([...(freeShell ? [] : mode === "accept-edits" ? DENY_EDITS : DENY_READONLY), ...(restrictedModels ? ['invoke_subagent(*)'] : [])], freeShell ? ["command(*)"] : ALLOW_SANDBOXED);
     else if (restrictedModels) settingsFile = writeSettingsFile(['invoke_subagent(*)'], []);
     const convKey = conversationKey(cwd, mode, model);
     const prev = reusable(convKey, a.nova_conversa === true);
-    const environment = await executionEnvironment(cwd);
+    const environment = ctx.treeWorker ? '' : await executionEnvironment(cwd);
     // montado a cada tentativa: numa conversa nova (ou que não reabriu) o contexto vai inteiro
     const bodyFor = (conversation) => {
       const context = conversationContext(convKey, { fresh: !conversation, enabled: contextWanted(a) });
@@ -253,7 +260,7 @@ async function askGemini(a, ctx) {
         environment +
         (downgraded ? "\n\n[O usuario nao liberou edicao agora: so leia e proponha.]" : "") +
         (nextUp ? ESCALATE_TAIL : "") +
-        "\n\nNo final, responda de forma enxuta: RESUMO (ate 8 linhas, com caminhos e linhas quando citar codigo) · ARQUIVOS alterados · PENDENCIAS.";
+        (ctx.treeWorker ? "" : "\n\nNo final, responda de forma enxuta: RESUMO (ate 8 linhas, com caminhos e linhas quando citar codigo) · ARQUIVOS alterados · PENDENCIAS.");
       if (body.length > MAX_ARG || (viaCmd && /[\r\n]/.test(body))) {
         const dir = join(tmpdir(), "apotheosys");
         mkdirSync(dir, { recursive: true });
@@ -287,7 +294,7 @@ async function askGemini(a, ctx) {
       const u = json.usage;
       recordUsage({ engine: "gemini", model: model || "", input: u.input_tokens, output: (u.output_tokens || 0) + (u.thinking_tokens || 0), cacheRead: u.cache_read_tokens });
     }
-    if (json && json.conversation_id && /^[\w-]{8,80}$/.test(String(json.conversation_id))) {
+    if (!ctx.treeWorker && json && json.conversation_id && /^[\w-]{8,80}$/.test(String(json.conversation_id))) {
       const turns = resumed && prev ? prev.turns + 1 : 1;
       conversations.set(convKey, { id: String(json.conversation_id), at: Date.now(), turns });
     }
@@ -319,7 +326,7 @@ async function askGemini(a, ctx) {
       return text(`${modeNote}O Gemini NAO alterou arquivos: ${why}.${fix}${out ? `\n\nResposta dele:\n${out}` : ""}\n${errTail}`.trim(), true);
     }
     if (r.code === 0 && out && (!json || !json.status || json.status === "SUCCESS")) {
-      commitContext(convKey);
+      if (!ctx.treeWorker) commitContext(convKey);
       const esc = a.escalar !== false ? escalationRequest(out) : null;
       if (esc !== null) {
         if (!nextUp) return text(`[O Gemini (${model || "padrão"}, esforço ${effort || "padrão"}) pediu um modelo maior, mas este já é o degrau mais alto. O que ele disse:]\n\n${esc}`);
@@ -332,7 +339,7 @@ async function askGemini(a, ctx) {
       }
       const prefix = downgraded ? `[Rodei em modo plan: o usuário não liberou "${rawMode}".]\n\n` : "";
       const cont = resumed ? "[continuei a conversa anterior com o Gemini; use nova_conversa: true para um assunto novo]\n\n" : "";
-      return text(prefix + lightNote + cont + modeNote + capReply(out));
+      return text((ctx.treeWorker ? "" : prefix + lightNote + cont + modeNote) + capReply(out));
     }
     if (json && json.status && json.status !== "SUCCESS") {
       return text(`${modeNote}O agy terminou com status ${json.status}.${out ? `\n\n${out}` : ""}\n${errTail}`.trim(), true);
@@ -350,4 +357,4 @@ async function askGemini(a, ctx) {
   }
 }
 
-serve({ name: "gemini-agy", tools: TOOLS, maxConcurrent: 3, call: (name, args, ctx) => askGemini(args, ctx) });
+serve({ name: "gemini-agy", tools: TOOLS, maxConcurrent: 3, delegationTimeoutS: DEFAULT_TIMEOUT_S, call: (name, args, ctx) => askGemini(args, ctx) });

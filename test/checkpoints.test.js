@@ -298,3 +298,51 @@ test('checkpoint: desfaz um arquivo só, mostra o conteúdo de antes e não desf
     fsx.rmSync(store, { recursive: true, force: true });
   }
 });
+
+test('revisão preserva sprites, exclusões e a versão do fim do turno', async () => {
+  const storage = makeTempDir('apo-review-store-');
+  const workspace = makeTempDir('apo-review-work-');
+  try {
+    const store = new CheckpointStore(storage);
+    const sprite = path.join(workspace, 'cat.png');
+    const removed = path.join(workspace, 'old.svg');
+    const first = Buffer.from([0, 1, 2, 3]);
+    const last = Buffer.from([0, 5, 6, 7]);
+    fs.writeFileSync(sprite, first);
+    fs.writeFileSync(removed, '<svg/>');
+    const { id } = await store.capture(workspace);
+    store.noteFile(id, workspace, sprite);
+    store.noteFile(id, workspace, removed);
+    fs.writeFileSync(sprite, last);
+    fs.unlinkSync(removed);
+    fs.writeFileSync(path.join(workspace, 'level.dart'), 'class Level {}');
+    await store.finalize(id, workspace);
+    fs.writeFileSync(sprite, 'Mudança posterior');
+
+    const review = store.review(id, workspace);
+    assert.deepEqual(review.files.map(f => f.path).sort(), ['cat.png', 'level.dart', 'old.svg']);
+    assert.equal(review.files.find(file => file.path === 'cat.png').size, last.length);
+    assert.equal(review.files.find(file => file.path === 'old.svg').size, Buffer.byteLength('<svg/>'));
+    const images = store.review(id, workspace, 'cat.png');
+    assert.deepEqual(images.before.buf, first);
+    assert.deepEqual(images.after.buf, last);
+    assert.equal(images.after.current, undefined);
+    assert.equal(store.review(id, workspace, 'old.svg').after.state, 'absent');
+    assert.equal(store.review(id, workspace, 'level.dart').before.state, 'absent');
+    assert.equal(store.review(id, workspace, '../outside.png').ok, false);
+
+    const metadata = path.join(store.findCpDir(id, workspace), 'meta.json');
+    const oldRecord = JSON.parse(fs.readFileSync(metadata, 'utf8'));
+    const archivedImage = oldRecord.changes.find(file => file.path === 'cat.png');
+    delete archivedImage.afterBlob;
+    delete archivedImage.afterSize;
+    fs.writeFileSync(metadata, JSON.stringify(oldRecord));
+    const fallback = store.review(id, workspace, 'cat.png').after;
+    assert.equal(fallback.current, true);
+    assert.equal(fallback.buf.toString(), 'Mudança posterior');
+    assert.equal(store.review(id, workspace).files.find(file => file.path === 'cat.png').size, Buffer.byteLength('Mudança posterior'));
+  } finally {
+    fs.rmSync(storage, { recursive: true, force: true });
+    fs.rmSync(workspace, { recursive: true, force: true });
+  }
+});

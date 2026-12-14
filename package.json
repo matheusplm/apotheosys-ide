@@ -3,7 +3,7 @@
   "displayName": "Apotheosys",
   "description": "Central de IAs no VS Code: Claude, Gemini e GPT orquestrando agentes juntos, com regras, memória, skills e limites de uso.",
   "publisher": "matheus-local",
-  "version": "2.22.2",
+  "version": "2.22.3",
   "icon": "media/logo.png",
   "license": "MIT",
   "private": true,
@@ -231,6 +231,11 @@
         "command": "apotheosys.gitGraph",
         "title": "Apotheosys: Abrir Git Graph",
         "icon": "$(git-merge)"
+      },
+      {
+        "command": "apotheosys.reviewChanges",
+        "title": "Apotheosys: Ver alterações do turno",
+        "icon": "$(diff)"
       },
       {
         "command": "apotheosys.browser.open",
@@ -468,10 +473,10 @@
         },
         "apotheosys.limits.threshold": {
           "type": "number",
-          "default": 0.99,
+          "default": 0.95,
           "minimum": 0.5,
           "maximum": 1,
-          "description": "A partir de quanto do limite (0 a 1) uma IA é tratada como esgotada. 0.99 = 99%. Antes disso ela segue em uso; a recusa por limite da própria IA também conta como esgotada."
+          "description": "Fração de cota usada que o Apotheosys trata como limite de segurança. Uma leitura atual acima desse limite pode encerrar o turno em andamento. O padrão de 0,95 preserva uma margem na cota."
         },
         "apotheosys.codexPath": {
           "type": "string",

@@ -238,6 +238,28 @@ const CASES = [
       if (/não tem notas no CHANGELOG/.test(doc.getText())) throw new Error('não achou o trecho do CHANGELOG');
     },
   ],
+  [
+    'o comando de alterações abre o painel e lista um sprite do turno',
+    async () => {
+      const p = vscode.extensions.getExtension(EXT_ID).exports._provider;
+      const cwd = process.env.APO_UI_WORKSPACE;
+      const sprite = 'sprite-revisao.svg';
+      const initial = await p.checkpoints.capture(cwd);
+      try {
+        fs.writeFileSync(path.join(cwd, sprite), '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><rect width="2" height="2" fill="blue"/></svg>');
+        await p.checkpoints.finalize(initial.id, cwd);
+        await vscode.commands.executeCommand('apotheosys.reviewChanges');
+        const review = await waitFor(() => p.turnReview?.ready && p.turnReview, 15000, 'a interface da revisão carregar');
+        if (review.selection.id !== initial.id) throw new Error('O painel abriu um checkpoint de outro turno.');
+        if (!review.selection.files.some(file => file.path === sprite && file.kind === 'image')) {
+          throw new Error('O sprite novo não apareceu na revisão.');
+        }
+      } finally {
+        p.turnReview?.dispose();
+        fs.rmSync(path.join(cwd, sprite), { force: true });
+      }
+    },
+  ],
 ];
 
 // Com --prompt: o caminho inteiro de um pedido, do envio do chat até a resposta e o fim do turno

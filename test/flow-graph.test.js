@@ -15,7 +15,8 @@ function fakeEl() {
     get(t, k) {
       if (k in store) return store[k];
       if (k === 'then' || k === Symbol.toPrimitive || k === Symbol.iterator) return undefined;
-      if (k === 'appendChild' || k === 'insertBefore' || k === 'prepend' || k === 'append') return (c) => (store.children.push(c), c);
+      if (k === 'appendChild' || k === 'insertBefore' || k === 'prepend') return (c) => (store.children.push(c), c);
+      if (k === 'append') return (...children) => store.children.push(...children);
       if (k === 'querySelector') return () => fakeEl();
       if (k === 'querySelectorAll') return () => [];
       if (k === 'getBoundingClientRect') return () => ({ left: 0, top: 0, width: 100, height: 40, right: 100, bottom: 40 });
@@ -24,6 +25,12 @@ function fakeEl() {
       if (k === 'setAttribute') return (n, v) => (store.attrs[n] = v);
       if (k === 'addEventListener') return (name, handler) => (store.handlers[name] = handler);
       if (k === 'click') return () => store.handlers.click?.();
+      if (k === 'showModal') return () => { store.open = true; };
+      if (k === 'close') return () => {
+        store.open = false;
+        store.handlers.close?.();
+      };
+      if (k === 'focus') return () => { store.focused = true; };
       if (/^(offset|client|scroll)(Width|Height|Top|Left)$/.test(String(k))) return 0;
       if (k === 'textContent' || k === 'innerHTML' || k === 'className' || k === 'title') return store[k] || '';
       return () => fakeEl();
@@ -38,7 +45,7 @@ function fakeEl() {
 function loadFlow() {
   const win = {};
   const frames = [];
-  const ctx = { window: win, ResizeObserver: class { observe() {} disconnect() {} unobserve() {} }, document: { createElement: fakeEl, createElementNS: fakeEl }, requestAnimationFrame: (fn) => frames.push(fn), cancelAnimationFrame() {}, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {}, console };
+  const ctx = { window: win, ResizeObserver: class { observe() {} disconnect() {} unobserve() {} }, document: { createElement: fakeEl, createElementNS: fakeEl, body: fakeEl() }, requestAnimationFrame: (fn) => frames.push(fn), cancelAnimationFrame() {}, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {}, console };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'media', 'chat', 'flow-graph.js'), 'utf8'), ctx);
   const turn = fakeEl();
   const mgr = win.ApoFlow.createFlowManager({
@@ -67,6 +74,50 @@ function update(t, u) {
     else if (u[k] != null) t.data[k] = u[k];
   });
 }
+
+test('diagrama expandido cabe na tela e permite ver o tamanho original sem recriar os agentes', () => {
+  const { mgr, f, draw } = loadFlow();
+  const stage = f.stage;
+  stage.offsetWidth = 1000;
+  stage.offsetHeight = 500;
+  stage.getBoundingClientRect = () => {
+    const scale = Number(/scale\(([^)]+)\)/.exec(stage.style.transform || '')?.[1]) || 1;
+    return { left: 0, top: 0, width: 1000 * scale, height: 500 * scale };
+  };
+  mgr.gate(f, { state: 'orquestrar', model: 'haiku' });
+  f.collapseButton.click();
+  f.expandButton.click();
+  const view = f.expanded;
+  view.viewport.clientWidth = 400;
+  view.viewport.clientHeight = 300;
+  draw();
+  assert.equal(f.collapsed, true);
+  assert.equal(view.dialog.open, true);
+  assert.equal(view.canvas.children[0], stage);
+  assert.equal(stage.style.transform, 'scale(0.4)');
+  assert.equal(view.canvas.style.width, '400px');
+  assert.equal(view.canvas.style.height, '200px');
+  assert.equal(f.svg.getAttribute('viewBox'), '0 0 1000 500');
+  const gate = f.nodes.get('gate');
+  gate.el.click();
+  assert.equal(gate.gateDetail.hidden, false);
+
+  const controls = view.dialog.children[0].children[1].children;
+  controls[1].click();
+  draw();
+  assert.equal(controls[1].getAttribute('aria-pressed'), 'true');
+  assert.equal(stage.style.transform, '');
+  assert.equal(view.canvas.style.width, '1000px');
+  assert.equal(f.nodes.get('gate'), gate);
+
+  let stopped = false;
+  view.dialog.handlers.keydown({ key: 'Escape', preventDefault() {}, stopPropagation() { stopped = true; } });
+  assert.equal(stopped, true);
+  assert.equal(f.expanded, null);
+  assert.equal(view.dialog.open, false);
+  assert.equal(f.expandButton.focused, true);
+  assert.equal(f.collapsed, true);
+});
 
 test('árvore Codex coloca irmãos no mesmo nível e conserva pai, modelo e estado dos netos', () => {
   const { mgr, f } = loadFlow();
@@ -113,6 +164,22 @@ test('arestas seguem os pais reais, inclusive quando o descendente chega primeir
   ].sort());
   assert.ok(f.nodes.get('neto').level > f.nodes.get('pai').level);
   assert.equal(f.nodes.get('final').title, 'Resposta parcial');
+});
+
+test('árvore gerenciada mostra o nome, escopo e estado de cada frente', () => {
+  const { mgr, f } = loadFlow();
+  const root = { data: { kind: 'claude', delegationTree: true, status: 'in_progress' }, node: fakeEl() };
+  const child = { data: { kind: 'claude', title: 'Sons', delegationScope: 'assets/sounds', nativeParentId: 'tree', status: 'in_progress' }, node: fakeEl() };
+  mgr.agentNode(root, 'tree');
+  mgr.agentNode(child, 'sons');
+  assert.equal(f.nodes.get('tree').title, 'Árvore de agentes');
+  const node = f.nodes.get('sons');
+  assert.equal(node.title, 'Sons');
+  assert.equal(node.sub, 'assets/sounds');
+  assert.equal(node.parentId, 'tree');
+  update(child, { status: 'failed' });
+  mgr.agentNode(child, 'sons');
+  assert.equal(node.status, 'failed');
 });
 
 test('desenho: agente em segundo plano do Claude segue rodando depois do fim da resposta até avisar que terminou', () => {
@@ -251,31 +318,61 @@ test('desenho: esclarecimento libera o chat sem chamar o orquestrador', () => {
   assert.equal(f.sumEl.textContent, 'aguardando seu esclarecimento');
 });
 
-test('desenho: a revisão exibe os dois textos sob demanda e a versão antiga não inventa um texto', () => {
+test('desenho: clicar no cartão da revisão abre os dois textos e informa quando o histórico é antigo', () => {
   const { mgr, f } = loadFlow();
   const text = 'Explique a estrutura do Jogo 2.\nPreserve <arquivo> literalmente.';
   mgr.gate(f, { state: 'checking', model: 'Haiku 5.5' });
   mgr.gate(f, { state: 'melhorar', model: 'Haiku 5.5', rewrittenPrompt: text });
   mgr.finishFlow(f, 'end_turn');
   const node = f.nodes.get('gate');
+  assert.equal(node.gateAction.textContent, 'Ver o que mudou');
+  assert.equal(node.el.getAttribute('aria-expanded'), 'false');
+  node.el.click();
   const panel = f.detail.children[0];
-  assert.equal(node.compareButton.textContent, 'Ver o que mudou');
-  assert.equal(node.compareButton.getAttribute('aria-expanded'), 'false');
-  assert.equal(panel.hidden, true);
-  node.compareButton.click();
   assert.equal(panel.hidden, false);
-  assert.equal(node.compareButton.getAttribute('aria-expanded'), 'true');
-  assert.equal(node.originalPrompt.textContent, 'pedido');
-  assert.equal(node.revisedPrompt.textContent, text);
-  assert.equal(node.revisedPrompt.innerHTML, '');
-  node.compareButton.click();
+  assert.equal(node.el.getAttribute('aria-expanded'), 'true');
+  assert.equal(node.gateColumns[0].text.textContent, 'pedido');
+  assert.equal(node.gateColumns[1].text.textContent, text);
+  assert.equal(node.gateColumns[1].text.innerHTML, '');
+  node.el.click();
   assert.equal(panel.hidden, true);
 
   const old = loadFlow();
   old.mgr.gate(old.f, { state: 'melhorar', model: 'Haiku 5.5' });
   const oldGate = old.f.nodes.get('gate');
-  assert.equal(oldGate.compareButton, undefined);
   assert.equal(oldGate.sub, 'texto revisado não salvo');
+  oldGate.el.click();
+  assert.match(oldGate.gateColumns[1].text.textContent, /não foi salvo/);
+});
+
+test('desenho: porta sem alterações mantém o pedido e funciona no teclado', () => {
+  const { mgr, f } = loadFlow();
+  mgr.gate(f, { state: 'orquestrar', model: 'haiku', ms: 3000 });
+  const node = f.nodes.get('gate');
+  assert.equal(node.el.getAttribute('role'), 'button');
+  node.el.handlers.keydown({ target: node.el, key: 'Enter', preventDefault() {} });
+  assert.match(node.gateOutcome.textContent, /sem alterações/);
+  assert.equal(node.gateColumns[0].text.textContent, 'pedido');
+  assert.equal(node.gateColumns[1].column.hidden, true);
+  assert.equal(node.el.getAttribute('aria-expanded'), 'true');
+});
+
+test('desenho: detalhes acompanham uma revisão interrompida e uma pergunta registrada', () => {
+  const a = loadFlow();
+  a.mgr.gate(a.f, { state: 'checking', model: 'haiku' });
+  const interrupted = a.f.nodes.get('gate');
+  interrupted.el.click();
+  a.mgr.finishFlow(a.f, 'cancelled');
+  assert.match(interrupted.gateOutcome.textContent, /interrompida/);
+  assert.equal(interrupted.gateColumns[1].column.hidden, true);
+
+  const { mgr, f } = loadFlow();
+  mgr.gate(f, { state: 'perguntar', model: 'haiku', answer: 'Qual é o escopo?' });
+  mgr.gateReply(f, 'Qual é o escopo?');
+  const node = f.nodes.get('gate');
+  node.el.click();
+  assert.equal(node.gateColumns[1].text.textContent, 'Qual é o escopo?');
+  assert.equal(node.gateColumns[1].label.textContent, 'Pergunta da porta');
 });
 
 test('desenho: agente das pontes mostra o motivo da escolha', () => {

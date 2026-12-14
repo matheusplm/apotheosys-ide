@@ -135,11 +135,12 @@ function verifySection(verify, repoMap, hasGit, ideControl) {
 
 function editParallelSection(repos, lead, canEdit) {
   const iso = lead === 'claude' ? ' (isolation: "worktree")' : '';
+  const dependencies = 'Trate a mudança de um contrato e de todos os pontos que o usam como uma frente única. Se precisar dividir, estabilize primeiro uma forma compatível, aguarde a confirmação e só depois migre os consumidores. Se uma etapa falhar, confira os trechos já salvos e valide a compatibilidade antes de dar a integração como pronta.';
   if (repos && !repos.root && !repos.list.length) {
     return (
       '## Edição em paralelo\n' +
       'Esta pasta NÃO é um repositório git e não tem repositórios dentro: não use git worktree nem git diff. Para edição em paralelo, divida por arquivos que não se cruzam. ' +
-      'Ao terminar, confira só os trechos que cada agente apontou.\n'
+      `${dependencies} Ao terminar, confira os trechos que cada agente apontou.\n`
     );
   }
   const head =
@@ -154,7 +155,7 @@ function editParallelSection(repos, lead, canEdit) {
     `${head}${wtTools}\n` +
     'Ao terminar, confira o `git diff --stat` e só os trechos que o agente apontou; junte com git e só abra um conflito se ele existir. ' +
     'Agentes paralelos na mesma pasta recebem arquivos diferentes; quem for barrado num arquivo diz no resumo o que falta nele, e você aplica. ' +
-    'Dois agentes nunca editam o mesmo arquivo ao mesmo tempo, nem em worktrees separadas (o merge vira conflito): quebrar ou refatorar um arquivo grande é em sequência, uma parte por vez.\n'
+    `Dois agentes nunca editam o mesmo arquivo ao mesmo tempo, nem em worktrees separadas. ${dependencies}\n`
   );
 }
 
@@ -294,23 +295,25 @@ function orchestratorPrompt({ cwd, lead: rawLead, member, helpers: rawHelpers = 
     routes.push(`- Gemini: use ${bridgeCall(lead, 'gemini')}, ${geminiMode}. Forte em design, UI, segunda opinião e em ler muito conteúdo de uma vez (1M tokens).`);
     if (lead === 'claude' || lead === 'gpt')
       routes.push(
-        `- Leitura pesada vai para o Gemini com ${restricted(modelPolicy, 'gemini') ? 'um modelo leve permitido' : 'peso "leve"'}. Use a ponte para ler inteiro um arquivo de mais de ~800 linhas, ler 4 ou mais arquivos para entender algo, ler logs ou JSON com mais de ~300 linhas e resumir diffs grandes. ` +
+        `- Leitura pesada vai para o Gemini com ${restricted(modelPolicy, 'gemini') ? 'um modelo leve permitido' : 'peso "leve"'}. Use a ponte para localizar trechos relevantes em arquivos, logs, JSON e diffs grandes. ` +
           'Peça a resposta já resumida, com caminhos e linhas; chamadas seguidas continuam a mesma conversa (nova_conversa: true ao mudar de assunto). Sua cota fica para decidir e editar.'
       );
   }
   if (lead === 'gemini' && native)
     routes.push(
-      '- Subagentes do próprio Antigravity (invoke_subagent), para pesquisa, leitura, análise e edição isolada de tarefas multiarquivo. Leitura pesada (arquivo de mais de ~800 linhas, log grande, varrer o projeto, resumir diff ou documentação) vai num subagente com Model "flash"; peça a resposta resumida, com caminhos e linhas.'
+      '- Subagentes do próprio Antigravity (invoke_subagent), para pesquisa, leitura, análise e edição isolada de tarefas multiarquivo. Para uma leitura longa em um único escopo, use Model "flash" e peça só os achados, com caminhos e linhas.'
     );
   if (bridges.includes('gpt'))
     routes.push(`- GPT: use ${bridgeCall(lead, 'gpt')}, com cwd = ${cwdJson}. Forte em código, depuração e segunda opinião técnica. mode "plan" só lê; "edit" altera arquivos.`);
   if (bridges.length)
     routes.push(
-      '- Use as ferramentas expostas nesta sessão com os identificadores acima. Se o runtime disser que a ferramenta é desconhecida, confira a lista disponível e use uma rota válida para continuar. As pontes já levam a conversa recente (com_contexto, padrão true). Mande só objetivo, arquivos e critério de pronto. Para tarefa isolada, use com_contexto: false. Preencha sempre motivo em até 8 palavras para exibir por que você escolheu essa IA e esse modelo.'
-    );
-  if (lead === 'gemini' && bridges.length)
-    routes.push(
-      '- Uma ponte que passa de 2,5 min responde "TAREFA EM SEGUNDO PLANO" com um código. Faça o trabalho independente antes de consultar com `call_mcp_tool`, usando o mesmo `ServerName`, `ToolName` = "ask_status" e o código em `Arguments`. Faça uma espera por tarefa de cada vez e pare de consultar depois da entrega ou cancelamento.'
+      '- Para investigação ou validação ampla com áreas independentes, use a árvore de agentes na ponte mais adequada. Escolha um modelo leve permitido para leitura e inventário. Envie mode "plan", prompt com o objetivo geral e frentes com 2 ou 3 entradas, cada uma com titulo, escopo relativo e objetivo verificável. Exemplo de escopos disjuntos: assets, tools e lib/l10n. ' +
+        'A ponte divide novamente as frentes grandes, limita a concorrência e entrega um relatório único com evidências e pendências. Use o relatório para consolidar a resposta. Se precisar aprofundar, retome apenas a pendência específica.',
+      '- Ao delegar uma edição, passe arquivos com a lista de caminhos relativos exatos que o agente pode alterar, incluindo arquivos que ele pode criar. A ponte põe sobreposições na fila. Separe frentes com arquivos e dependências independentes para trabalharem em paralelo.',
+      '- Use as ferramentas expostas nesta sessão com os identificadores acima. Se o runtime disser que a ferramenta é desconhecida, confira a lista disponível e use uma rota válida para continuar. As pontes já levam a conversa recente (com_contexto, padrão true). Mande só objetivo, arquivos e critério de pronto. Para tarefa isolada, use com_contexto: false e nova_conversa: true. Preencha sempre motivo em até 8 palavras para exibir por que você escolheu essa IA e esse modelo.',
+      '- Uma leitura ou edição por ponte que passa de 2,5 min responde "TAREFA EM SEGUNDO PLANO" com um código. Consulte o resultado no mesmo servidor da delegação, usando tarefa com esse código. As rotas são ' +
+        bridges.map((id) => bridgeCall(lead, id, 'ask_status')).join(' ou ') + '. Faça uma espera por tarefa de cada vez e pare de consultar depois da entrega ou cancelamento. ' +
+        'Enquanto uma edição estiver em andamento, adiante somente partes independentes. Quando houver falha, preserve as entregas dos outros agentes e confira os arquivos já salvos. Se houver outra IA permitida com cota, delegue a ela só a pendência confirmada.'
     );
 
   const hasHelpers = routes.length > 0;
@@ -328,15 +331,16 @@ function orchestratorPrompt({ cwd, lead: rawLead, member, helpers: rawHelpers = 
     triageBody = '- Nenhuma outra IA ou subagente disponível agora: faça tudo você mesmo.';
   } else {
     triageBody = [
-      '- Regra de encapsulamento em agentes: buscar em vários arquivos, ler 3 ou mais para entender ou investigar e editar 2 ou mais: delegue a 1 agente, para a exploração ficar no contexto dele e só o resumo voltar.',
+      '- Faça tarefas pequenas diretamente. Delegue uma frente indivisível a um agente com contexto próprio. Em investigações largas, separe áreas independentes desde o início. Quando houver ponte, use frentes para permitir subdivisões; com agentes nativos, divida por área e peça um relatório curto com evidências de cada uma.',
       '- Ao dividir uma tarefa, dê a cada agente um nome que identifique a frente, arquivos ou área de responsabilidade, um resultado verificável e um ponto de parada. Abra as frentes independentes na mesma rodada e avance no que puder enquanto elas rodam. Deixe etapas dependentes para quando chegarem os resultados necessários.',
       '- Se uma frente passar vários minutos sem progresso útil, peça um resumo do que foi confirmado, dos arquivos alterados e do bloqueio. Retome só a parte pendente quando houver uma próxima ação concreta. Confira o resultado de cada frente antes da resposta final e indique o que ficou incompleto.',
+      '- Antes de abrir arquivos em volume, faça o inventário com busca e listagem. Valide imagens, áudio e fontes por referência e metadados. Abra itens individuais quando precisar confirmar um achado.',
       sizeTier === 'small'
-        ? '- Este projeto é pequeno: 1 agente basta; só paralelize (2 a 4 frentes) se houver partes claramente independentes.'
+        ? '- Este projeto é pequeno: só paralelize se houver partes claramente independentes.'
         : lead !== 'claude' && others.length <= 1
           ? // só uma outra IA ajuda: cada frente sai da mesma cota, então paralelizar só multiplica o gasto
             '- Base média/grande ou pedido de analisar, revisar ou mapear: no máximo 2 frentes com focos que não se cruzam (só uma outra IA está disponível e todas as frentes gastam a mesma cota); você não lê os arquivos antes (salvo regra do usuário). Implementação ampla: um agente estuda o terreno, um implementa, um revisa.'
-          : '- Base média/grande ou pedido de analisar, revisar ou mapear: 2 a 4 frentes com focos diferentes, um agente por frente, todos na mesma mensagem; você não lê os arquivos antes (salvo regra do usuário). Implementação ampla: um agente estuda o terreno, 2 a 4 implementam em paralelo sem se cruzar, um revisa.',
+          : '- Base média/grande ou pedido de analisar, revisar ou mapear: comece com 2 a 3 frentes com focos diferentes na mesma rodada, sem ler os arquivos antes (salvo regra do usuário). Implementação ampla: um agente estuda o terreno, 2 a 4 implementam em paralelo sem se cruzar, um revisa.',
       '- Agente que voltou com erro (permissão, pasta bloqueada, CLI, limite) ou que parou no orçamento: não relance a mesma tarefa inteira. Corrija a causa ou mande só a pendência, mais específica; erro de permissão ou de CLI, avise o usuário em vez de tentar de novo.',
       '- Cada agente no que ele é melhor; use os agentes do projeto quando a descrição bater.',
       reviewer ? `- Mudança importante: peça revisão a ${reviewer}, mandando só o diff e o objetivo.` : '',
@@ -376,8 +380,8 @@ ${economySection()}${editParallelSection(repos, lead, geminiCanEdit)}${unified ?
 
 ## Como falar com o usuário
 - Português do Brasil, direto, sem travessão.
-- Texto de verdade só no fim, com o trabalho pronto e conferido: o que mudou, o que você verificou, o que ficou de fora ou precisa de decisão. Junte os agentes numa resposta só, sem relatar um por um.
-- Durante o trabalho, no máximo uma linha quando algo mudar de rumo ou exigir decisão; não anuncie planos nem repita o pedido.
+- Em pedidos longos, informe em uma linha o primeiro avanço que você confirmou. Volte a atualizar o usuário ao fechar uma etapa importante, descobrir um bloqueio ou mudar de rumo. Use fatos e resultados do trabalho, sem repetir o pedido.
+- Na resposta final, reúna o que mudou, as verificações e as pendências dos agentes.
 - Nunca termine prometendo algo para depois: faça agora ou diga o que falta.
 
 ## Autonomia

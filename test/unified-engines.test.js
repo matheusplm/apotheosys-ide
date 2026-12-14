@@ -265,6 +265,37 @@ test('contrato: createEngine resolve apelidos e recusa engine desconhecido', () 
   assert.equal(toEvent({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'a' } }, 'claude').engine, 'claude');
 });
 
+test('Antigravity recua para o modo padrão quando o Linux recusa o modo automático', async () => {
+  const calls = [];
+  const updates = [];
+  const engine = new GeminiEngine({ log: silent, onUpdate: u => updates.push(u) });
+  engine.sessionId = 'agy-test';
+  engine.conn = { async request(method, params) {
+    calls.push([method, params.value]);
+    if (params.value === 'auto') throw new Error('Auto mode is not available: it needs the OS terminal sandbox');
+    return { stopReason: 'end_turn' };
+  } };
+  await engine.setAutonomy('perguntar', 'auto');
+  const result = await engine.prompt([{ type: 'text', text: 'continue a tarefa' }]);
+  assert.equal(result.stopReason, 'end_turn');
+  assert.deepEqual(calls, [['session/set_config_option', 'auto'], ['session/set_config_option', 'default'], ['session/prompt', undefined]]);
+  assert.equal(updates[0]?.sessionUpdate, 'engine_notice');
+  assert.match(updates[0].text, /modo padrão/);
+});
+
+test('Antigravity não rebaixa uma solicitação de planejamento nem segue se ambos os modos falham', async () => {
+  const engine = new GeminiEngine({ log: silent });
+  const modes = [];
+  engine.setConfig = async (_id, mode) => {
+    modes.push(mode);
+    throw new Error('Auto mode is not available: it needs the OS terminal sandbox');
+  };
+  await assert.rejects(engine.setAutonomy('planejar', 'plan'), /Não consegui aplicar/);
+  assert.deepEqual(modes, ['plan']);
+  await assert.rejects(engine.setAutonomy('auto', 'auto'), /modo padrão falhou/);
+  assert.deepEqual(modes, ['plan', 'auto', 'default']);
+});
+
 test('contrato: run emite eventos com engine, reaproveita a sessão e reabre com resume quando muda a config', async () => {
   const log = [];
   const factory = fakeInstanceFactory(log);

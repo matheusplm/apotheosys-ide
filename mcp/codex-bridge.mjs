@@ -10,6 +10,8 @@ import codex from "../engines/codex.js";
 import agentTelemetry from "../lib/codex-agents.js";
 import { budgetFromEnv, budgetWatcher, threadContext, threadTotals } from "./lib/codex-budget.mjs";
 import { serve, runChild, resolveCwd, safeOption, delegationTimeout, delegationTimeLeft, MAX_TIMEOUT_S, accessLevel, validAddDirs, text, quotaError, conversationContext, executionEnvironment, CONTEXT_PARAM, ESCALATE_TAIL, ESCALATE_PARAM, escalationRequest, escalatedPrompt, prefixed, commitContext, capReply, recordUsage, contextWanted } from "./lib/server.mjs";
+import { TREE_PARAM } from './lib/delegation-tree.mjs';
+import { WRITE_PARAM } from './lib/agent-writes.mjs';
 
 const CODEX = process.env.CODEX_PATH || "codex";
 const DEFAULT_TIMEOUT_S = delegationTimeout(process.env.CODEX_TIMEOUT_S, 900);
@@ -90,6 +92,8 @@ const TOOLS = [
         },
         ...CONTEXT_PARAM,
         ...ESCALATE_PARAM,
+        ...TREE_PARAM,
+        ...WRITE_PARAM,
       },
       required: ["prompt"],
     },
@@ -123,7 +127,7 @@ async function askGpt(a, ctx) {
   if (prev) busySessions.add(prev.id);
   const argsFor = (resume) => {
     const args = ["exec", "--json", "--skip-git-repo-check", "-o", outFile];
-    if (modelPolicy.restricted(modelLimits, 'gpt')) args.push('-c', 'features.multi_agent=false', '-c', 'features.multi_agent_v2=false');
+    if (ctx.treeWorker || modelPolicy.restricted(modelLimits, 'gpt')) args.push('-c', 'features.multi_agent=false', '-c', 'features.multi_agent_v2=false');
     if (sandbox !== "full") args.push("-s", sandbox);
     if (model) args.push("-m", model);
     if (effort) args.push("-c", `model_reasoning_effort="${effort}"`);
@@ -139,7 +143,7 @@ async function askGpt(a, ctx) {
   const LADDER = (supported && supported.efforts && supported.efforts.length ? supported.efforts : ["minimal", "low", "medium", "high", "xhigh"]).filter((e) => e !== "max" && e !== "ultra");
   const at = LADDER.indexOf(effort || "medium");
   const nextEffort = a.escalar !== false && at >= 0 && at < LADDER.length - 1 ? LADDER[Math.max(at + 1, LADDER.indexOf("medium"))] : null;
-  const tail = (modelPolicy.restricted(modelLimits, 'gpt') ? modelPolicy.guidance(modelLimits, modelCatalog) :
+  const tail = ctx.treeWorker ? '' : (modelPolicy.restricted(modelLimits, 'gpt') ? modelPolicy.guidance(modelLimits, modelCatalog) :
     "\n\nSe este pacote contiver partes independentes e substanciais, divida com seus agentes GPT nativos (spawn_agent ou equivalente disponível), até 3 frentes com nomes, critérios de pronto e arquivos distintos. " +
     "Aguarde todos e consolide os resultados; não crie agentes para uma parte pequena. Prefira Luna para leitura delimitada, Sol para código, e Astra somente quando necessário; respeite os modelos disponíveis e a escolha explícita do usuário. " +
     "Quando a ferramenta exigir, use fork_turns=none para escolher outro modelo e mande só o pacote da parte. Agentes não devem relançar a tarefa inteira nem dividir recursivamente sem necessidade.") +
@@ -154,12 +158,12 @@ async function askGpt(a, ctx) {
     if (u) recordUsage({ engine: "gpt", model: (info && info.model) || model || "GPT (padrão do Codex)", input: Math.max(0, (u.input_tokens || 0) - (u.cached_input_tokens || 0)), cacheRead: u.cached_input_tokens, output: u.output_tokens });
   };
   try {
-    const environment = await executionEnvironment(cwd);
+    const environment = ctx.treeWorker ? '' : await executionEnvironment(cwd);
     const run = (resume, input, limits, timeoutMs) => {
       try { unlinkSync(outFile); } catch {}
       const w = budgetWatcher(limits || BUDGET);
       const file = process.env.APO_AGENT_EVENTS_FILE;
-      const tracker = file ? new agentTelemetry.CodexAgents({ env: process.env, requestPrompt: a._telemetryPrompt || a.prompt,
+      const tracker = file && !ctx.treeWorker ? new agentTelemetry.CodexAgents({ env: process.env, requestPrompt: a._telemetryPrompt || a.prompt,
         onUpdate: (update) => { try { appendFileSync(file, JSON.stringify(update) + "\n", { mode: 0o600 }); } catch {} },
       }) : null;
       if (tracker) tracker.start();
@@ -205,7 +209,7 @@ async function askGpt(a, ctx) {
     }
     const events = parseEvents(r.out);
     record(events.usage, events.threadId);
-    if (r.code === 0 && events.usage && events.threadId) {
+    if (!ctx.treeWorker && r.code === 0 && events.usage && events.threadId) {
       // sessão grande não é continuada: a próxima chamada começa limpa (mais barato que reenviar tudo)
       const c = threadContext(events.threadId);
       if (c && c > REUSE_MAX_CTX) sessions.delete(key);
@@ -218,7 +222,7 @@ async function askGpt(a, ctx) {
     last = last || events.message;
     if (r.code === 0 && last) {
       const out = last;
-      commitContext(key);
+      if (!ctx.treeWorker) commitContext(key);
       const esc = a.escalar !== false ? escalationRequest(out) : null;
       if (esc === null) return text((resumed ? "[continuei a sessão anterior com o GPT; use nova_conversa: true para uma tarefa nova]\n\n" : "") + capReply(out));
       const from = effort || "medium";
@@ -243,4 +247,4 @@ async function askGpt(a, ctx) {
   }
 }
 
-serve({ name: "codex-bridge", tools: TOOLS, maxConcurrent: 3, call: (name, args, ctx) => askGpt(args, ctx) });
+serve({ name: "codex-bridge", tools: TOOLS, maxConcurrent: 3, delegationTimeoutS: DEFAULT_TIMEOUT_S, call: (name, args, ctx) => askGpt(args, ctx) });

@@ -47,9 +47,7 @@ const KIND = {
 
 function kindOf(name) {
   if (KIND[name]) return KIND[name];
-  if (/^mcp__gemini__ask_gemini$/.test(name)) return 'gemini';
-  if (/^mcp__gpt__ask_gpt$/.test(name)) return 'gpt';
-  return 'other';
+  return /^mcp__(claude|gemini|gpt)__ask_\1$/.exec(name)?.[1] || 'other';
 }
 
 function titleOf(name, i) {
@@ -66,6 +64,7 @@ function titleOf(name, i) {
       return i.url || i.query || name;
     case 'agent':
       return (i.subagent_type ? i.subagent_type + ': ' : '') + (i.description || '');
+    case 'claude':
     case 'gemini':
     case 'gpt':
       return String(i.prompt || '').replace(/\s+/g, ' ').slice(0, 100);
@@ -365,7 +364,7 @@ class ClaudeEngine {
         if (b.name === 'SubagentHandback') continue;
         const subKind = kindOf(b.name);
         const subIn = b.input || {};
-        if (subKind === 'agent' || /^mcp__(gemini|gpt)__ask_/.test(b.name)) {
+        if (/^(agent|claude|gemini|gpt)$/.test(subKind)) {
           this.nestedAgents.add(b.id);
           this.emit({ sessionUpdate: 'tool_call', toolCallId: b.id, name: b.name, title: titleOf(b.name, subIn),
             kind: subKind, status: 'in_progress', rawInput: subIn, nativeParentId: parent });

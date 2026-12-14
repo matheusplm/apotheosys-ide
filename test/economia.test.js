@@ -234,5 +234,5 @@ test('orquestrador: com uma IA ajudante só, no máximo 2 frentes e sem relança
   assert.match(p, /no máximo 2 frentes/);
   assert.match(p, /não relance a mesma tarefa inteira/);
   const many = orchestratorPrompt({ cwd: '/p', lead: 'gpt', helpers: { claude: true, gemini: true }, access: { level: 'auto' }, repoMap: { sizeTier: 'large' } });
-  assert.match(many, /2 a 4 frentes/);
+  assert.match(many, /comece com 2 a 3 frentes/);
 });

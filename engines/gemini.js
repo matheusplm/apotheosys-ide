@@ -9,6 +9,7 @@ const CANCEL_GRACE_MS = 10000;
 const KILL_TIMEOUT_MS = 90000;
 const LATE = Symbol('late');
 const MODE = { perguntar: 'default', auto: 'auto', planejar: 'plan' };
+const AUTO_UNAVAILABLE = /auto mode is not available/i;
 const AUTONOMY_MODE_KEY = { planejar: 'plan', perguntar: 'ask', auto: 'auto' };
 
 const MODE_MATCH = {
@@ -198,6 +199,10 @@ class GeminiEngine {
     if (this.busy) throw new Error('Já tem uma resposta em andamento');
     this.busy = true;
     try {
+      if (this.autonomyNotice) {
+        this.opts.onUpdate({ sessionUpdate: 'engine_notice', text: this.autonomyNotice });
+        this.autonomyNotice = null;
+      }
       const notes = [];
       const hadFirstNote = !!this.firstNote;
       const sendAutonomy = this.opts.autonomy && this.opts.autonomy !== this.lastSentAutonomy ? this.opts.autonomy : null;
@@ -271,13 +276,29 @@ class GeminiEngine {
     try {
       await this.applyAutonomy(autonomy);
     } catch (e) {
-      if (restrictive) throw new Error(`Não consegui aplicar o modo "${autonomy}" no ${this.kind}: ${e.message}`);
+      if (restrictive || e.code === 'AGY_AUTO_UNAVAILABLE') throw new Error(`Não consegui aplicar o modo "${autonomy}" no ${this.kind}: ${e.message}`);
       this.opts.log(`[${this.kind}] autonomia: ${e.message}\n`);
     }
   }
 
   async applyAutonomy(autonomy) {
-    if (this.kind === 'gemini') return this.setConfig('mode', this.opts.mode || MODE[autonomy] || 'default');
+    if (this.kind === 'gemini') {
+      const mode = this.opts.mode || MODE[autonomy] || 'default';
+      try {
+        await this.setConfig('mode', mode);
+      } catch (error) {
+        if (mode !== 'auto' || !AUTO_UNAVAILABLE.test(error.message)) throw error;
+        try {
+          await this.setConfig('mode', 'default');
+        } catch (fallback) {
+          const failure = new Error(`o modo automático não está disponível e o modo padrão falhou (${fallback.message})`, { cause: fallback });
+          failure.code = 'AGY_AUTO_UNAVAILABLE';
+          throw failure;
+        }
+        this.autonomyNotice = 'O Antigravity usou o modo padrão porque o modo automático não está disponível neste computador. As permissões continuam sendo tratadas pela IDE.';
+      }
+      return;
+    }
     const modeKey = this.opts.mode || AUTONOMY_MODE_KEY[autonomy] || 'ask';
     const want = MODE_MATCH[modeKey] || MODE_MATCH.ask;
     const list =

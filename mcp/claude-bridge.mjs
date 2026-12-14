@@ -1,6 +1,9 @@
 import { serve, runChild, resolveCwd, safeOption, delegationTimeout, delegationTimeLeft, MAX_TIMEOUT_S, accessLevel, validAddDirs, text, quotaError, conversationContext, executionEnvironment, CONTEXT_PARAM, ESCALATE_TAIL, ESCALATE_PARAM, escalationRequest, nextRung, escalatedPrompt, prefixed, commitContext, capReply, recordUsage, contextWanted, CLI_RESTRICT } from "./lib/server.mjs";
+import { TREE_PARAM } from './lib/delegation-tree.mjs';
+import { WRITE_PARAM } from './lib/agent-writes.mjs';
 
 import modelPolicy from '../lib/model-policy.js';
+import limits from '../limits.js';
 const { policy: modelLimits, catalog: modelCatalog } = modelPolicy.fromEnv();
 const allowedModels = modelPolicy.filterChoices(modelCatalog.filter(c => c.value.startsWith('claude:')), modelLimits, 'claude');
 const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -12,7 +15,10 @@ const DEFAULT_TIMEOUT_S = delegationTimeout(process.env.CLAUDE_TIMEOUT_S, 900);
 const MODELS = /^(opus|sonnet|haiku|fable|claude-[\w.-]+)$/i;
 // depois de bater o limite, não tenta de novo até a hora de voltar (evita turnos perdidos)
 const LIMIT_LOCK_MS = 30 * 60 * 1000;
+const QUOTA_THRESHOLD = Math.max(0.5, Math.min(1, Number(process.env.APO_QUOTA_THRESHOLD) || 0.95));
 let limitUntil = 0;
+let limitProtection = '';
+const activeQuotaStops = new Set();
 
 const LIMIT = /usage limit|rate.?limit|limit (reached|exceeded)|reached your|hit your (usage |rate )?limit|quota (exceeded|exhausted|reached)|exceeded (your |the )?(current )?quota|(usage|credits?) exhausted|resource_exhausted|(status|http|error|code)\W{0,3}429|429 too many|too many requests|out of (credits|usage)/i;
 
@@ -32,16 +38,32 @@ function reusable(key, wantNew) {
   return c;
 }
 
-// --output-format json: { type: "result", result, session_id, is_error }
 function parseResult(raw) {
-  const s = String(raw || "").trim();
-  const start = s.indexOf("{");
-  if (start < 0) return null;
-  try {
-    const j = JSON.parse(s.slice(start));
-    return j && typeof j === "object" && ("result" in j || "session_id" in j) ? j : null;
-  } catch {
-    return null;
+  for (const line of String(raw || '').trim().split(/\r?\n/).reverse()) {
+    if (!line.startsWith('{')) continue;
+    try {
+      const event = JSON.parse(line);
+      if (event.type === 'result' || typeof event.result === 'string') return event;
+    } catch {}
+  }
+  return null;
+}
+
+function quotaNotice(event) {
+  if (event.type !== 'rate_limit_event') return;
+  const info = event.rate_limit_info || {};
+  const windows = info.unifiedWindows || { [info.rateLimitType || '']: info };
+  const now = Date.now();
+  for (const [key, window] of Object.entries(windows)) {
+    const used = Number(window?.utilization);
+    if (!key || limits.MODEL_WINDOW.test(key) || !Number.isFinite(used) || used < QUOTA_THRESHOLD || used > 1) continue;
+    const resetAt = Number(window.resetsAt) * 1000;
+    if (resetAt && resetAt <= now) continue;
+    const label = /5|five|sess/i.test(key) ? 'janela de 5h' : 'janela semanal';
+    limitUntil = resetAt || now + LIMIT_LOCK_MS;
+    limitProtection = `O Claude chegou a ${Math.round(used * 100)}% da ${label}. A frente foi encerrada no limite configurado. Os arquivos já salvos foram preservados.`;
+    for (const stop of activeQuotaStops) stop(limitProtection);
+    return;
   }
 }
 
@@ -68,6 +90,8 @@ const TOOLS = [
         },
         ...CONTEXT_PARAM,
         ...ESCALATE_PARAM,
+        ...TREE_PARAM,
+        ...WRITE_PARAM,
         timeout_seconds: { type: "number", description: `Limite em segundos. Padrão: ${DEFAULT_TIMEOUT_S}. Máximo: ${MAX_TIMEOUT_S}, sujeito ao orçamento do chat.` },
       },
       required: ["prompt"],
@@ -79,6 +103,7 @@ async function askClaude(a, ctx) {
   if (!a.prompt || typeof a.prompt !== "string") return text("Falta o 'prompt'.", true);
   const cwd = resolveCwd(a.cwd);
   if (Date.now() < limitUntil) {
+    if (limitProtection) return quotaError(limitProtection, 'claude', limitUntil, true);
     const mins = Math.ceil((limitUntil - Date.now()) / 60000);
     return quotaError(`LIMITE: o Claude atingiu o limite de uso da conta há pouco (tento de novo em ~${mins} min). Delegue esta parte para outra IA conectada.`, 'claude', limitUntil);
   }
@@ -108,10 +133,10 @@ async function askClaude(a, ctx) {
   // escalonamento: o modelo maior continua a MESMA sessão (já tem o que o anterior leu)
   const prev = a._resumeId ? { id: a._resumeId, turns: 1 } : reusable(key, a.nova_conversa === true);
   const argsFor = (resume) => {
-    const args = ["-p", "--output-format", "json", "--model", model, "--permission-mode", permission];
-    if (CLI_RESTRICT) args.push("--strict-mcp-config", "--disable-slash-commands", "--tools", tools);
+    const args = ["-p", "--output-format", "stream-json", "--verbose", "--model", model, "--permission-mode", permission];
+    if (ctx.treeWorker || CLI_RESTRICT) args.push("--strict-mcp-config", "--disable-slash-commands", "--tools", ctx.treeWorker ? "Read,Glob,Grep" : tools);
     if (effort) args.push('--effort', effort);
-    if (modelPolicy.restricted(modelLimits, 'claude')) args.push('--disallowedTools', 'Agent,Task,TeamCreate');
+    if (ctx.treeWorker || modelPolicy.restricted(modelLimits, 'claude')) args.push('--disallowedTools', 'Agent,Task,TeamCreate');
     if (resume) args.push("--resume", resume);
     validAddDirs().forEach((d) => args.push("--add-dir", d));
     if (agent) args.push("--agent", agent);
@@ -120,46 +145,72 @@ async function askClaude(a, ctx) {
     return args;
   };
   const canEscalate = a.escalar !== false && !!nextRung(CLAUDE_LADDER, model.toLowerCase());
-  const tail =
+  const tail = ctx.treeWorker ? '' :
     "\n\nO pacote acima é o ponto de partida: leia e investigue o que mais precisar no projeto para fazer bem feito. " +
     (modelPolicy.restricted(modelLimits, 'claude') ? 'Execute somente este pacote, sem subagentes nativos. Devolva pendências específicas para o orquestrador dividir pelas pontes validadas.' : "Se a tarefa tiver frentes grandes e independentes, use a ferramenta Task para criar subagentes.") +
     (canEscalate ? ESCALATE_TAIL : "") +
     "\n\nNo final, responda só neste formato curto: RESUMO (até 5 linhas) · ARQUIVOS alterados · PENDÊNCIAS.";
   const note = a.mode === "edit" && !editing ? "\n\n[O usuário não liberou edição agora: só leia e proponha.]" : "";
-  const environment = await executionEnvironment(cwd);
+  const environment = ctx.treeWorker ? '' : await executionEnvironment(cwd);
   ctx.progress(prev ? "Claude trabalhando (continuando a sessão)" : "Claude trabalhando");
-  const run = (resume) =>
-    runChild(CLAUDE, argsFor(resume), {
-      cwd,
-      env: modelPolicy.restricted(modelLimits, 'claude') ? { CLAUDE_CODE_EFFORT_LEVEL: effort || '' } : undefined,
-      input: (a._resumeId ? "" : conversationContext(key, { fresh: !resume, enabled: contextWanted(a) })) + a.prompt + environment + note + tail,
-      timeoutMs: Math.max(1, timeLeft()),
-      ctx,
-    });
+  const run = async (resume) => {
+    if (limitProtection && Date.now() < limitUntil) return { budget: limitProtection };
+    let stopQuota;
+    let pending = '';
+    try {
+      return await runChild(CLAUDE, argsFor(resume), {
+        cwd,
+        env: modelPolicy.restricted(modelLimits, 'claude') ? { CLAUDE_CODE_EFFORT_LEVEL: effort || '' } : undefined,
+        input: (a._resumeId ? "" : conversationContext(key, { fresh: !resume, enabled: contextWanted(a) })) + a.prompt + environment + note + tail,
+        timeoutMs: Math.max(1, timeLeft()),
+        ctx,
+        onStdout(chunk, stop) {
+          if (!stopQuota) {
+            stopQuota = stop;
+            activeQuotaStops.add(stop);
+          }
+          if (limitProtection && Date.now() < limitUntil) {
+            stop(limitProtection);
+            return;
+          }
+          const lines = (pending + chunk).split('\n');
+          pending = lines.pop().slice(-128000);
+          for (const line of lines) {
+            if (!line.includes('rate_limit_event')) continue;
+            try { quotaNotice(JSON.parse(line)); } catch {}
+            if (limitProtection && Date.now() < limitUntil) return;
+          }
+        },
+      });
+    } finally {
+      if (stopQuota) activeQuotaStops.delete(stopQuota);
+    }
+  };
   let r = await run(prev && prev.id);
   let resumed = !!prev;
   // sessão antiga sumiu ("No conversation found"): recomeça uma vez do zero em vez de falhar
-  if (prev && timeLeft() >= 1000 && !r.cancelled && !r.timedOut && !r.spawnError && r.code !== 0 && !LIMIT.test(r.err + r.out)) {
+  if (prev && timeLeft() >= 1000 && !r.budget && !r.cancelled && !r.timedOut && !r.spawnError && r.code !== 0 && !LIMIT.test(r.err + r.out)) {
     sessions.delete(key);
     resumed = false;
     r = await run(null);
   }
+  if (r.budget) return quotaError(r.budget, 'claude', limitUntil, true);
   if (r.cancelled) return text("Cancelado.", true);
-  if (r.timedOut) return text(`Tempo esgotado (${timeout}s).\n${r.out}`.trim(), true);
+  if (r.timedOut) return text(`Tempo esgotado (${timeout}s). Os arquivos já salvos foram preservados.`, true);
   if (r.spawnError) return text(`Falha ao iniciar o Claude (${CLAUDE}): ${r.err}`, true);
   const json = parseResult(r.out);
   if (json && json.usage) {
     const u = json.usage;
     recordUsage({ engine: "claude", model: Object.keys(json.modelUsage || {})[0] || model, input: u.input_tokens, output: u.output_tokens, cacheRead: u.cache_read_input_tokens, cacheWrite: u.cache_creation_input_tokens, costUsd: json.total_cost_usd });
   }
-  if (json && json.session_id && /^[\w-]{8,80}$/.test(String(json.session_id))) {
+  if (!ctx.treeWorker && json && json.session_id && /^[\w-]{8,80}$/.test(String(json.session_id))) {
     sessions.set(key, { id: String(json.session_id), at: Date.now(), turns: resumed && prev ? prev.turns + 1 : 1 });
   }
   // sem JSON (versão antiga do claude ou saída inesperada) usa o texto cru
-  const out = (json ? String(json.result || "") : r.out).trim();
+  const out = (json ? String(json.result || "") : r.out.trimStart().startsWith('{') ? '' : r.out).trim();
   const failed = json ? json.is_error === true : false;
   if (r.code === 0 && out && !failed) {
-    commitContext(key);
+    if (!ctx.treeWorker) commitContext(key);
     const esc = a.escalar !== false ? escalationRequest(out) : null;
     if (esc !== null) {
       const next = nextRung(CLAUDE_LADDER, model.toLowerCase());
@@ -184,7 +235,8 @@ async function askClaude(a, ctx) {
   const failure = `Claude saiu com código ${r.code}.\n${out}\n${r.err.trim().slice(-2000)}`.trim();
   if (!LIMIT.test(r.err + out)) return text(failure, true);
   limitUntil = Date.now() + LIMIT_LOCK_MS;
+  limitProtection = '';
   return quotaError(`${failure}\n\nLIMITE: o Claude atingiu o limite de uso da conta. Delegue esta parte para outra IA conectada.`, 'claude', limitUntil);
 }
 
-serve({ name: "claude-bridge", tools: TOOLS, maxConcurrent: 3, call: (name, args, ctx) => askClaude(args, ctx) });
+serve({ name: "claude-bridge", tools: TOOLS, maxConcurrent: 3, delegationTimeoutS: DEFAULT_TIMEOUT_S, call: (name, args, ctx) => askClaude(args, ctx) });

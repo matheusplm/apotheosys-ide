@@ -116,6 +116,11 @@ test('CheckpointStore noteFile ignora caminhos fora de cwd e respeita MAX_FILE_B
     const fin = await store.finalize(cp.id, workDir);
     assert.equal(fin.ok, true);
     assert.equal(fin.changedCount, 0);
+    assert.deepEqual(fin.reviewOnly, [{ path: 'grande.bin', action: 'modified', canUndo: false }]);
+    const large = store.review(cp.id, workDir, 'grande.bin');
+    assert.equal(large.before.state, 'unavailable');
+    assert.equal(large.after.current, true);
+    assert.equal(large.after.buf.length, 2 * 1024 * 1024 + 69);
   } finally {
     fs.rmSync(storage, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

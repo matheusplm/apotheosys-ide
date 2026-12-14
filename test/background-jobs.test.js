@@ -20,9 +20,15 @@ function fakeClaude(dir) {
       "process.stdin.on('data', (d) => (input += d)).on('end', () => {",
       "  const ms = Number((/demora:(\\d+)/.exec(input) || [])[1] || 0);",
       "  const quota = input.includes('simular-sem-cota');",
+      "  const used = input.includes('simular-margem');",
+      "  const opus = input.includes('simular-so-opus');",
+      "  if (used || opus) process.stdout.write(JSON.stringify({type:'rate_limit_event', rate_limit_info:{rateLimitType: opus ? 'seven_day_opus' : 'five_hour', utilization: 0.95, resetsAt: Math.ceil(Date.now()/1000)+600}})+'\\n');",
+      "  const scope = (/^Escopo: (.+)$/m.exec(input) || [])[1];",
+      "  const children = scope === 'assets' ? ['assets/sprites', 'assets/sounds'] : scope === 'assets/sprites' ? ['assets/sprites/a', 'assets/sprites/b'] : [];",
+      "  const report = scope ? JSON.stringify({ resultado: 'Conferido ' + scope, frentes: children.map(s => ({ titulo: s, escopo: s, objetivo: 'Checar referências' })) }) : 'RESUMO: pronto depois de ' + ms;",
       "  setTimeout(() => {",
       "    require('fs').appendFileSync(process.env.FAKE_LOG, 'terminou ' + ms + '\\n');",
-      "    process.stdout.write(JSON.stringify({ type: 'result', result: quota ? 'You have hit your usage limit' : 'RESUMO: pronto depois de ' + ms, session_id: 'sess-bg-00001', is_error: quota }));",
+      "    process.stdout.write(JSON.stringify({ type: 'result', result: quota ? 'You have hit your usage limit' : report, session_id: 'sess-bg-00001', is_error: quota }));",
       "  }, ms);",
       "});",
     ].join('\n')
@@ -69,6 +75,11 @@ function session(env) {
       child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
     });
   return {
+    cancelStatusRequest(tarefa) {
+      const id = ++seq;
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'ask_status', arguments: { tarefa } } }) + '\n');
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id } }) + '\n');
+    },
     tools: async () => (await rpc('tools/list', {})).result.tools.map((t) => t.name),
     call: async (name, args) => {
       const r = (await rpc('tools/call', { name, arguments: args })).result;
@@ -83,11 +94,74 @@ function setup() {
   const log = path.join(dir, 'log.txt');
   const events = path.join(dir, 'agents.jsonl');
   fs.writeFileSync(log, '');
-  const env = { CLAUDE_PATH: fakeClaude(dir), APO_CWD: dir, APO_ACCESS: 'full', FAKE_LOG: log, APO_CONTEXT_FILE: '', APO_CALL_DEADLINE_S: '5', APO_DELEGATION_EVENTS_FILE: events };
+  const env = { CLAUDE_PATH: fakeClaude(dir), APO_CWD: dir, APO_ACCESS: 'full', FAKE_LOG: log, APO_CONTEXT_FILE: '', APO_CALL_DEADLINE_S: '5', APO_DELEGATION_EVENTS_FILE: events, APO_AGENT_WRITES_DIR: path.join(dir, 'reservas') };
   return { dir, log, env, events };
 }
 
-test('ask_*: passou do prazo de quem chama, segue em segundo plano e ask_status entrega o resultado', async () => {
+test('a árvore cruza três níveis e entrega um só relatório', async () => {
+  const { dir, env, events } = setup();
+  const s = session({ ...env, APO_CALL_DEADLINE_S: '0' });
+  try {
+    const result = await s.call('ask_claude', { prompt: 'Valide os recursos e ferramentas', cwd: dir, frentes: [
+      { titulo: 'Recursos', escopo: 'assets', objetivo: 'Valide as referências' },
+      { titulo: 'Ferramentas', escopo: 'tools', objetivo: 'Valide os pontos de entrada' },
+    ] });
+    assert.equal(result.isError, false);
+    assert.match(result.text, /6 frentes · 0 com falha/);
+    assert.match(result.text, /1\.1\.1 .*Conferido assets\/sprites\/a/);
+    assert.match(result.text, /2 Ferramentas .*Conferido tools/);
+    const timeline = fs.readFileSync(events, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    const root = timeline[0];
+    const leaf = timeline.find(e => e.id === root.id + '/1.1.1' && e.status === 'completed');
+    assert.equal(leaf.parentJob, root.id + '/1.1');
+    assert.equal(timeline.at(-1).status, 'delivered');
+    assert.equal(timeline.at(-1).id, root.id);
+  } finally {
+    s.close();
+  }
+});
+
+test('a árvore que se desprende mantém as frentes e ask_status recolhe a entrega consolidada', async () => {
+  const { dir, env } = setup();
+  const s = session(env);
+  try {
+    const initial = await s.call('ask_claude', { prompt: 'Valide os dois escopos', cwd: dir, frentes: [
+      { titulo: 'Dados', escopo: 'dados', objetivo: 'Checar formatos demora:5600' },
+      { titulo: 'Ferramentas', escopo: 'tools', objetivo: 'Checar pontos de entrada' },
+    ] });
+    const handle = /TAREFA EM SEGUNDO PLANO: ([^\]]+)/.exec(initial.text);
+    assert.ok(handle, initial.text);
+    const result = await s.call('ask_status', { tarefa: handle[1] });
+    assert.equal(result.isError, false);
+    assert.match(result.text, /Conferido dados/);
+    assert.match(result.text, /Conferido tools/);
+  } finally {
+    s.close();
+  }
+});
+
+test('uma árvore enfileirada vence no prazo sem deixar agentes aparecerem depois', async () => {
+  const { dir, env, events, log } = setup();
+  const s = session({ ...env, APO_CALL_DEADLINE_S: '0' });
+  try {
+    const ocupados = [0, 1, 2].map(() => s.call('ask_claude', { prompt: 'demora:11500', cwd: dir, nova_conversa: true }));
+    const result = await s.call('ask_claude', { prompt: 'Revisar o projeto', timeout_seconds: 10, cwd: dir, frentes: [
+      { titulo: 'Dados', escopo: 'dados', objetivo: 'Checar formatos' },
+      { titulo: 'Ferramentas', escopo: 'tools', objetivo: 'Checar pontos de entrada' },
+    ] });
+    assert.equal(result.isError, true);
+    assert.match(result.text, /2 com falha/);
+    assert.match(result.text, /ficou na fila até o prazo/);
+    await Promise.all(ocupados);
+    assert.doesNotMatch(fs.readFileSync(log, 'utf8'), /terminou 0/);
+    const timeline = fs.readFileSync(events, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(timeline.filter(event => event.parentJob && event.status === 'in_progress').length, 0);
+  } finally {
+    s.close();
+  }
+});
+
+test('ask_status entrega uma só vez mesmo com consultas simultâneas e canceladas', async () => {
   const { dir, env, events } = setup();
   const timeline = () => fs.readFileSync(events, 'utf8').trim().split('\n').map((event) => JSON.parse(event));
   const s = session(env);
@@ -98,25 +172,29 @@ test('ask_*: passou do prazo de quem chama, segue em segundo plano e ask_status 
     assert.match(fast.text, /RESUMO: pronto depois de 0/);
 
     const t0 = Date.now();
-    const slow = await s.call('ask_claude', { prompt: 'demora:9000', cwd: dir, nova_conversa: true });
+    const slow = await s.call('ask_claude', { prompt: 'demora:9000', cwd: dir, mode: 'edit', nova_conversa: true });
     assert.ok(Date.now() - t0 < 8500, 'a chamada tem que voltar no prazo, não no fim da tarefa');
     assert.equal(slow.isError, false);
     const id = /TAREFA EM SEGUNDO PLANO: (\S+)\]/.exec(slow.text)[1];
     assert.match(slow.text, /NÃO foi interrompido/);
-    assert.deepEqual(timeline().map((e) => e.status), ['in_progress']);
+    const started = timeline().filter(e => e.title === 'demora:9000');
+    assert.equal(started[0].managed, true);
+    assert.equal(started[0].detached, false);
+    assert.equal(started.at(-1).detached, true);
+    assert.ok(started.every(e => e.status === 'in_progress'));
 
-    let r;
-    for (let i = 0; i < 10; i++) {
-      r = await s.call('ask_status', { tarefa: id });
-      if (!/AINDA RODANDO/.test(r.text)) break;
-    }
+    s.cancelStatusRequest(id);
+    const replies = await Promise.all([s.call('ask_status', { tarefa: id }), s.call('ask_status', { tarefa: id })]);
+    const r = replies.find(reply => !reply.isError);
+    assert.ok(r);
+    assert.equal(replies.filter(reply => reply.isError).length, 1);
     assert.match(r.text, new RegExp(`^\\[tarefa ${id} terminou em \\d+s\\]`));
     assert.match(r.text, /RESUMO: pronto depois de 9000/);
-    const history = timeline();
-    assert.deepEqual(history.map((e) => e.status), ['in_progress', 'completed', 'delivered']);
+    const history = timeline().filter(e => e.title === 'demora:9000');
+    assert.deepEqual(history.slice(-2).map(e => e.status), ['completed', 'delivered']);
     assert.ok(history[0].deadlineAt > history[0].startedAt);
     assert.equal(new Set(history.map((e) => e.id)).size, 1);
-    assert.match(history[1].result, /RESUMO: pronto depois de 9000/);
+    assert.match(history.at(-2).result, /RESUMO: pronto depois de 9000/);
     // entregue uma vez só
     assert.equal((await s.call('ask_status', { tarefa: id })).isError, true);
   } finally {
@@ -125,6 +203,54 @@ test('ask_*: passou do prazo de quem chama, segue em segundo plano e ask_status 
       fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     } catch {}
   }
+});
+
+test('duas pontes esperam por uma edição sobreposta e deixam outra área avançar', async () => {
+  const { dir, env, events } = setup();
+  const { reserveAgentWrites, writeScopes } = await import('../mcp/lib/agent-writes.mjs');
+  const owner = await reserveAgentWrites(env.APO_AGENT_WRITES_DIR, writeScopes(dir, ['lib/game']), {
+    deadline: Date.now() + 10000, signal: new AbortController().signal, onWait() {},
+  });
+  assert.ok(owner);
+  const editEnv = { ...env, APO_CALL_DEADLINE_S: '0' };
+  const first = session(editEnv);
+  const second = session(editEnv);
+  try {
+    const overlap = first.call('ask_claude', { prompt: 'Refatorar controller', cwd: dir, mode: 'edit', arquivos: ['lib/game/controller.dart'], timeout_seconds: 15 });
+    const timeline = () => fs.existsSync(events) ? fs.readFileSync(events, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
+    const waiting = () => timeline().filter(event => event.title === 'Refatorar controller');
+    const until = Date.now() + 5000;
+    while (!waiting().some(event => /mesmos arquivos/.test(event.activity)) && Date.now() < until) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.ok(waiting().some(event => /mesmos arquivos/.test(event.activity)));
+    const independent = await second.call('ask_claude', { prompt: 'Editar sprites', cwd: dir, mode: 'edit', arquivos: ['assets/sprites'], timeout_seconds: 15 });
+    assert.equal(independent.isError, false);
+    assert.ok(waiting().every(event => event.status === 'in_progress'));
+    owner();
+    assert.equal((await overlap).isError, false);
+    assert.ok(timeline().some(event => event.title === 'Refatorar controller' && event.status === 'completed'));
+  } finally {
+    owner();
+    first.close();
+    second.close();
+  }
+});
+
+test('a reserva reconhece caminhos reais e recusa escopos que saem do projeto', async () => {
+  const { dir } = setup();
+  const { writeScopes } = await import('../mcp/lib/agent-writes.mjs');
+  const project = path.join(dir, 'project');
+  const real = path.join(project, 'lib');
+  const other = path.join(dir, 'other');
+  fs.mkdirSync(real, { recursive: true });
+  fs.mkdirSync(other);
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  fs.symlinkSync(real, path.join(project, 'alias'), linkType);
+  fs.symlinkSync(other, path.join(project, 'outside'), linkType);
+  assert.deepEqual(writeScopes(project, ['alias/novo.dart']), writeScopes(project, ['lib/novo.dart']));
+  assert.throws(() => writeScopes(project, ['outside/novo.dart']), /dentro de cwd/);
+  assert.throws(() => writeScopes(project, ['../other']), /caminhos relativos/);
 });
 
 test('a ponte em segundo plano publica a falha de cota mesmo sem solicitarem o resultado', async () => {
@@ -148,11 +274,31 @@ test('a ponte em segundo plano publica a falha de cota mesmo sem solicitarem o r
   }
 });
 
-test('ask_status cancelar interrompe o agente; sem o prazo configurado nada muda', async () => {
-  const { dir, log, env } = setup();
+test('ponte Claude encerra o agente na margem em tempo real e poupa chamadas seguintes', async () => {
+  const { dir, log, env, events } = setup();
+  const s = session({ ...env, APO_QUOTA_THRESHOLD: '0.95' });
+  try {
+    const available = await s.call('ask_claude', { prompt: 'simular-so-opus demora:5', cwd: dir });
+    assert.match(available.text, /RESUMO: pronto/);
+    const protectedJob = await s.call('ask_claude', { prompt: 'simular-margem demora:8000', cwd: dir, nova_conversa: true });
+    assert.match(protectedJob.text, /95% da janela de 5h/);
+    const next = await s.call('ask_claude', { prompt: 'trabalho seguinte demora:10', cwd: dir });
+    assert.match(next.text, /95% da janela de 5h/);
+    assert.doesNotMatch(fs.readFileSync(log, 'utf8'), /terminou (10|8000)\b/);
+    const failure = fs.readFileSync(events, 'utf8').trim().split('\n').map(line => JSON.parse(line)).find(event => event.quota?.protection);
+    assert.equal(failure?.quota?.key, 'claude');
+    assert.ok(failure?.quota?.resetAt > Date.now() / 1000);
+  } finally {
+    s.close();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test('ask_status cancela a edição e a entrega síncrona também fecha a telemetria', async () => {
+  const { dir, log, env, events } = setup();
   const s = session(env);
   try {
-    const slow = await s.call('ask_claude', { prompt: 'demora:11000', cwd: dir, nova_conversa: true });
+    const slow = await s.call('ask_claude', { prompt: 'demora:11000', cwd: dir, mode: 'edit', nova_conversa: true });
     const id = /TAREFA EM SEGUNDO PLANO: (\S+)\]/.exec(slow.text)[1];
     assert.match((await s.call('ask_status', {})).text, new RegExp(`${id} · ask_claude · rodando há`));
     assert.match((await s.call('ask_status', { tarefa: id, cancelar: true })).text, /cancelada/);
@@ -164,8 +310,14 @@ test('ask_status cancelar interrompe o agente; sem o prazo configurado nada muda
   const plain = session({ ...env, APO_CALL_DEADLINE_S: '' });
   try {
     assert.ok(!(await plain.tools()).includes('ask_status'));
-    const r = await plain.call('ask_claude', { prompt: 'demora:1500', cwd: dir, nova_conversa: true });
+    const r = await plain.call('ask_claude', { prompt: 'demora:1500', cwd: dir, mode: 'edit', nova_conversa: true });
     assert.match(r.text, /RESUMO: pronto depois de 1500/);
+    const timeline = fs.readFileSync(events, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    const sync = timeline.filter(e => e.title === 'demora:1500');
+    assert.equal(sync[0].managed, true);
+    assert.ok(sync.every(e => !e.detached));
+    assert.deepEqual(sync.slice(-2).map(e => e.status), ['completed', 'delivered']);
+    assert.ok(timeline.some(e => e.title === 'demora:11000' && e.status === 'cancelled'));
   } finally {
     plain.close();
     try {

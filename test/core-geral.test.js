@@ -1585,6 +1585,62 @@ test('interrompe o turno quando a chamada fica na preparação e o prompt nunca 
   assert.ok(posts.some(m => m.type === 'note' && /a espera foi encerrada/i.test(m.text)));
 });
 
+test('turno sem subagentes avisa após um minuto e encerra se a IA ficar sem sinal', async () => {
+  const { p, engine, posts } = providerWithRunningAgents();
+  p.agySubs = [];
+  p.agentLog.clear();
+  p.turnAgentIds.clear();
+  const result = p.watchAgentOperation(engine, () => new Promise(() => {}));
+  const stopped = assert.rejects(result, /10 minutos sem enviar sinal/);
+  const started = p.agentOperation.startedAt;
+  p.auditAgentProgress(started + 60000);
+  p.auditAgentProgress(started + 70000);
+  assert.equal(posts.filter(m => m.type === 'note' && /1 min sem uma resposta/.test(m.text)).length, 1);
+  p.auditAgentProgress(started + 10 * 60000);
+  await stopped;
+  assert.equal(p.engine, null);
+});
+
+test('atividade interna com sinal recente não prolonga o turno indefinidamente sem resposta', async () => {
+  const { p, engine, posts } = providerWithRunningAgents();
+  p.agySubs = [];
+  p.agentLog.clear();
+  p.turnAgentIds.clear();
+  const result = p.watchAgentOperation(engine, () => new Promise(() => {}));
+  const stopped = assert.rejects(result, /30 minutos sem uma resposta/);
+  const operation = p.agentOperation;
+  const deadline = operation.startedAt + 30 * 60000;
+  operation.lastActivityAt = deadline - 1000;
+  p.auditAgentProgress(deadline - 1000);
+  assert.equal(p.engine, engine);
+  p.auditAgentProgress(deadline);
+  await stopped;
+  assert.equal(p.engine, null);
+  assert.ok(posts.some(m => m.type === 'note' && /arquivos já salvos/.test(m.text)));
+});
+
+test('cota recente da IA em uso encerra o turno no limite configurado e preserva os arquivos', async () => {
+  const { p, engine, posts } = providerWithRunningAgents();
+  p.agySubs = [];
+  p.agentLog.clear();
+  p.turnAgentIds.clear();
+  engine.kind = 'claude';
+  p.limitsConfig = () => ({ threshold: 0.95 });
+  const result = p.watchAgentOperation(engine, () => new Promise(() => {}));
+  const stopped = assert.rejects(result, /95% da janela de 5h/);
+  const operation = p.agentOperation;
+  const now = operation.startedAt + 30000;
+  p.subUsage = { claude: { ok: true, at: operation.startedAt - 1, windows: [{ key: 'five_hour', utilization: 0.99 }] } };
+  p.auditAgentProgress(now);
+  assert.equal(p.engine, engine);
+  assert.equal(p.auditTurnQuota(operation, now, { seven_day_opus: { utilization: 1 } }), false);
+  p.subUsage.claude = { ok: true, at: now, windows: [{ key: 'five_hour', utilization: 0.95 }] };
+  p.auditAgentProgress(now);
+  await stopped;
+  assert.equal(p.engine, null);
+  assert.ok(posts.some(m => m.type === 'note' && /95%.*arquivos já salvos/.test(m.text)));
+});
+
 test('a espera tem prazo mesmo com sinais novos ou quando a ordem de parar fica pendente', async () => {
   const { p, engine, prompts } = providerWithRunningAgents();
   p.agySubs = [];
@@ -1684,6 +1740,35 @@ test('resultado em segundo plano que o líder não buscou chega à síntese', as
   assert.equal((await finishing).stopReason, 'end_turn');
   assert.equal(prompts.length, 1);
   assert.match(prompts[0], /O caso de teste passou\./);
+});
+
+test('árvore liga as frentes ao pai e injeta apenas o relatório consolidado na síntese', async () => {
+  const { p, engine, prompts } = providerWithRunningAgents();
+  p.agySubs = [];
+  p.agentLog.clear();
+  const updates = [];
+  p.onUpdate = (source, update) => {
+    updates.push(update);
+    p.recordAgent(update);
+  };
+  p.recordAgent({ toolCallId: 'mcp-real', kind: 'claude', status: 'in_progress', nativePromptKey: 'pedido' });
+  const now = Date.now();
+  const root = { id: 'raiz', kind: 'claude', promptKey: 'pedido', title: 'Validar assets', at: now, startedAt: now, tree: true };
+  const child = { id: 'raiz/1', kind: 'claude', parentJob: 'raiz', title: 'Sons', scope: 'assets/sounds', at: now, startedAt: now };
+  p.onDelegatedAgent({ ...root, status: 'in_progress', activity: 'dividindo' });
+  p.onDelegatedAgent({ ...child, status: 'in_progress' });
+  p.onDelegatedAgent({ ...child, status: 'completed', result: 'Relato interno da frente' });
+  assert.equal(updates.find(u => u.toolCallId === 'mcp-real').delegationTree, true);
+  const branch = updates.find(u => u.toolCallId === 'bridge:raiz/1');
+  assert.equal(branch.nativeParentId, 'mcp-real');
+  assert.equal(branch.delegationScope, 'assets/sounds');
+  assert.equal(p.agentLog.get('bridge:raiz/1').bridgeDelivered, true);
+  const finishing = p.finishDelegatedTurn(engine, { stopReason: 'end_turn' });
+  p.onDelegatedAgent({ ...root, status: 'completed', result: 'Relatório único da árvore' });
+  await finishing;
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /Relatório único da árvore/);
+  assert.doesNotMatch(prompts[0], /Relato interno da frente/);
 });
 
 test('cota: alerta tardio sem pedido ativo libera a espera sem criar outro turno', () => {
@@ -1799,6 +1884,67 @@ test('cota da ponte em segundo plano solta a espera e mantém o agente como falh
   assert.ok(posts.some(m => m.update?.sessionUpdate === 'agent_wait' && m.update.pending === 0));
 });
 
+test('cota em uma edição rastreada preserva a edição paralela e chega à síntese', async () => {
+  const { p, engine, prompts, blocks, calls, exhausted } = providerWithQuotaRecovery();
+  p.agySubs = [];
+  p.agentLog.clear();
+  p.onUpdate = (source, update) => p.recordAgent(update);
+  const now = Date.now();
+  const common = { status: 'in_progress', startedAt: now, at: now, deadlineAt: now + 900000, managed: true, detached: true };
+  const gem = { ...common, id: 'sprites', kind: 'gemini', title: 'Sprites' };
+  const gpt = { ...common, id: 'refatoracao', kind: 'gpt', title: 'Refatoração' };
+  p.onDelegatedAgent(gem);
+  p.onDelegatedAgent(gpt);
+  const finish = p.finishTurnAfterSubagentQuota(engine, { stopReason: 'end_turn' }, blocks, blocks[0].text);
+  p.onDelegatedAgent({ ...gem, status: 'failed', quota: { key: 'gemini', resetAt: Math.floor(now / 1000) + 600 }, result: 'Sprites pendentes por falta de cota.' });
+  assert.equal(p.agentLog.get('bridge:refatoracao').status, 'running');
+  assert.equal(p.subagentQuotaInterrupt, undefined);
+  p.onDelegatedAgent({ ...gpt, status: 'completed', result: 'Refatoração entregue em board.dart.' });
+  assert.equal((await finish).stopReason, 'end_turn');
+  assert.deepEqual([...exhausted], ['gemini']);
+  assert.equal(calls.length, 0);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /Sprites pendentes[\s\S]*board\.dart/);
+});
+
+test('sinais sustentam edição depois de dez minutos e perder a ponte só deixa a frente pendente', async () => {
+  const { p, engine, prompts } = providerWithRunningAgents();
+  p.agySubs = [];
+  p.agentLog.clear();
+  p.onUpdate = (source, update) => p.recordAgent(update);
+  const now = Date.now();
+  const edit = { id: 'edicao', kind: 'gpt', title: 'Refatoração', status: 'in_progress', startedAt: now - 620000,
+    at: now - 1000, deadlineAt: now + 200000, managed: true, detached: true };
+  p.onDelegatedAgent(edit);
+  p.auditAgentProgress(now);
+  assert.equal(p.agentLog.get('bridge:edicao').status, 'running');
+  const finish = p.finishDelegatedTurn(engine, { stopReason: 'end_turn' });
+  p.auditAgentProgress(now + 101000);
+  assert.equal((await finish).stopReason, 'end_turn');
+  assert.equal(p.engine, engine);
+  assert.equal(p.agentLog.get('bridge:edicao').status, 'failed');
+  assert.match(prompts[0], /A ponte parou de enviar sinais/);
+});
+
+test('síntese recupera o resultado dos filhos se a ponte perder a árvore', async () => {
+  const { p, engine, prompts } = providerWithRunningAgents();
+  p.agySubs = [];
+  p.agentLog.clear();
+  p.onUpdate = (source, update) => p.recordAgent(update);
+  const now = Date.now();
+  const root = { id: 'recursos', kind: 'gemini', title: 'Recursos', status: 'in_progress', startedAt: now - 110000,
+    at: now - 102000, deadlineAt: now + 60000, managed: true, detached: true, tree: true };
+  p.onDelegatedAgent(root);
+  p.onDelegatedAgent({ ...root, id: 'recursos/1', parentJob: 'recursos', title: 'Áudio', status: 'completed',
+    at: now - 94000, result: 'Referências de áudio conferidas.' });
+  const finish = p.finishDelegatedTurn(engine, { stopReason: 'end_turn' });
+  p.auditAgentProgress(now);
+  assert.equal((await finish).stopReason, 'end_turn');
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /A ponte parou de enviar sinais/);
+  assert.match(prompts[0], /Referências de áudio conferidas/);
+});
+
 test('cota de agente encerra o processo líder mesmo quando ele não responde ao cancelamento', async () => {
   const { p, engine, failed } = providerWithQuotaRecovery();
   let disposed = false;
@@ -1879,6 +2025,7 @@ test('porta de entrada: pergunta quando falta um requisito, e encaminha pedidos 
   assert.deepEqual(asks[0].order, ['claude']);
   assert.equal(asks[0].model, 'haiku');
   assert.ok(posts.some((m) => m.type === 'update' && m.update.content && m.update.content.text === 'Qual domínio deve usar o login?'));
+  assert.equal(posts.find(m => m.update?.state === 'perguntar').update.answer, 'Qual domínio deve usar o login?');
   // o chat recebe cada passo, antes da resposta, para desenhar o caminho
   const steps = () => posts.filter((m) => m.update && m.update.sessionUpdate === 'gate_status').map((m) => m.update.state);
   assert.deepEqual(steps(), ['checking', 'perguntar']);
@@ -1962,6 +2109,36 @@ test('porta de entrada esclarece antes de chamar a engine e passa o pedido reesc
     p.gateAsk = async () => ({ rota: 'orquestrar' });
     await p.prompt('revise o módulo de login, sem mudar arquivos');
     assert.ok(engine.calls[1].some(block => block.text === 'revise o módulo de login, sem mudar arquivos'));
+  } finally { p.cleanup(); }
+});
+
+test('uma triagem que insiste em perguntar entrega ao orquestrador um pedido com referências', async () => {
+  const engine = makeEngine('claude', async () => ({ stopReason: 'end_turn' }));
+  const p = makeProvider({ 'claude:sonnet': engine });
+  try {
+    p.transcript = [
+      { role: 'user', text: 'Valide ícones e telas do Jogo 2.' },
+      { role: 'assistant', text: 'As pendências de ícones e telas foram listadas.' },
+      { role: 'user', text: 'Faz tudo e usa o sistema de emulação Android que construí.' },
+      { role: 'assistant', text: 'Onde fica o emulador? Você autoriza commitar?', gateClarification: true },
+      { role: 'user', text: 'Pesquisa aí, eu usei ele para testar o Ponto de Volta.' },
+      { role: 'assistant', text: 'Qual é o caminho da pasta?', gateClarification: true },
+    ];
+    p.gateConfig = () => ({ enabled: true, model: 'haiku', provider: 'claude', name: 'Haiku', effort: 'auto' });
+    p.gateOptions = () => [{ value: 'haiku', efforts: ['low'] }];
+    p.quickAiExes = async () => ({});
+    p.gateAsk = async () => ({ rota: 'perguntar', resposta: 'Ainda preciso saber onde fica o emulador.' });
+    const reply = 'foi um proprio que a i.a. construiu';
+    await p.prompt(reply);
+    assert.equal(engine.calls.length, 1);
+    const revised = p.posts.find(msg => msg.update?.state === 'melhorar').update.rewrittenPrompt;
+    assert.match(revised, /foi um proprio que a i\.a\. construiu/);
+    assert.match(revised, /usei ele para testar o Ponto de Volta/);
+    assert.ok(engine.calls[0].some(block => block.text === revised));
+    const notes = engine.calls[0][0].text;
+    assert.match(notes, /Use o histórico disponível e o projeto aberto/);
+    assert.equal(p.posts.some(msg => msg.update?.state === 'perguntar'), false);
+    assert.match(p.posts.find(msg => msg.update?.state === 'melhorar').update.reason, /reuniu o pedido/);
   } finally { p.cleanup(); }
 });
 
