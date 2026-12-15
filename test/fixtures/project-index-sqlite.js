@@ -40,7 +40,7 @@ function write(root, rel, text) {
 }
 
 function makeRepo() {
-  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'apo-index-')));
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'apo-index-')));
   const root = path.join(base, 'main');
   fs.mkdirSync(root);
   git(root, 'init', '-q', '-b', 'main');
@@ -178,7 +178,7 @@ test('índice: árvore principal e worktree ficam separados', async () => {
     assert.deepEqual(paths(await main.search('onlyInWorktree')), []);
     const found = await side.search('onlyInWorktree');
     assert.deepEqual(paths(found).slice(0, 1), ['src/feature.js']);
-    assert.equal(found.worktree, fs.realpathSync(wt));
+    assert.equal(found.worktree, fs.realpathSync.native(wt));
   } finally {
     main.close();
     side.close();
