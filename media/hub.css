@@ -31,12 +31,13 @@ body.hub-page {
 }
 .hub-open-row {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
   margin-bottom: 10px;
 }
 .hub-open-row .btn.big {
   margin-bottom: 0;
+  overflow-wrap: anywhere;
 }
 .btn.big {
   width: 100%;
@@ -165,9 +166,12 @@ body.hub-page {
 .ia-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 7px;
 }
 .ia-st {
+  min-width: 0;
+  overflow-wrap: anywhere;
   color: var(--muted);
   font-size: 0.85em;
   margin-left: auto;
@@ -179,6 +183,8 @@ body.hub-page {
 .lim-row {
   display: flex;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 2px 6px;
   font-size: 0.82em;
   color: var(--muted);
   padding-left: 15px;
@@ -189,7 +195,7 @@ body.hub-page {
 }
 .shortcuts {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
 }
 .sc {
@@ -203,6 +209,7 @@ body.hub-page {
   border-radius: 7px;
   background: none;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 .sc:hover {
   border-color: var(--focus);
@@ -316,6 +323,7 @@ body.hub-page {
 .ag-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 7px;
 }
 .ag-dot {
@@ -350,6 +358,9 @@ body.hub-page {
   border-color: color-mix(in srgb, var(--apo-cyan, #4fc1ff) 55%, var(--border));
   background: color-mix(in srgb, var(--apo-cyan, #4fc1ff) 12%, transparent);
   white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .ag-st {
   margin-left: auto;

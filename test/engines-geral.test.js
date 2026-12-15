@@ -585,16 +585,16 @@ test('ask_gemini: cota esgotada responde LIMITE e as chamadas seguintes nem sobe
   });
 });
 
-test('ask_gemini: chamadas seguidas continuam a mesma conversa do agy, e nova_conversa abre outra', async () => {
+test('ask_gemini: retoma o agy por opção explícita e abre sessão nova por padrão', async () => {
   await withAgy(() => ({ APO_ACCESS: 'edits', FAKE_AGY: 'json' }), async (s) => {
     const r1 = await s.ask({ prompt: 'leia o projeto' });
     assert.ok(!r1.isError, r1.content[0].text);
     assert.doesNotMatch(r1.content[0].text, /--conversation/);
     assert.match(r1.content[0].text, /"--output-format","json"/);
-    const r2 = await s.ask({ prompt: 'e agora o arquivo x' });
+    const r2 = await s.ask({ prompt: 'e agora o arquivo x', nova_conversa: false });
     assert.match(r2.content[0].text, /"--conversation","conv-1234abcd"/);
     assert.match(r2.content[0].text, /continuei a conversa anterior/);
-    const r3 = await s.ask({ prompt: 'assunto novo', nova_conversa: true });
+    const r3 = await s.ask({ prompt: 'assunto novo' });
     assert.doesNotMatch(r3.content[0].text, /--conversation/);
     // modo diferente não mistura conversas
     const r4 = await s.ask({ prompt: 'edite', mode: 'edit' });
@@ -605,7 +605,7 @@ test('ask_gemini: chamadas seguidas continuam a mesma conversa do agy, e nova_co
 test('ask_gemini: conversa que não reabre recomeça do zero em vez de falhar', async () => {
   await withAgy(() => ({ APO_ACCESS: 'edits', FAKE_AGY: 'json', FAKE_CONV: 'conv-sumiu-0000' }), async (s) => {
     await s.ask({ prompt: 'primeiro' });
-    const r = await s.ask({ prompt: 'segundo' });
+    const r = await s.ask({ prompt: 'segundo', nova_conversa: false });
     assert.ok(!r.isError, r.content[0].text);
     assert.doesNotMatch(r.content[0].text, /--conversation/);
   });

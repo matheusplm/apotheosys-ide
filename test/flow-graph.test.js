@@ -226,11 +226,22 @@ test('desenho: preparação pendente e registro sem baixa não bloqueiam um turn
 
 test('desenho: parar a síntese apaga a indicação de trabalho do orquestrador', () => {
   const { mgr, f } = loadFlow();
+  mgr.agentNode({ data: { kind: 'claude', status: 'completed' }, node: fakeEl() }, 'delegacao');
   mgr.setWaiting(f, 0, true);
   assert.equal(f.nodes.get('root').sub, 'sintetizando os resultados');
   mgr.finishFlow(f, 'cancelled', undefined, true);
   assert.equal(f.nodes.get('root').sub, 'turno interrompido');
   assert.equal(f.nodes.get('final').status, 'stopped');
+});
+
+test('desenho: uma investigação direta preserva a fase local sem resultados de agentes', () => {
+  const { mgr, f } = loadFlow();
+  mgr.setLocalPhase(f, 'procurando no projeto');
+  mgr.setWaiting(f, 0, true);
+  assert.equal(mgr.agentCount(f), 0);
+  assert.equal(f.nodes.get('root').sub, 'procurando no projeto');
+  mgr.setLocalPhase(f, 'preparando a resposta');
+  assert.equal(f.nodes.get('root').sub, 'preparando a resposta');
 });
 
 test('desenho: subagente do Gemini (invoke_subagent) continua rodando até o leitor do agy dizer que voltou', () => {

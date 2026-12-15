@@ -22,13 +22,18 @@ const MODE_MATCH = {
 
 function tagBridge(u) {
   const input = u.rawInput || u.args;
-  if (u.name === 'call_mcp_tool' && /^(claude|gemini|gpt)$/.test(input?.ServerName) && input.ToolName === `ask_${input.ServerName}`) {
+  if (u.name === 'read_file') {
+    u.kind = 'read';
+    u.title ||= input?.Path;
+    return;
+  }
+  if (u.name === 'call_mcp_tool') {
+    if (!/^(claude|gemini|gpt)$/.test(input?.ServerName) || input.ToolName !== `ask_${input.ServerName}`) return;
     u.name = input.ToolName;
     u.rawInput = input.Arguments || {};
     u.args = u.rawInput;
   }
-  const name = `${u.name || ''} ${u.title || ''}`;
-  const m = name.match(/ask_(claude|gemini|gpt)/);
+  const m = /^(?:mcp__\w+__)?ask_(claude|gemini|gpt)$/.exec(u.name || '');
   if (!m) return;
   u.kind = m[1];
   if (u.rawInput && u.rawInput.prompt) u.title = String(u.rawInput.prompt).replace(/\s+/g, ' ').slice(0, 100);

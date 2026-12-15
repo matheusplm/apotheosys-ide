@@ -22,6 +22,13 @@ function fakeClaude(dir) {
       "  const quota = input.includes('simular-sem-cota');",
       "  const used = input.includes('simular-margem');",
       "  const opus = input.includes('simular-so-opus');",
+      "  const bigContext = input.includes('simular-contexto');",
+      "  const manySteps = input.includes('simular-passos');",
+      "  if (bigContext || manySteps) {",
+      "    const event = (id, tool) => JSON.stringify({ type: 'assistant', message: { id, usage: { input_tokens: 1500, cache_read_input_tokens: bigContext ? 119000 : 9000 }, content: [{ type: 'text', text: 'Revisei os arquivos.' }, { type: 'tool_use', id: tool, name: 'Read' }] } }) + '\\n';",
+      "    process.stdout.write(event('msg-1', 'tool-1'));",
+      "    if (manySteps) process.stdout.write(event('msg-1', 'tool-1') + event('msg-2', 'tool-2'));",
+      "  }",
       "  if (used || opus) process.stdout.write(JSON.stringify({type:'rate_limit_event', rate_limit_info:{rateLimitType: opus ? 'seven_day_opus' : 'five_hour', utilization: 0.95, resetsAt: Math.ceil(Date.now()/1000)+600}})+'\\n');",
       "  const scope = (/^Escopo: (.+)$/m.exec(input) || [])[1];",
       "  const children = scope === 'assets' ? ['assets/sprites', 'assets/sounds'] : scope === 'assets/sprites' ? ['assets/sprites/a', 'assets/sprites/b'] : [];",
@@ -184,7 +191,12 @@ test('ask_status entrega uma só vez mesmo com consultas simultâneas e cancelad
     assert.ok(started.every(e => e.status === 'in_progress'));
 
     s.cancelStatusRequest(id);
-    const replies = await Promise.all([s.call('ask_status', { tarefa: id }), s.call('ask_status', { tarefa: id })]);
+    const poll = () => Promise.all([s.call('ask_status', { tarefa: id }), s.call('ask_status', { tarefa: id })]);
+    const pollUntil = Date.now() + 20000;
+    let replies = await poll();
+    while (replies.every(reply => !reply.isError && reply.text.startsWith('[TAREFA AINDA RODANDO:')) && Date.now() < pollUntil) {
+      replies = await poll();
+    }
     const r = replies.find(reply => !reply.isError);
     assert.ok(r);
     assert.equal(replies.filter(reply => reply.isError).length, 1);
@@ -313,6 +325,46 @@ test('ponte Claude encerra o agente na margem em tempo real e poupa chamadas seg
     s.close();
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
+});
+
+test('a ponte Claude interrompe o contexto excessivo, registra o que foi gasto e mantém a conta disponível', async (t) => {
+  const { dir, log, env, events } = setup();
+  const usage = path.join(dir, 'usage.jsonl');
+  const s = session({ ...env, APO_AGENT_CTX: '120000', APO_CALL_DEADLINE_S: '0', APO_USAGE_FILE: usage });
+  t.after(() => {
+    s.close();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  });
+  const stopped = await s.call('ask_claude', { prompt: 'simular-contexto demora:8000', cwd: dir });
+  assert.equal(stopped.isError, true);
+  assert.match(stopped.text, /120\.500 tokens de contexto/);
+  assert.match(stopped.text, /Revisei os arquivos/);
+  assert.match((await s.call('ask_claude', { prompt: 'demora:5', cwd: dir })).text, /RESUMO: pronto/);
+  assert.doesNotMatch(fs.readFileSync(log, 'utf8'), /terminou 8000/);
+  const [record] = fs.readFileSync(usage, 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(record.input, 1500);
+  assert.equal(record.cacheRead, 119000);
+  assert.equal(record.costUsd, null);
+  const failure = fs.readFileSync(events, 'utf8').trim().split('\n').map(JSON.parse).find(event => event.status === 'failed');
+  assert.equal(failure.recovery.failureCode, 'APO_AGENT_BUDGET');
+  assert.equal(failure.quota, undefined);
+});
+
+test('a ponte Claude conta chamadas distintas e respeita o limite configurado', async (t) => {
+  const { dir, log, env } = setup();
+  const usage = path.join(dir, 'usage.jsonl');
+  const s = session({ ...env, APO_AGENT_STEPS: '2', APO_AGENT_CTX: '0', APO_CALL_DEADLINE_S: '0', APO_USAGE_FILE: usage });
+  t.after(() => {
+    s.close();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  });
+  const stopped = await s.call('ask_claude', { prompt: 'simular-passos demora:8000', cwd: dir });
+  assert.equal(stopped.isError, true);
+  assert.match(stopped.text, /2 chamadas de ferramenta/);
+  assert.doesNotMatch(fs.readFileSync(log, 'utf8'), /terminou 8000/);
+  const [record] = fs.readFileSync(usage, 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(record.input, 3000);
+  assert.equal(record.cacheRead, 18000);
 });
 
 test('ask_status cancela a edição e a entrega síncrona também fecha a telemetria', async () => {

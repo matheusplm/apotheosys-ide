@@ -4,6 +4,8 @@ const path = require('path');
 const crypto = require('crypto');
 
 const MAX_EVENTS_BYTES = 3 * 1024 * 1024;
+const MAX_CONTEXT_SAMPLES = 24;
+const CONTEXT_SAMPLE_STEP = 4096;
 const SKIP_UPDATES = /^(available_commands_update|config_option_update|current_mode_update|rate_limits|session_info_update)$/;
 const INDEX = 'index.json';
 
@@ -29,7 +31,7 @@ function metaOf(s) {
 }
 
 // Soma o gasto de um turno (usage do turnEnd) no total da conversa, por IA. "tokens" é tudo que
-// os modelos processaram (entrada, cache e saída): é o que pesa na cota.
+// os modelos processaram (entrada, cache e saída).
 function addSpend(s, ev) {
   if (!ev) return;
   const n = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
@@ -39,12 +41,14 @@ function addSpend(s, ev) {
   if (tokens) {
     sp.tokens += tokens;
     sp.cacheRead += n(u.cacheRead);
-    sp.turns += 1;
-    const eng = String(ev.engine || 'desconhecida');
-    const be = sp.byEngine[eng] || (sp.byEngine[eng] = { tokens: 0, turns: 0 });
-    be.tokens += tokens;
-    be.cacheRead = (be.cacheRead || 0) + n(u.cacheRead);
-    be.turns += 1;
+    const byEngine = u.byEngine || { [ev.engine || 'desconhecida']: { tokens, cacheRead: u.cacheRead } };
+    for (const [engine, usage] of Object.entries(byEngine)) {
+      if (!n(usage.tokens)) continue;
+      const be = sp.byEngine[engine] || (sp.byEngine[engine] = { tokens: 0, turns: 0 });
+      be.tokens += n(usage.tokens);
+      be.cacheRead = (be.cacheRead || 0) + n(usage.cacheRead);
+      be.turns += 1;
+    }
   }
   // agentes das pontes (ask_claude, ask_gpt, ask_gemini): entram no total, separados por IA
   const agents = ev.agents && typeof ev.agents === 'object' ? ev.agents : null;
@@ -63,7 +67,28 @@ function addSpend(s, ev) {
       be.turns += 1;
     });
   }
-  if (tokens || agentTokens) s.spend = sp;
+  if (tokens || agentTokens) {
+    sp.turns += 1;
+    s.spend = sp;
+  }
+}
+
+function recordContextSample(events, update) {
+  const bucket = (used) => Math.floor((Number(used) || 0) / CONTEXT_SAMPLE_STEP);
+  const samples = [];
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i];
+    if (event.type === 'user' || event.type === 'turnEnd') break;
+    const last = event.type === 'update' && event.update;
+    if (last?.sessionUpdate !== 'usage_update') continue;
+    if (!samples.length && last.size === update.size && last.engine === update.engine && bucket(last.used) === bucket(update.used)) {
+      events.splice(i, 1);
+      break;
+    }
+    samples.push(i);
+  }
+  if (samples.length >= MAX_CONTEXT_SAMPLES) events.splice(samples.at(-2), 1);
+  events.push({ type: 'update', update: { ...update, at: update.at ?? Date.now() } });
 }
 
 function atomicWrite(file, data) {
@@ -129,11 +154,16 @@ class SessionStore {
     if (ev.type === 'update') {
       const u = ev.update || {};
       if (SKIP_UPDATES.test(u.sessionUpdate || '')) return;
-      if (u.sessionUpdate === 'usage_update' || u.sessionUpdate === 'subagents_status') {
+      if (u.sessionUpdate === 'usage_update') {
+        recordContextSample(s.events, u);
+        s.updated = Date.now();
+        return;
+      }
+      if (u.sessionUpdate === 'subagents_status') {
         let i = s.events.length - 1;
         for (; i >= 0; i--) {
           const previous = s.events[i];
-          if (previous.type === 'user' || (previous.type === 'turnEnd' && u.sessionUpdate === 'subagents_status')) { i = -1; break; }
+          if (previous.type === 'user' || previous.type === 'turnEnd') { i = -1; break; }
           if (previous.type === 'update' && previous.update.sessionUpdate === u.sessionUpdate) break;
         }
         if (i >= 0) s.events.splice(i, 1);
@@ -182,8 +212,11 @@ class SessionStore {
 
     // Mantém os marcos da árvore e tira primeiro a telemetria repetida das ferramentas.
     const agents = new Map();
+    const recentUsage = new Set();
     for (const event of s.events) {
       const u = event.type === 'update' && event.update;
+      if (event.type === 'user') recentUsage.clear();
+      if (u?.sessionUpdate === 'usage_update') recentUsage.add(event);
       if (!u?.toolCallId) continue;
       if (/^(agent|claude|gemini|gpt)$/.test(u.kind || '') && !agents.has(u.toolCallId)) {
         agents.set(u.toolCallId, { first: event });
@@ -192,7 +225,7 @@ class SessionStore {
     }
     const milestones = new Set([...agents.values()].flatMap(({ first, last }) => [first, last]));
     s.events = s.events.filter((event) => {
-      if (size <= MAX_EVENTS_BYTES || event.type !== 'update' || milestones.has(event) ||
+      if (size <= MAX_EVENTS_BYTES || event.type !== 'update' || milestones.has(event) || recentUsage.has(event) ||
           /^(agent_message_chunk|engine_selected|gate_status|subagents_status|codex_agents)$/.test(event.update.sessionUpdate)) return true;
       size -= Buffer.byteLength(JSON.stringify(event)) + 1;
       return false;

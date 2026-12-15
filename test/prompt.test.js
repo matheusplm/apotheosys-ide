@@ -39,6 +39,11 @@ test('a chamada MCP do Antigravity aparece como delegação para a IA indicada',
   const unrelated = { name: 'call_mcp_tool', rawInput: { ServerName: 'external', ToolName: 'ask_claude', Arguments: args } };
   tagBridge(unrelated);
   assert.equal(unrelated.name, 'call_mcp_tool');
+  assert.equal(unrelated.kind, undefined);
+  const descriptor = { name: 'read_file', kind: 'claude', rawInput: { Path: 'mcp/claude/ask_claude.json' } };
+  tagBridge(descriptor);
+  assert.equal(descriptor.kind, 'read');
+  assert.equal(descriptor.title, descriptor.rawInput.Path);
 });
 
 test('trava ativa anuncia a ponte para a própria IA no lugar do lançador nativo', () => {

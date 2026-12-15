@@ -297,7 +297,7 @@ test('apotheosys-server expoe e executa worktree_create, worktree_list e worktre
   }
 });
 
-test('ask_claude continua a sessão em chamadas seguidas e recomeça se ela sumiu', async () => {
+test('ask_claude só retoma a sessão com pedido explícito e recomeça se ela sumiu', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'apo-mcp-'));
   if (process.platform === 'win32') fs.copyFileSync(process.execPath, path.join(dir, 'node.exe'));
   const s = start('claude-bridge.mjs', { CLAUDE_PATH: fakeCmd(dir), APO_CWD: dir, APO_ACCESS: 'edits', FAKE_MODE: 'claudejson' });
@@ -306,10 +306,10 @@ test('ask_claude continua a sessão em chamadas seguidas e recomeça se ela sumi
   assert.ok(!r1.isError, r1.content[0].text);
   assert.doesNotMatch(r1.content[0].text, /--resume/);
   assert.doesNotMatch(r1.content[0].text, /no-session-persistence/);
-  const r2 = await call({ prompt: 'agora edite' });
+  const r2 = await call({ prompt: 'agora edite', nova_conversa: false });
   assert.match(r2.content[0].text, /"--resume","sess-abcdef12"/);
   assert.match(r2.content[0].text, /continuei a sessão anterior/);
-  const r3 = await call({ prompt: 'outra coisa', nova_conversa: true });
+  const r3 = await call({ prompt: 'outra coisa' });
   assert.doesNotMatch(r3.content[0].text, /--resume/);
   const r4 = await call({ prompt: 'com opus', model: 'opus' });
   assert.doesNotMatch(r4.content[0].text, /--resume/);
@@ -317,7 +317,7 @@ test('ask_claude continua a sessão em chamadas seguidas e recomeça se ela sumi
 
   const s2 = start('claude-bridge.mjs', { CLAUDE_PATH: fakeCmd(dir), APO_CWD: dir, APO_ACCESS: 'edits', FAKE_MODE: 'claudejson', FAKE_SESSION: 'sess-sumiu-00' });
   await s2.request('tools/call', { name: 'ask_claude', arguments: { prompt: 'primeiro' } });
-  const again = (await s2.request('tools/call', { name: 'ask_claude', arguments: { prompt: 'segundo' } })).result;
+  const again = (await s2.request('tools/call', { name: 'ask_claude', arguments: { prompt: 'segundo', nova_conversa: false } })).result;
   assert.ok(!again.isError, again.content[0].text);
   assert.doesNotMatch(again.content[0].text, /--resume/);
   s2.child.kill();

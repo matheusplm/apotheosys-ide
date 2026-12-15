@@ -106,16 +106,19 @@ test('Gemini com várias contas: o login de cada conta Google fica no cofre da I
   has(ps, '[Console]::In.ReadToEnd()');
 });
 
-test('instalar sem administrador: Claude pelo instalador do usuário, Codex cai para ~/.local sem permissão', () => {
+test('instalar sem administrador: Codex usa o instalador nativo no Linux e no macOS', () => {
   const { installSteps, NO_PERMISSION } = require('../providers');
   const lin = installSteps('claude', 'linux', '/home/x');
   assert.equal(lin[0].cmd, 'bash');
   assert.match(lin[0].args.join(' '), /claude\.ai\/install\.sh/);
   assert.match(installSteps('claude', 'win32', 'C:/Users/x')[0].args.join(' '), /install\.ps1/);
   const gpt = installSteps('gpt', 'linux', '/home/x');
-  assert.equal(gpt.length, 2);
-  assert.ok(gpt[1].onlyIfNoPermission);
-  assert.ok(gpt[1].args.includes('--prefix'));
+  assert.equal(gpt.length, 1);
+  assert.equal(gpt[0].cmd, 'sh');
+  assert.equal(gpt[0].args.at(-1), 'https://chatgpt.com/codex/install.sh');
+  assert.equal(gpt[0].env.CODEX_NON_INTERACTIVE, '1');
+  assert.equal(gpt[0].env.CODEX_INSTALL_DIR, path.join('/home/x', '.local', 'bin'));
+  assert.equal(installSteps('gpt', 'darwin', '/Users/x')[0].cmd, 'sh');
   assert.equal(installSteps('gpt', 'win32', 'C:/Users/x').length, 1);
   assert.deepEqual(installSteps('gemini', 'linux', '/home/x'), []);
   assert.ok(NO_PERMISSION.test('npm ERR! code EACCES'));

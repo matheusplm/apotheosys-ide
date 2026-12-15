@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { resolveToolchain } from './toolchain.mjs';
 import { installerNames } from './artifact-names.mjs';
 import { recordInstaller, verifyExtension } from './artifact-extension.mjs';
-import { prepareIndexRuntime, verifyIndexRuntime } from '../../scripts/index-runtime.mjs';
+import { ORT_VERSION, prepareIndexRuntime, verifyIndexRuntime } from '../../scripts/index-runtime.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -57,8 +57,13 @@ function syncBuiltInExtensions() {
 		const src = path.join(vscodeDir, 'extensions', name);
 		const dest = path.join(appDir, 'extensions', name);
 		if (fs.existsSync(src)) {
-			fs.rmSync(dest, { recursive: true, force: true });
-			fs.cpSync(src, dest, { recursive: true });
+			fs.mkdirSync(dest, { recursive: true });
+			for (const entry of fs.readdirSync(dest)) {
+				if (entry !== 'index-runtime') fs.rmSync(path.join(dest, entry), { recursive: true, force: true });
+			}
+			for (const entry of fs.readdirSync(src)) {
+				if (entry !== 'index-runtime') fs.cpSync(path.join(src, entry), path.join(dest, entry), { recursive: true });
+			}
 		}
 	}
 	fs.rmSync(path.join(appDir, 'extensions', 'copilot'), { recursive: true, force: true });
@@ -86,8 +91,13 @@ if (!skipApply) {
 syncBuiltInExtensions();
 // modelo e runtime do índice interno da plataforma alvo, fixados por versão e SHA-256
 const indexRuntime = path.join(appDir, 'extensions', 'apotheosys', 'index-runtime');
-await prepareIndexRuntime({ target: indexRuntime, platform: 'win32', arch });
-verifyIndexRuntime(indexRuntime, { platform: 'win32', arch });
+try {
+	const manifest = verifyIndexRuntime(indexRuntime, { platform: 'win32', arch });
+	if (manifest.onnxruntime !== ORT_VERSION) throw new Error(`ONNX Runtime diferente da versão fixada (${ORT_VERSION})`);
+} catch {
+	await prepareIndexRuntime({ target: indexRuntime, platform: 'win32', arch });
+	verifyIndexRuntime(indexRuntime, { platform: 'win32', arch });
+}
 syncProductAndChecksums();
 const extension = await verifyExtension(path.join(appDir, 'extensions', 'apotheosys'));
 

@@ -3,7 +3,7 @@
   "displayName": "Apotheosys",
   "description": "Central de IAs no VS Code: Claude, Gemini e GPT orquestrando agentes juntos, com regras, memória, skills e limites de uso.",
   "publisher": "matheus-local",
-  "version": "2.23.0",
+  "version": "2.23.3",
   "icon": "media/logo.png",
   "license": "MIT",
   "private": true,
@@ -641,15 +641,15 @@
         },
         "apotheosys.agents.budget.steps": {
           "type": "number",
-          "default": 0,
+          "default": 60,
           "minimum": 0,
-          "description": "Orçamento de cada agente do Claude e do GPT, em passos (chamadas de ferramenta). 0 (padrão) = sem limite. O do Claude só vale com apotheosys.guard.enabled. Passou, ele fecha o que está no meio e devolve o que falta dividido em partes, e o orquestrador cria agentes novos para elas. 0 desliga."
+          "description": "Limite de chamadas de ferramenta por agente delegado pelas pontes do Claude e do GPT. Também vale para agentes nativos do Claude com o guarda ativo. Ao atingir o limite, os arquivos salvos são preservados e o orquestrador recebe o motivo. Use 0 para desligar esse limite."
         },
         "apotheosys.agents.budget.contextTokens": {
           "type": "number",
-          "default": 0,
+          "default": 120000,
           "minimum": 0,
-          "description": "Orçamento de contexto de cada agente do Claude e do GPT, em tokens. 0 (padrão) = sem limite. Acima disso cada passo relê muito texto e fica caro: o agente entrega e o resto vai para agentes novos. 0 desliga."
+          "description": "Limite de tokens na janela de contexto de cada agente delegado pelas pontes do Claude e do GPT. Também vale para agentes nativos do Claude com o guarda ativo. Use 0 para desligar esse limite."
         },
         "apotheosys.agents.budget.minutes": {
           "type": "number",

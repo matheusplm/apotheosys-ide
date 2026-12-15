@@ -1,6 +1,7 @@
 import { serve, runChild, resolveCwd, safeOption, delegationTimeout, delegationTimeLeft, MAX_TIMEOUT_S, accessLevel, validAddDirs, text, quotaError, conversationContext, executionEnvironment, CONTEXT_PARAM, ESCALATE_TAIL, ESCALATE_PARAM, escalationRequest, nextRung, escalatedPrompt, prefixed, commitContext, capReply, recordUsage, contextWanted, CLI_RESTRICT } from "./lib/server.mjs";
 import { TREE_PARAM } from './lib/delegation-tree.mjs';
 import { WRITE_PARAM } from './lib/agent-writes.mjs';
+import { claudeAgentBudget, watchClaudeAgent } from './lib/claude-budget.mjs';
 
 import modelPolicy from '../lib/model-policy.js';
 import limits from '../limits.js';
@@ -86,7 +87,7 @@ const TOOLS = [
         agent: { type: "string", description: "Nome opcional de um agente de .claude/agents para assumir a tarefa." },
         nova_conversa: {
           type: "boolean",
-          description: "Por padrão chamadas seguidas continuam a mesma sessão do Claude (ele lembra o que já leu e gasta menos). Use true para uma tarefa sem relação com a anterior.",
+          description: "Abre uma sessão nova por padrão. Use false somente para continuar a mesma frente com o histórico anterior.",
         },
         ...CONTEXT_PARAM,
         ...ESCALATE_PARAM,
@@ -99,7 +100,7 @@ const TOOLS = [
   },
 ];
 
-async function askClaude(a, ctx) {
+async function askClaude(a, ctx, budget = claudeAgentBudget()) {
   if (!a.prompt || typeof a.prompt !== "string") return text("Falta o 'prompt'.", true);
   const cwd = resolveCwd(a.cwd);
   if (Date.now() < limitUntil) {
@@ -131,7 +132,7 @@ async function askClaude(a, ctx) {
   }
   const key = [cwd, permission, tools, model, effort || '', agent || ""].join("|");
   // escalonamento: o modelo maior continua a MESMA sessão (já tem o que o anterior leu)
-  const prev = a._resumeId ? { id: a._resumeId, turns: 1 } : reusable(key, a.nova_conversa === true);
+  const prev = a._resumeId ? { id: a._resumeId, turns: 1 } : reusable(key, a.nova_conversa !== false);
   const argsFor = (resume) => {
     const args = ["-p", "--output-format", "stream-json", "--verbose", "--model", model, "--permission-mode", permission];
     if (ctx.treeWorker || CLI_RESTRICT) args.push("--strict-mcp-config", "--disable-slash-commands", "--tools", ctx.treeWorker ? "Read,Glob,Grep" : tools);
@@ -154,11 +155,15 @@ async function askClaude(a, ctx) {
   const environment = ctx.treeWorker ? '' : await executionEnvironment(cwd);
   ctx.progress(prev ? "Claude trabalhando (continuando a sessão)" : "Claude trabalhando");
   const run = async (resume) => {
-    if (limitProtection && Date.now() < limitUntil) return { budget: limitProtection };
+    if (limitProtection && Date.now() < limitUntil) return { quota: limitProtection };
     let stopQuota;
-    let pending = '';
+    let quota;
+    const watch = watchClaudeAgent(budget, event => {
+      quotaNotice(event);
+      return !!quota;
+    });
     try {
-      return await runChild(CLAUDE, argsFor(resume), {
+      const result = await runChild(CLAUDE, argsFor(resume), {
         cwd,
         env: modelPolicy.restricted(modelLimits, 'claude') ? { CLAUDE_CODE_EFFORT_LEVEL: effort || '' } : undefined,
         input: (a._resumeId ? "" : conversationContext(key, { fresh: !resume, enabled: contextWanted(a) })) + a.prompt + environment + note + tail,
@@ -166,22 +171,24 @@ async function askClaude(a, ctx) {
         ctx,
         onStdout(chunk, stop) {
           if (!stopQuota) {
-            stopQuota = stop;
-            activeQuotaStops.add(stop);
+            stopQuota = (reason) => {
+              quota = reason;
+              stop(reason);
+            };
+            activeQuotaStops.add(stopQuota);
           }
           if (limitProtection && Date.now() < limitUntil) {
-            stop(limitProtection);
+            stopQuota(limitProtection);
             return;
           }
-          const lines = (pending + chunk).split('\n');
-          pending = lines.pop().slice(-128000);
-          for (const line of lines) {
-            if (!line.includes('rate_limit_event')) continue;
-            try { quotaNotice(JSON.parse(line)); } catch {}
-            if (limitProtection && Date.now() < limitUntil) return;
-          }
+          watch.onData(chunk, stop);
         },
       });
+      const final = parseResult(result.out);
+      const usage = final?.usage || watch.partialUsage();
+      recordUsage({ engine: 'claude', model: Object.keys(final?.modelUsage || {})[0] || model, input: usage.input_tokens,
+        output: usage.output_tokens, cacheRead: usage.cache_read_input_tokens, cacheWrite: usage.cache_creation_input_tokens, costUsd: final?.total_cost_usd });
+      return { ...result, final, quota: result.cancelled ? null : quota, partial: watch.lastText() };
     } finally {
       if (stopQuota) activeQuotaStops.delete(stopQuota);
     }
@@ -189,20 +196,22 @@ async function askClaude(a, ctx) {
   let r = await run(prev && prev.id);
   let resumed = !!prev;
   // sessão antiga sumiu ("No conversation found"): recomeça uma vez do zero em vez de falhar
-  if (prev && timeLeft() >= 1000 && !r.budget && !r.cancelled && !r.timedOut && !r.spawnError && r.code !== 0 && !LIMIT.test(r.err + r.out)) {
+  if (prev && timeLeft() >= 1000 && !r.quota && !r.budget && !r.cancelled && !r.timedOut && !r.spawnError && r.code !== 0 && /no conversation found|session not found/i.test(r.err + r.out) && !LIMIT.test(r.err + r.out)) {
     sessions.delete(key);
     resumed = false;
     r = await run(null);
   }
-  if (r.budget) return quotaError(r.budget, 'claude', limitUntil, true);
+  if (r.quota) return quotaError(r.quota, 'claude', limitUntil, true);
   if (r.cancelled) return text("Cancelado.", true);
+  if (r.budget) {
+    if (prev && sessions.get(key)?.id === prev.id) sessions.delete(key);
+    ctx.failureCode = 'APO_AGENT_BUDGET';
+    const progress = r.partial ? `\n\nÚltimo relato do agente:\n${capReply(r.partial)}` : '';
+    return text(`O agente Claude parou no orçamento (${r.budget}). Os arquivos já salvos foram preservados. Confira o que ficou pronto e, se ainda houver trabalho, delegue só a pendência com escopo menor.${progress}`, true);
+  }
   if (r.timedOut) return text(`Tempo esgotado (${timeout}s). Os arquivos já salvos foram preservados.`, true);
   if (r.spawnError) return text(`Falha ao iniciar o Claude (${CLAUDE}): ${r.err}`, true);
-  const json = parseResult(r.out);
-  if (json && json.usage) {
-    const u = json.usage;
-    recordUsage({ engine: "claude", model: Object.keys(json.modelUsage || {})[0] || model, input: u.input_tokens, output: u.output_tokens, cacheRead: u.cache_read_input_tokens, cacheWrite: u.cache_creation_input_tokens, costUsd: json.total_cost_usd });
-  }
+  const json = r.final;
   if (!ctx.treeWorker && json && json.session_id && /^[\w-]{8,80}$/.test(String(json.session_id))) {
     sessions.set(key, { id: String(json.session_id), at: Date.now(), turns: resumed && prev ? prev.turns + 1 : 1 });
   }
@@ -214,7 +223,7 @@ async function askClaude(a, ctx) {
     const esc = a.escalar !== false ? escalationRequest(out) : null;
     if (esc !== null) {
       const next = nextRung(CLAUDE_LADDER, model.toLowerCase());
-      if (!next) return text(`[O agente (${model}) pediu um modelo maior, mas este já é o maior. O que ele disse:]\n\n${esc}`);
+      if (!next) return text(`[O agente (${model}) pediu um modelo maior, mas este já é o maior. O que ele disse:]\n\n${capReply(esc)}`);
       ctx.progress(`Claude ${model} pediu escalonamento: subindo para ${next}`);
       // retoma a mesma sessão no modelo maior: manda só os achados, não o pacote e o contexto de novo
       const sid = json && json.session_id && /^[\w-]{8,80}$/.test(String(json.session_id)) ? String(json.session_id) : null;
@@ -226,13 +235,13 @@ async function askClaude(a, ctx) {
             prompt: `[Você assumiu esta tarefa no lugar do modelo ${model}, que pediu um modelo maior. O que ele já descobriu (confira antes de confiar; continue de onde ele parou, sem refazer):]\n${String(esc).slice(0, 6000)}\n\nTermine a tarefa original.`,
           }
         : { ...a, model: next, nova_conversa: true, prompt: escalatedPrompt(a.prompt, `o modelo ${model}`, esc) };
-      const up = await askClaude(upArgs, ctx);
+      const up = await askClaude(upArgs, ctx, budget);
       return prefixed(up, `[escalei de ${model} para ${next}: ${esc.split(/\r?\n/)[0].slice(0, 200)}]\n\n`);
     }
     const cont = resumed ? "[continuei a sessão anterior com o Claude; use nova_conversa: true para uma tarefa nova]\n\n" : "";
     return text(cont + capReply(out));
   }
-  const failure = `Claude saiu com código ${r.code}.\n${out}\n${r.err.trim().slice(-2000)}`.trim();
+  const failure = `Claude saiu com código ${r.code}.\n${capReply(out)}\n${r.err.trim().slice(-2000)}`.trim();
   if (!LIMIT.test(r.err + out)) return text(failure, true);
   limitUntil = Date.now() + LIMIT_LOCK_MS;
   limitProtection = '';

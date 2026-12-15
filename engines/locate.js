@@ -62,6 +62,14 @@ function findOnPath(name, configured) {
   const user = WIN
     ? [path.join(process.env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'npm', `${name}.cmd`)]
     : [path.join(home, '.local', 'bin', name), path.join(home, '.npm-global', 'bin', name)];
+  if (!WIN && /^(codex|codex-acp)$/.test(name)) {
+    const wsl = !!(process.env.WSL_DISTRO_NAME || process.env.WSL_INTEROP || /microsoft/i.test(os.release()));
+    const native = (file) => {
+      if (wsl && /^\/mnt\/[a-z]\//i.test(file)) return false;
+      try { fs.accessSync(file, fs.constants.X_OK); return true; } catch { return false; }
+    };
+    return user.find(file => exists(file) && native(file)) || onPath(name, native) || user[0];
+  }
   const found = onPath(name);
   // WSL inherits the Windows PATH. Prefer a native installation over an npm shim on /mnt/c.
   if (!WIN && process.env.WSL_DISTRO_NAME && found && /^\/mnt\/[a-z]\//i.test(found)) return user.find(exists) || found;

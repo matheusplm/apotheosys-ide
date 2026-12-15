@@ -127,6 +127,7 @@ class GitGraphPanel {
     this.graphAbort = null;
     this.detailsRequest = 0;
     this.graphPage = null;
+    this.checkoutInProgress = false;
     this.commitCache = new Map();
   }
 
@@ -246,7 +247,7 @@ class GitGraphPanel {
     return this.repos;
   }
 
-  showGraphPage(key, filters, raw, page, refs, count, historyKey, searching = false) {
+  showGraphPage(key, filters, raw, page, refs, count, historyKey, searching = false, resetScroll = false) {
     const previous = this.graphPage?.key === key ? this.graphPage : null;
     const metadata = { ...page, ...refs };
     const timestamp = previous?.data.commits[0]?.isUncommitted ? previous.data.commits[0].timestamp : undefined;
@@ -267,8 +268,8 @@ class GitGraphPanel {
         });
     const { commits: _raw, ...meta } = metadata;
     const data = { ...meta, commits: graph.rows, maxCols: graph.maxCols, searching };
-    this.graphPage = { key, count, data, raw, historyKey };
-    const message = { type: 'graphData', repos: this.repos, filters };
+    this.graphPage = { key, count, data, raw, historyKey, filters };
+    const message = { type: 'graphData', repos: this.repos, filters, resetScroll };
     if (previous) {
       const { commits, ...dataMeta } = data;
       this.post({ ...message, data: dataMeta, rowsPatch: graphRowsPatch(previous.data.commits, commits) });
@@ -277,7 +278,7 @@ class GitGraphPanel {
     }
   }
 
-  async refresh(silent, force, more = false) {
+  async refresh(silent, force, more = false, { filterChange = false, resetScroll = false } = {}) {
     if (!this.panel) return;
     const pendingRefresh = Boolean(this.graphAbort || this.refreshTimer || this.refreshWhenVisible);
     this.refreshWhenVisible = false;
@@ -287,7 +288,7 @@ class GitGraphPanel {
     const request = ++this.graphRequest;
     if (!silent) this.post({ type: 'loading', loading: true });
     try {
-      await this.ensureRepos(force);
+      if ((!filterChange && !resetScroll) || !this.currentRepo) await this.ensureRepos(force);
       if (request !== this.graphRequest) return;
       if (!this.currentRepo) {
         this.post({ type: 'empty', message: 'Nenhum repositório Git encontrado na pasta aberta.' });
@@ -299,13 +300,15 @@ class GitGraphPanel {
       const previous = this.graphPage?.key === key ? this.graphPage : null;
       const cached = this.graphPage?.data.repo.path === repo ? this.graphPage.data : null;
       const append = more && Boolean(previous?.historyKey) && !pendingRefresh;
+      const reuseSnapshot = filterChange && !pendingRefresh && cached && this.graphPage.historyKey
+        && (!filters.showStashes || this.graphPage.filters.showStashes);
       const count = Math.max(filters.limit, previous?.count || 0) + (more && previous ? 150 : 0);
       const opts = { ...filters, layout: false, decorations: false, signal: controller.signal };
-      let refs = null;
-      const metadata = append
-        ? Promise.resolve({ refs: previous.data })
+      let refs = reuseSnapshot ? cached : null;
+      const metadata = append || reuseSnapshot
+        ? Promise.resolve({ refs: append ? previous.data : cached })
         : gitData.getGraphRefs(repo, opts).then((value) => ({ refs: value }), (error) => ({ error }));
-      const status = append ? previous.data.status : await gitData.getGraphStatus(repo, opts);
+      const status = append ? previous.data.status : reuseSnapshot ? cached.status : await gitData.getGraphStatus(repo, opts);
       controller.signal.throwIfAborted();
       // Já temos o histórico na tela. Mudanças só no índice ou na árvore de trabalho
       // atualizam o status e as linhas locais sem repetir o log.
@@ -343,7 +346,7 @@ class GitGraphPanel {
         // A busca percorre blocos até preencher a página ou esgotar o histórico.
         if (!filters.search || next.commits.length === size || !next.hasMore) loaded += size;
         else loaded += next.commits.length;
-        if (!previous && (!filters.search || next.hasMore && loaded < count)) {
+        if (!resetScroll && !previous && (!filterChange || filters.search) && (!filters.search || next.hasMore && loaded < count)) {
           const searching = Boolean(filters.search && next.hasMore && loaded < count);
           this.showGraphPage(key, filters, raw.slice(), data, refs || {}, loaded, null, searching);
         }
@@ -355,7 +358,7 @@ class GitGraphPanel {
       const { branches, remoteBranches, tags, remotes, worktrees, stashes, extraRefs } = fresh.refs;
       refs = { branches, remoteBranches, tags, remotes, worktrees, stashes, extraRefs };
       const historyKey = graphHistoryKey(status, refs);
-      this.showGraphPage(key, filters, raw, data, refs, loaded, historyKey);
+      this.showGraphPage(key, filters, raw, data, refs, loaded, historyKey, false, resetScroll);
     } catch (e) {
       if (request === this.graphRequest && !controller.signal.aborted) this.post({ type: 'graphError', message: e && e.message ? e.message : String(e) });
     } finally {
@@ -420,7 +423,7 @@ class GitGraphPanel {
           ...(m.filters || {}),
           limit: Math.max(50, Math.min(1000, Number((m.filters && m.filters.limit) || this.filters.limit) || 150)),
         };
-        await this.refresh();
+        await this.refresh(false, false, false, { filterChange: true });
         return;
 
       case 'cancelSearch':
@@ -514,23 +517,58 @@ class GitGraphPanel {
         return;
 
       case 'checkout':
+      case 'pickCheckoutBranch':
       case 'checkoutBranch': {
-        if (!repo) return;
+        if (!repo || this.checkoutInProgress || (m.repo && m.repo !== repo)) return;
         let ref = String(m.ref || '');
         let refType = m.refType || 'branch';
-        if (m.type === 'checkoutBranch') {
-          const refs = (Array.isArray(m.refs) ? m.refs : [])
-            .filter((item) => (item?.type === 'branch' || item?.type === 'remote') && typeof item.name === 'string')
-            .map((item) => ({ label: item.name, description: item.type === 'remote' ? 'Remota' : 'Local', refType: item.type }));
-          if (!refs.length) return;
-          const choice = refs.length === 1 ? refs[0] : await vscode.window.showQuickPick(refs, { placeHolder: 'Trocar para uma branch neste commit' });
-          if (!choice || this.currentRepo !== repo) return;
-          ref = choice.label;
-          refType = choice.refType;
+        this.checkoutInProgress = true;
+        try {
+          if (m.type !== 'checkout') {
+            let refs = Array.isArray(m.refs) ? m.refs : [];
+            if (m.type === 'pickCheckoutBranch') {
+              const snapshot = this.graphPage?.data;
+              const meta = snapshot?.repo.path === repo && this.graphPage.historyKey && !this.refreshTimer && !this.graphAbort
+                ? snapshot : await gitData.getGraphRefs(repo, { showStashes: false });
+              refs = [
+                ...meta.branches.filter(b => !b.isHead).map(b => ({ name: b.name, type: 'branch', upstream: b.upstream })),
+                ...meta.remoteBranches.map(b => ({ name: b.name, type: 'remote' })),
+              ];
+            }
+            if (this.currentRepo !== repo) return;
+            const choices = refs.filter((item) => (item?.type === 'branch' || item?.type === 'remote') && typeof item.name === 'string')
+              .map((item) => ({ label: item.name, description: item.type === 'remote' ? 'Remota' : item.upstream ? `Local · ${item.upstream}` : 'Local', refType: item.type }));
+            if (!choices.length) {
+              this.post({ type: 'toast', ok: true, message: 'Nenhuma outra branch disponível neste repositório.' });
+              return;
+            }
+            const choice = m.type === 'checkoutBranch' && choices.length === 1 ? choices[0] : await vscode.window.showQuickPick(choices, { matchOnDescription: true, placeHolder: 'Escolha a branch local ou remota' });
+            if (!choice || this.currentRepo !== repo) return;
+            ref = choice.label;
+            refType = choice.refType;
+          }
+          this.post({ type: 'checkoutState', working: true });
+          this.graphAbort?.abort();
+          const result = await gitData.checkoutRef(repo, ref, refType);
+          this.post({ type: 'toast', ok: true, message: result.detached ? `${ref} aberto em HEAD desanexado.` : `Branch atual: ${result.branch}.` });
+          if (this.currentRepo === repo) {
+            this.detailsRequest++;
+            this.graphPage = null;
+            if (this.filters.branch !== '__ALL__') this.filters.branch = '__CURRENT__';
+            await this.refresh(true, false, false, { resetScroll: true });
+          }
+        } catch (error) {
+          const detail = error?.message || String(error);
+          const reason = /already (?:checked out|used by worktree)/i.test(detail)
+            ? 'A branch está aberta em outro worktree.'
+            : /would be overwritten/i.test(detail)
+            ? 'O Git protegeu as alterações locais que seriam sobrescritas.'
+            : 'O Git não conseguiu concluir o checkout.';
+          this.post({ type: 'toast', ok: false, message: `${reason}\n${detail}` });
+        } finally {
+          this.checkoutInProgress = false;
+          this.post({ type: 'checkoutState', working: false });
         }
-        const result = await gitData.checkoutRef(repo, ref, refType);
-        this.post({ type: 'toast', ok: true, message: result.detached ? `${ref} aberto em HEAD desanexado.` : `Branch atual: ${result.branch}.` });
-        if (this.currentRepo === repo) await this.refresh();
         return;
       }
 
@@ -821,7 +859,8 @@ class GitGraphPanel {
   <header class="gg-toolbar" role="toolbar" aria-label="Controles do Git Graph">
     <div class="gg-group">
       <select id="gg-repo" class="gg-select" aria-label="Repositório" hidden></select>
-      <select id="gg-branch" class="gg-select" aria-label="Filtrar branch"></select>
+      <button id="gg-checkout" type="button" class="btn small gg-checkout" title="Trocar a branch do repositório" disabled>Trocar branch…</button>
+      <select id="gg-branch" class="gg-select" aria-label="Filtrar histórico por branch ou tag" title="Filtrar o histórico por branch ou tag"></select>
       <div class="gg-search-wrap">
         <input id="gg-search" class="gg-input" type="search" placeholder="Buscar commit, hash, autor... (/)" aria-label="Buscar commits">
         <button id="gg-clear-search" class="gg-icon-btn" title="Limpar busca" hidden>&times;</button>
@@ -849,6 +888,7 @@ class GitGraphPanel {
 
   <div id="gg-meta-bar" class="gg-meta-bar">
     <span id="gg-head-info" class="gg-head-info"></span>
+    <span id="gg-progress" class="gg-progress" role="status" hidden>Carregando histórico…</span>
     <span id="gg-stats-info" class="gg-stats-info"></span>
   </div>
 

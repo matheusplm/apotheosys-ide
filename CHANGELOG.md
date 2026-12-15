@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.23.3
+
+- Agentes delegados pelas pontes do Claude e do GPT passam a ter limites padrão de 60 chamadas de ferramenta e 120 mil tokens de contexto. A ponte do Claude aplica a proteção durante a execução, preserva os arquivos salvos e devolve o último relato disponível ao atingir o limite.
+- A síntese mantém os relatórios pendentes até receber uma resposta final. Quando outro provedor retoma o turno, o histórico conserva o gasto já registrado e detalha quanto cada provedor processou.
+- O histórico registra mudanças no tamanho do contexto ao longo do turno. O índice local deixa de agendar trabalho pendente depois de ser desligado.
+- O Git Graph reaproveita os dados do repositório ao filtrar branches e usa a referência exata no checkout. A barra do chat e os controles do grafo se ajustam a janelas estreitas.
+
+## 2.23.2
+
+- O botão Instalar do Codex no Linux e no WSL usa o instalador nativo da OpenAI. A IDE encontra o binário Linux na pasta do usuário assim que a instalação termina.
+- No WSL, a detecção deixa de selecionar atalhos do Windows trazidos pelo PATH. A conta distingue um CLI com falha de inicialização de um CLI aguardando login.
+
+## 2.23.1
+
+- Consultar a descrição de uma ferramenta no Antigravity aparece como leitura, sem gerar um cartão de agente concluído.
+- O fluxo mostra quando o orquestrador está procurando no projeto, preparando a resposta ou juntando resultados de agentes.
+- A porta prioriza o projeto mencionado na conversa. A resposta distingue o que foi localizado, conferido em arquivo e executado.
+
 ## 2.23.0
 
 - A porta de entrada responde dúvidas gerais e usa trechos recentes da conversa para preparar pedidos que dependem do projeto.

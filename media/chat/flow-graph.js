@@ -277,16 +277,23 @@
       const root = f.nodes.get('root');
       if (!root || root.status !== 'running') return;
       const agents = [...f.nodes.values()].filter((x) => x.tool);
-      root.sub = f.synthesizing
+      const hasResults = agents.some((x) => x.status === 'done');
+      root.sub = !agents.length
+        ? f.localPhase || 'analisando o pedido'
+        : f.synthesizing && hasResults
         ? 'sintetizando os resultados'
         : f.waiting
         ? `aguardando ${f.waiting} ${f.waiting === 1 ? 'agente' : 'agentes'}`
-        : !agents.length
-        ? 'analisando o pedido'
         : agents.some((x) => x.status === 'running')
         ? 'distribuindo e acompanhando'
-        : 'juntando as respostas';
+        : hasResults ? 'juntando as respostas' : f.localPhase || 'preparando a resposta';
       paintNode(root);
+    }
+
+    function setLocalPhase(f, phase) {
+      if (!f || f.localPhase === phase) return;
+      f.localPhase = phase;
+      rootPhase(f);
     }
 
     function toggleGateDetail(f, n) {
@@ -1049,6 +1056,7 @@
       applySubagents,
       agentCount,
       rootPhase,
+      setLocalPhase,
       runningCount,
       setWaiting,
       stopBackground,

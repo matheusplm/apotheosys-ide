@@ -88,7 +88,7 @@ const TOOLS = [
         timeout_seconds: { type: "number", description: `Limite em segundos. Padrão: ${DEFAULT_TIMEOUT_S}. Máximo: ${MAX_TIMEOUT_S}, sujeito ao orçamento do chat.` },
         nova_conversa: {
           type: "boolean",
-          description: "Por padrão chamadas seguidas continuam a mesma sessão do Codex (ele lembra o que já leu e gasta menos). Use true para uma tarefa sem relação com a anterior.",
+          description: "Abre uma sessão nova por padrão. Use false somente para continuar a mesma frente com o histórico anterior.",
         },
         ...CONTEXT_PARAM,
         ...ESCALATE_PARAM,
@@ -123,7 +123,7 @@ async function askGpt(a, ctx) {
   try { ({ model, effort } = modelPolicy.resolve('gpt', model, effort, modelCatalog, modelLimits, { explicitModel: !!a.model, explicitEffort: !!a.effort })); }
   catch (e) { return text(e.message, true); }
   const key = [cwd, sandbox, model || "", effort || ""].join("|");
-  const prev = reusable(key, a.nova_conversa === true);
+  const prev = reusable(key, a.nova_conversa !== false);
   if (prev) busySessions.add(prev.id);
   const argsFor = (resume) => {
     const args = ["exec", "--json", "--skip-git-repo-check", "-o", outFile];
@@ -226,19 +226,19 @@ async function askGpt(a, ctx) {
       const esc = a.escalar !== false ? escalationRequest(out) : null;
       if (esc === null) return text((resumed ? "[continuei a sessão anterior com o GPT; use nova_conversa: true para uma tarefa nova]\n\n" : "") + capReply(out));
       const from = effort || "medium";
-      if (!nextEffort) return text(`[O GPT (esforço ${from}) pediu um modelo maior, mas este já é o esforço máximo. O que ele disse:]\n\n${esc}`);
+      if (!nextEffort) return text(`[O GPT (esforço ${from}) pediu um modelo maior, mas este já é o esforço máximo. O que ele disse:]\n\n${capReply(esc)}`);
       ctx.progress(`GPT pediu escalonamento: esforço ${from} -> ${nextEffort}`);
       const escalationModel = supported && supported.ids ? supported.ids[nextEffort] || supported.ids.default || model : model;
       const up = await askGpt({ ...a, model: escalationModel, _telemetryPrompt: a._telemetryPrompt || a.prompt, effort: nextEffort, nova_conversa: true, prompt: escalatedPrompt(a.prompt, `o GPT com esforço ${from}`, esc) }, ctx);
       return prefixed(up, `[escalei o GPT de esforço ${from} para ${nextEffort}: ${esc.split(/\r?\n/)[0].slice(0, 200)}]\n\n`);
     }
+    const failure = `Codex saiu com código ${r.code}.\n${capReply(last || events.error || r.out.trim().slice(-2000))}\n${r.err.trim().slice(-2000)}`.trim();
     if (LIMIT.test(r.err + r.out + last)) {
       limitUntil = Date.now() + LIMIT_LOCK_MS;
-      const failure = `Codex saiu com código ${r.code}.\n${last || events.error || r.out.trim().slice(-2000)}\n${r.err.trim().slice(-2000)}`.trim();
       return quotaError(`${failure}\n\nLIMITE: o GPT atingiu o limite de uso da conta. Delegue esta parte para outra IA conectada.`, 'gpt', limitUntil);
     }
     const hint = policy.failureHint(r.err + r.out + " " + r.code);
-    return text(`Codex saiu com código ${r.code}.\n${last || events.error || r.out.trim().slice(-2000)}\n${r.err.trim().slice(-2000)}${hint}`.trim(), true);
+    return text(`${failure}${hint}`.trim(), true);
   } finally {
     if (prev) busySessions.delete(prev.id);
     try {

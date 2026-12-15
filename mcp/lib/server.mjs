@@ -66,14 +66,16 @@ export function commitContext(convKey) {
 // ---------- teto da resposta das pontes ----------
 // A resposta de um ask_* volta para o orquestrador e é relida em todo turno seguinte: uma volta de
 // 40 mil caracteres custa ~11 mil tokens por turno. Acima do teto fica o começo e o fim.
-export const REPLY_MAX = Math.max(2000, Number(process.env.APO_REPLY_MAX) || (CLI_RESTRICT ? 8000 : 60000));
+export const REPLY_MAX = Math.max(2000, Number(process.env.APO_REPLY_MAX) || (CLI_RESTRICT ? 8000 : 12000));
 
 export function capReply(text, max = REPLY_MAX) {
   const s = String(text || "");
   if (s.length <= max) return s;
-  const head = Math.floor(max * 0.8);
-  const tail = max - head;
-  return `${s.slice(0, head)}\n\n[… resposta cortada: ${s.length} caracteres no total. Se precisar de um ponto específico, pergunte só sobre ele …]\n\n${s.slice(-tail)}`;
+  const notice = `\n\n[… resposta cortada: ${s.length} caracteres no total. Se precisar de um ponto específico, pergunte só sobre ele …]\n\n`;
+  const remaining = max - notice.length;
+  if (remaining <= 0) return notice.slice(0, max);
+  const head = Math.floor(remaining * 0.8);
+  return `${s.slice(0, head)}${notice}${s.slice(-(remaining - head))}`;
 }
 
 // ---------- gasto das pontes ----------

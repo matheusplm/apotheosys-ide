@@ -105,7 +105,7 @@ function scanGitDirs(base, out, budget) {
 }
 
 async function repoSummary(root) {
-  const r = await git(root, ['status', '--porcelain=v1', '-b', '--untracked-files=normal'], { timeoutMs: 8000 });
+  const r = await git(root, ['status', '--porcelain=v1', '-b', '--untracked-files=normal'], { timeoutMs: 8000, env: { GIT_OPTIONAL_LOCKS: '0' } });
   if (r.code !== 0) return { branch: '', changes: 0, ahead: 0, behind: 0 };
   const lines = r.out.split('\n').filter(Boolean);
   const head = lines[0] && lines[0].startsWith('## ') ? lines.shift().slice(3) : '';
@@ -118,11 +118,11 @@ async function repoSummary(root) {
 // o git devolve o caminho longo e o Windows às vezes entrega o curto 8.3 (C:\Users\RUNNER~1):
 // compara pelo caminho real para os dois baterem
 function canonicalPath(p) {
+  let resolved = path.resolve(p);
   try {
-    return fs.realpathSync.native(path.resolve(p)).toLowerCase();
-  } catch {
-    return path.resolve(p).toLowerCase();
-  }
+    resolved = fs.realpathSync.native(resolved);
+  } catch {}
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
 function samePath(a, b) {
@@ -166,10 +166,10 @@ async function discoverRepos(workspaceFolders, opts) {
 
 function repoForFile(repos, file) {
   if (!file) return null;
-  const f = path.resolve(file).toLowerCase();
+  const f = canonicalPath(file);
   let best = null;
   for (const r of repos || []) {
-    const base = path.resolve(r.path).toLowerCase();
+    const base = canonicalPath(r.path);
     if ((f === base || f.startsWith(base + path.sep)) && (!best || base.length > best.path.length)) best = r;
   }
   return best;
@@ -258,27 +258,27 @@ function parseStatusV2(out) {
 
 async function getRefsAndRemotes(cwd, opts) {
   const [refsRes, remotesRes, wtRes] = await Promise.all([
-    git(cwd, ['for-each-ref', '--sort=-committerdate', '--format=%(refname)%09%(refname:short)%09%(objectname)%09%(HEAD)%09%(upstream:short)%09%(upstream:track)'], opts),
+    git(cwd, ['for-each-ref', '--sort=-committerdate', '--format=%(refname)%09%(objectname)%09%(HEAD)%09%(upstream)%09%(symref)'], opts),
     git(cwd, ['remote'], opts),
     git(cwd, ['worktree', 'list', '--porcelain'], opts),
   ]);
+  opts?.signal?.throwIfAborted();
+  if (refsRes.code !== 0) throw new Error((refsRes.err || 'Não foi possível listar as branches.').trim());
   const branches = [];
   const remoteBranches = [];
   const tags = [];
   const extraRefs = [];
-  if (refsRes.code === 0) {
-    for (const line of refsRes.out.split(/\r?\n/)) {
-      if (!line) continue;
-      const [full, short, hash, headMark, upstream, track] = line.split('\t');
-      if (full.startsWith('refs/heads/')) {
-        branches.push({ name: short, hash, isHead: headMark === '*', upstream: upstream || '', track: track || '' });
-      } else if (full.startsWith('refs/remotes/')) {
-        if (!short.endsWith('/HEAD')) remoteBranches.push({ name: short, hash });
-      } else if (full.startsWith('refs/tags/')) {
-        tags.push({ name: short, hash });
-      } else if (full.startsWith('refs/replace/')) {
-        extraRefs.push([full, hash]);
-      }
+  for (const line of refsRes.out.split(/\r?\n/)) {
+    if (!line) continue;
+    const [full, hash, headMark, upstream, symref] = line.split('\t');
+    if (full.startsWith('refs/heads/')) {
+      branches.push({ name: full.slice('refs/heads/'.length), hash, isHead: headMark === '*', upstream: (upstream || '').replace(/^refs\/(heads|remotes)\//, '') });
+    } else if (full.startsWith('refs/remotes/')) {
+      if (!symref) remoteBranches.push({ name: full.slice('refs/remotes/'.length), hash });
+    } else if (full.startsWith('refs/tags/')) {
+      tags.push({ name: full.slice('refs/tags/'.length), hash });
+    } else if (full.startsWith('refs/replace/')) {
+      extraRefs.push([full, hash]);
     }
   }
   const remotes = remotesRes.code === 0 ? remotesRes.out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) : [];
@@ -298,6 +298,11 @@ async function getRefsAndRemotes(cwd, opts) {
     if (cur) worktrees.push(cur);
   }
   return { branches, remoteBranches, tags, remotes, worktrees, extraRefs };
+}
+
+function graphRef(branch) {
+  const namespaced = /^refs\/(?:heads|remotes|tags)\/(.+)$/.exec(branch);
+  return (namespaced ? isValidBranchName(namespaced[1]) : isValidRef(branch)) ? branch : '';
 }
 
 async function getStashes(cwd, opts) {
@@ -426,7 +431,7 @@ function computeGraphLayout(commits, { firstParent = false, visibleOnly = false 
 }
 
 async function getGraphStatus(cwd, opts) {
-  const res = await git(cwd, ['status', '--porcelain=v2', '--branch'], opts);
+  const res = await git(cwd, ['status', '--porcelain=v2', '--branch'], { ...opts, env: { ...opts?.env, GIT_OPTIONAL_LOCKS: '0' } });
   opts?.signal?.throwIfAborted();
   if (res.code !== 0) throw new Error((res.err || 'Não foi possível ler o estado do Git.').trim());
   return parseStatusV2(res.out);
@@ -443,7 +448,7 @@ async function getGraphRefs(cwd, opts) {
 
 async function findGraphCommit(cwd, hash, logArgs, status, opts) {
   const branch = String(opts.branch || '').trim();
-  const target = branch === '__CURRENT__' ? 'HEAD' : branch && branch !== '__ALL__' && isValidRef(branch) ? branch : '';
+  const target = branch === '__CURRENT__' ? 'HEAD' : branch === '__ALL__' ? '' : graphRef(branch);
   const namespaces = ['refs/heads', 'refs/tags'];
   if (opts.showRemotes !== false) namespaces.push('refs/remotes');
   const [entry, contains] = await Promise.all([
@@ -495,7 +500,9 @@ async function getGraphData(cwd, options) {
   if (firstParent) logArgs.push('--first-parent');
 
   if (branch && branch !== '__ALL__' && branch !== '__CURRENT__') {
-    if (isValidRef(branch)) logArgs.push(branch);
+    const target = graphRef(branch);
+    if (!target) throw new Error('Referência inválida para filtrar o histórico.');
+    logArgs.push(target);
   } else if (branch === '__CURRENT__') {
     logArgs.push('HEAD');
   } else {

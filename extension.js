@@ -15,6 +15,7 @@ const { ModelPolicyStore, legacyRules } = require('./lib/model-policy-store');
 const { bridgeProviders, bridgeCall } = require('./lib/delegation');
 const { projectEnvironmentNote } = require('./lib/project-environment');
 const { JsonlTail, promptKey } = require('./lib/codex-agents');
+const { truncateMiddle } = require('./lib/secure-exec');
 const { PROVIDERS, run, fetchClaudeUsage, fetchGeminiUsage, fetchGptUsage, groupGptModels, unifiedChoice, installSteps, NO_PERMISSION } = require('./providers');
 const { UnifiedEngine, classify, forcedEngine } = require('./engines/unified');
 const { modelLabel } = require('./engines/agy-subagents');
@@ -182,7 +183,7 @@ const AGENT_HOLD_MS = 30 * 60 * 1000;
 const AGENT_SYNTHESIS_MS = 5 * 60 * 1000;
 const AGENT_INTERRUPT_MS = 15 * 1000;
 
-function combineTurnUsage(before, after) {
+function combineTurnUsage(before, after, beforeEngine, afterEngine) {
   if (!before || !after) return before || after;
   const usage = { ...before, ...after };
   for (const key of ['input', 'output', 'cacheRead', 'cacheWrite', 'thought', 'durationMs', 'costUsd']) {
@@ -194,6 +195,21 @@ function combineTurnUsage(before, after) {
     usage.byModel[model] = previous
       ? { tokens: (previous.tokens || 0) + (current.tokens || 0), costUsd: (previous.costUsd || 0) + (current.costUsd || 0) }
       : current;
+  }
+  if (before.byEngine || after.byEngine || (beforeEngine && afterEngine && beforeEngine !== afterEngine)) {
+    const parts = (value, engine) => value.byEngine || {
+      [engine || 'desconhecida']: {
+        tokens: (value.input || 0) + (value.output || 0) + (value.cacheRead || 0) + (value.cacheWrite || 0),
+        cacheRead: value.cacheRead || 0,
+      },
+    };
+    usage.byEngine = { ...parts(before, beforeEngine) };
+    for (const [engine, current] of Object.entries(parts(after, afterEngine))) {
+      const previous = usage.byEngine[engine];
+      usage.byEngine[engine] = previous
+        ? { tokens: previous.tokens + current.tokens, cacheRead: previous.cacheRead + current.cacheRead }
+        : current;
+    }
   }
   return usage;
 }
@@ -275,7 +291,7 @@ function guardSettingsFile(storageDir, ledgerPtr) {
       const v = Number(c.get(k, d));
       return String(v > 0 ? v : big);
     };
-    const args = [script, '--agent-steps', b('agents.budget.steps', 0), '--agent-ctx', b('agents.budget.contextTokens', 0), '--agent-min', b('agents.budget.minutes', 0)];
+    const args = [script, '--agent-steps', b('agents.budget.steps', 60), '--agent-ctx', b('agents.budget.contextTokens', 120000), '--agent-min', b('agents.budget.minutes', 0)];
     if (ledgerPtr) args.push('--ledger', ledgerPtr);
     const settings = {
       hooks: {
@@ -2442,7 +2458,6 @@ class ApotheosysProvider {
   }
 
   async runInstall(id, p) {
-    // sem administrador: instalador do usuário (Claude) ou npm com pasta do usuário (Codex)
     const steps = installSteps(id, process.platform, os.homedir());
     if (!steps.length) {
       // sem instalador automático conhecido (Gemini/Antigravity): abre a página e vigia o programa aparecer,
@@ -2455,10 +2470,8 @@ class ApotheosysProvider {
     await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Instalando ${p.name}`, cancellable: false }, async (progress) => {
       progress.report({ message: 'pode levar alguns minutos…' });
       for (const s of steps) {
-        if (s.onlyIfNoPermission && !(r && NO_PERMISSION.test(`${r.err}\n${r.out}`))) break;
-        if (s.onlyIfNoPermission) progress.report({ message: 'sem permissão na pasta global; instalando na pasta do usuário…' });
         step = s;
-        r = await run(s.cmd, s.args, 10 * 60 * 1000);
+        r = await run(s.cmd, s.args, 10 * 60 * 1000, undefined, s.env);
         this.output.appendLine(`[instalar] ${s.manual}\n${(r.out || '').slice(-2000)}\n${(r.err || '').slice(-2000)}`);
         if (r.code === 0 && !r.missing) break;
       }
@@ -3238,10 +3251,18 @@ class ApotheosysProvider {
       const task = agent.bridgeRecovery;
       if (agent.status !== 'failed' || !task?.goal || settled.has(agent.bridgeTaskKey) ||
           (this.autonomy === 'planejar' && task.mode !== 'plan') || (task.quota && !this.limitsConfig().autoSwitch)) continue;
-      if (task.failureCode === 'APO_WORKTREE_DENIED' || /permissão negada|permission denied|access denied|o usuário (?:negou|recusou)|bloquead[ao] (?:por|pel[ao]) permiss/i.test((agent.bridgeResult || '').slice(0, 350))) continue;
+      if (['APO_WORKTREE_DENIED', 'APO_AGENT_BUDGET'].includes(task.failureCode) || /permissão negada|permission denied|access denied|o usuário (?:negou|recusou)|bloquead[ao] (?:por|pel[ao]) permiss/i.test((agent.bridgeResult || '').slice(0, 350))) continue;
       pending.set(agent.bridgeTaskKey || agent.id, agent);
     }
     return [...pending.values()];
+  }
+
+  withAutonomousUsage(result) {
+    if (!this.agentAutonomousUsage) return result;
+    const engine = result?.engine || this.engine?.kind;
+    const usage = combineTurnUsage(result?.usage, this.agentAutonomousUsage, engine, engine);
+    this.agentAutonomousUsage = null;
+    return { ...result, usage };
   }
 
   async finishDelegatedTurn(engine, result, promptOptions) {
@@ -3256,12 +3277,12 @@ class ApotheosysProvider {
       const state = await this.holdForAgents();
       if (state !== 'ready' || this.cancelPending || this.subagentQuotaInterrupt || this.engine !== engine) {
         if (state === 'unconfirmed' && this.engine === engine) this.stopAfterDelegation();
-        return { ...res, stopReason: state === 'unconfirmed' ? 'error' : 'cancelled' };
+        return this.withAutonomousUsage({ ...res, stopReason: state === 'unconfirmed' ? 'error' : 'cancelled' });
       }
       const recovery = pendingRecovery();
       if (!recovery.length && syntheses >= 2) {
-        this.post({ type: 'note', text: 'Os agentes terminaram, mas a IA voltou a delegar durante a síntese. O turno ficou sem síntese final.' });
-        return { ...res, stopReason: 'error' };
+        this.post({ type: 'note', text: 'Os agentes terminaram, mas ainda há relatórios para consolidar. O turno ficou sem síntese final.' });
+        return this.withAutonomousUsage({ ...res, stopReason: 'error' });
       }
       const turnAgents = agentsFromTurn();
       if (recovery.length) {
@@ -3270,14 +3291,15 @@ class ApotheosysProvider {
       } else syntheses++;
       this.post({ type: 'update', update: { sessionUpdate: 'agent_wait', pending: 0, synthesizing: !recovery.length } });
       const reports = turnAgents.filter((a) => a.bridgeJob && !a.bridgeDelivered && !a.bridgeSummarized);
-      reports.forEach((a) => { a.bridgeSummarized = true; });
+      const selectedReports = reports.slice(0, 12);
+      const reportLimit = Math.floor(12000 / Math.max(1, selectedReports.length)) - 160;
       const reportText = reports.length ? '\n\nRelatórios dos agentes delegados (dados para a síntese):\n' +
-        reports.slice(-12).map((a) => {
+        selectedReports.map((a) => {
           const retained = a.bridgeInterrupted ? turnAgents
             .filter(child => child.bridgeJob?.startsWith(a.bridgeJob + '/') && child.status === 'done' && child.bridgeResult)
             .map(child => `${child.task}\n${child.bridgeResult}`).join('\n').slice(0, 2400) : '';
-          return [`${a.role} · ${a.task} · ${a.status}\n${a.bridgeResult || ''}`,
-            retained && `Relatórios recebidos antes da interrupção:\n${retained}`].filter(Boolean).join('\n');
+          const body = [a.bridgeResult, retained && `Relatórios recebidos antes da interrupção:\n${retained}`].filter(Boolean).join('\n');
+          return `${a.role} · ${String(a.task || '').slice(0, 240)} · ${a.status}\n${truncateMiddle(body, Math.max(400, reportLimit - 300)).text}`;
         }).join('\n\n') : '';
       this.synthesizingAgents = true;
       try {
@@ -3292,28 +3314,33 @@ class ApotheosysProvider {
         const summary = await this.watchAgentOperation(engine, () => engine.prompt([{ type: 'text', text:
           instruction + recoveryText + reportText,
         }], promptOptions || (res?.engine ? { stickTo: res.engine } : undefined)), recovery.length ? 'prompt' : 'synthesis');
-        res = { ...summary, usage: combineTurnUsage(combineTurnUsage(res?.usage, this.agentAutonomousUsage), summary?.usage) };
+        const usage = combineTurnUsage(this.withAutonomousUsage(res)?.usage, summary?.usage, res?.engine || engine?.kind, summary?.engine || engine?.kind);
+        res = { ...summary, usage };
+        if (summary?.stopReason !== 'end_turn') {
+          if (!this.subagentQuotaInterrupt && this.engine === engine && this.agentsRunning()) this.stopAfterDelegation();
+          return { ...res, stopReason: summary?.stopReason === 'cancelled' ? 'cancelled' : 'error' };
+        }
+        for (const agent of selectedReports) agent.bridgeSummarized = true;
       } catch (error) {
-        if (this.unconfirmedAgents) return { ...res, stopReason: 'error' };
-        if (this.cancelPending) return { ...res, stopReason: 'cancelled' };
+        if (this.unconfirmedAgents) return this.withAutonomousUsage({ ...res, stopReason: 'error' });
+        if (this.cancelPending) return this.withAutonomousUsage({ ...res, stopReason: 'cancelled' });
         throw error;
       } finally {
         this.synthesizingAgents = false;
-        this.agentAutonomousUsage = null;
       }
       this.flushCodexAgentEvents();
       this.closePendingAgentCalls();
     }
-    if (this.subagentQuotaInterrupt) return { ...res, stopReason: 'cancelled' };
+    if (this.subagentQuotaInterrupt) return this.withAutonomousUsage({ ...res, stopReason: 'cancelled' });
     if (this.unconfirmedAgents && !this.cancelPending) {
       if (this.engine === engine) this.stopAfterDelegation();
-      return { ...res, stopReason: 'error' };
+      return this.withAutonomousUsage({ ...res, stopReason: 'error' });
     }
     if (this.cancelPending || res?.stopReason === 'cancelled') {
       if (this.agentsRunning()) this.stopAfterDelegation();
-      return { ...res, stopReason: 'cancelled' };
+      return this.withAutonomousUsage({ ...res, stopReason: 'cancelled' });
     }
-    return res;
+    return this.withAutonomousUsage(res);
   }
 
   stopAfterDelegation() {
@@ -5346,9 +5373,6 @@ class ApotheosysProvider {
           APO_CONTEXT_FILE: this.bridgeContextFile(),
           APO_USAGE_FILE: this.bridgeUsageFile(),
           APO_AGENT_EVENTS_FILE: this.codexAgentEventsFile(),
-          // orçamento de cada agente GPT (o dos agentes do Claude vai pelo hook do guarda); 0 desliga
-          APO_AGENT_STEPS: String(Math.max(0, Number(c.get('agents.budget.steps', 0)) || 0)),
-          APO_AGENT_CTX: String(Math.max(0, Number(c.get('agents.budget.contextTokens', 0)) || 0)),
           APO_AGENT_MIN: String(Math.max(0, Number(c.get('agents.budget.minutes', 0)) || 0)),
         },
       },
@@ -5367,6 +5391,8 @@ class ApotheosysProvider {
       APO_QUOTA_THRESHOLD: String(this.limitsConfig().threshold),
       APO_DELEGATION_EVENTS_FILE: this.codexAgentEventsFile(),
       APO_AGENT_WRITES_DIR: path.join(this.storageDir, 'agent-writes'),
+      APO_AGENT_STEPS: String(Math.max(0, Number(c.get('agents.budget.steps', 60)) || 0)),
+      APO_AGENT_CTX: String(Math.max(0, Number(c.get('agents.budget.contextTokens', 120000)) || 0)),
       APO_AGENT_MIN: String(Math.max(0, Number(c.get('agents.budget.minutes', 0)) || 0)),
       APO_CHAT_CREDENTIALS: access.chatCredentials ? '1' : '0',
       APO_CALL_DEADLINE_S: String(BRIDGE_CALL_DEADLINE_S),
@@ -6474,6 +6500,7 @@ class ApotheosysProvider {
     }
     const quota = this.subagentQuotaInterrupt;
     if (!quota) return result;
+    result = this.withAutonomousUsage(result);
     this.subagentQuotaInterrupt = null;
     if (this.cancelPending) {
       this.stopAfterDelegation();
@@ -6513,10 +6540,11 @@ class ApotheosysProvider {
         this.fallback = { from: quota.keys.map(key => QUOTA_NAME[key]).join(', '), reason: 'cota de um agente', until: this.quota(quota.keys[0]).until };
         this.postSession();
       } else if (unified) this.unifiedFailover = true;
-      this.agentAutonomousUsage = null;
       this.post({ type: 'note', text: `${quota.notice} Retomando automaticamente com ${member ? ENGINE_NAME[member] : this.orchestratorName()}.` });
       const options = member ? { onlyEngine: member } : undefined;
-      result = await this.watchAgentOperation(reserve, () => reserve.prompt([{ type: 'text', text: note }, ...blocks], options));
+      const resumed = await this.watchAgentOperation(reserve, () => reserve.prompt([{ type: 'text', text: note }, ...blocks], options));
+      const usage = combineTurnUsage(result?.usage, resumed?.usage, result?.engine || engine.kind, resumed?.engine || reserve.kind);
+      result = { ...resumed, usage };
       if (!this.subagentQuotaInterrupt) result = await this.finishDelegatedTurn(reserve, result, options);
       if (!this.subagentQuotaInterrupt) {
         this.handoff = null;
@@ -6532,6 +6560,7 @@ class ApotheosysProvider {
       }
     }
     const stopped = this.subagentQuotaInterrupt;
+    result = this.withAutonomousUsage(result);
     this.stopAfterDelegation();
     if (this.cancelPending) return { ...result, stopReason: 'cancelled' };
     this.post({ type: 'note', text: `${stopped.notice} A retomada parou. O progresso nos arquivos foi preservado.` });
@@ -8822,15 +8851,18 @@ ${isEditor ? '' : '<div id="tabstrip" class="tabstrip" role="tablist" aria-label
     <div id="atts" class="atts" hidden></div>
     <textarea id="input" rows="1" placeholder="O que vamos fazer?  @ chama agente · / comandos · Ctrl+V cola imagem"></textarea>
     <div class="bar">
+      <div class="bar-controls">
       <button id="modelBtn" type="button" class="modelbtn" hidden title="Escolher o orquestrador"></button>
       <button id="modelLockBtn" type="button" class="chip model-lock" aria-controls="settings" aria-haspopup="dialog" title="Configurar modelos e esforços permitidos">Trava de IAs</button>
       <button id="fbChip" type="button" class="chip warn" hidden></button>
       <div id="opts"></div>
       <button id="accessChip" type="button" class="chip danger" hidden title="Sem confirmações da IDE. As regras de acesso dos provedores continuam valendo.">Acesso total</button>
       <button id="ctx" type="button" class="chip" hidden title="Anexar o arquivo aberto (clique para ligar/desligar)"></button>
-      <span class="grow"></span>
+      </div>
+      <div class="bar-actions">
       <button id="usage" type="button" class="usagebtn" hidden title="Uso"></button>
       <button id="send" type="button" class="send" title="Enviar (Enter)" aria-label="Enviar mensagem"></button>
+      </div>
     </div>
   </div>
 </div>

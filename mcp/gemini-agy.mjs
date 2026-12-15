@@ -124,7 +124,7 @@ const TOOLS = [
         },
         nova_conversa: {
           type: "boolean",
-          description: "Por padrao chamadas seguidas continuam a mesma conversa do Gemini (ele lembra o que ja leu e gasta menos). Use true para um assunto sem relacao com o anterior.",
+          description: "Abre uma sessão nova por padrão. Use false somente para continuar a mesma frente com o histórico anterior.",
         },
         ...CONTEXT_PARAM,
         ...ESCALATE_PARAM,
@@ -247,7 +247,7 @@ async function askGemini(a, ctx) {
     else if (!skipping) settingsFile = writeSettingsFile([...(freeShell ? [] : mode === "accept-edits" ? DENY_EDITS : DENY_READONLY), ...(restrictedModels ? ['invoke_subagent(*)'] : [])], freeShell ? ["command(*)"] : ALLOW_SANDBOXED);
     else if (restrictedModels) settingsFile = writeSettingsFile(['invoke_subagent(*)'], []);
     const convKey = conversationKey(cwd, mode, model);
-    const prev = reusable(convKey, a.nova_conversa === true);
+    const prev = reusable(convKey, a.nova_conversa !== false);
     const environment = ctx.treeWorker ? '' : await executionEnvironment(cwd);
     // montado a cada tentativa: numa conversa nova (ou que não reabriu) o contexto vai inteiro
     const bodyFor = (conversation) => {
@@ -302,12 +302,13 @@ async function askGemini(a, ctx) {
     const out = (json ? String(json.response || "") : r.out).trim();
     const all = `${r.out}\n${r.err}`;
     const errTail = r.err.trim().slice(-1500);
+    const partial = capReply(out);
     // uma resposta longa e bem-sucedida pode falar de "rate limit" no próprio conteúdo: aí só vale o stderr
     const limitSource = r.code !== 0 || out.length < 400 ? all : r.err;
     if (LIMIT.test(limitSource)) {
       limitUntil = Date.now() + LIMIT_COOLDOWN_MS;
       limitDetail = limitLine(limitSource);
-      return quotaError(`${limitMessage()}${out ? `\n\nO que veio antes do limite:\n${out}` : ""}`, 'gemini', limitUntil);
+      return quotaError(`${limitMessage()}${partial ? `\n\nO que veio antes do limite:\n${partial}` : ""}`, 'gemini', limitUntil);
     }
     const modeOff = all.match(MODE_UNAVAILABLE);
     const modeNote = modeOff ? `[O agy avisou que o modo "${modeOff[1]}" não existe nesta conta e rodou no modo padrão.]\n\n` : "";
@@ -322,14 +323,14 @@ async function askGemini(a, ctx) {
           : access === "full"
             ? ' Tente de novo com mode "auto" ou faça a edição com outra IA.'
             : " Faça essa parte com outra IA a partir da proposta, ou peça ao usuário acesso total.";
-      if (mode === "plan" && out) return text(`${modeNote}${out}\n\n[Aviso: o Gemini tentou gravar arquivos, mas ${why}.]`);
-      return text(`${modeNote}O Gemini NAO alterou arquivos: ${why}.${fix}${out ? `\n\nResposta dele:\n${out}` : ""}\n${errTail}`.trim(), true);
+      if (mode === "plan" && partial) return text(`${modeNote}${partial}\n\n[Aviso: o Gemini tentou gravar arquivos, mas ${why}.]`);
+      return text(`${modeNote}O Gemini NAO alterou arquivos: ${why}.${fix}${partial ? `\n\nResposta dele:\n${partial}` : ""}\n${errTail}`.trim(), true);
     }
     if (r.code === 0 && out && (!json || !json.status || json.status === "SUCCESS")) {
       if (!ctx.treeWorker) commitContext(convKey);
       const esc = a.escalar !== false ? escalationRequest(out) : null;
       if (esc !== null) {
-        if (!nextUp) return text(`[O Gemini (${model || "padrão"}, esforço ${effort || "padrão"}) pediu um modelo maior, mas este já é o degrau mais alto. O que ele disse:]\n\n${esc}`);
+        if (!nextUp) return text(`[O Gemini (${model || "padrão"}, esforço ${effort || "padrão"}) pediu um modelo maior, mas este já é o degrau mais alto. O que ele disse:]\n\n${capReply(esc)}`);
         ctx.progress(`Gemini pediu escalonamento: subindo para ${nextUp.label}`);
         const up = await askGemini(
           { ...a, model: nextUp.model, peso: nextUp.peso, effort: nextUp.effort || a.effort, nova_conversa: true, prompt: escalatedPrompt(a.prompt, `o Gemini ${model || ""} (${rung})`.replace("  ", " "), esc) },
@@ -339,14 +340,14 @@ async function askGemini(a, ctx) {
       }
       const prefix = downgraded ? `[Rodei em modo plan: o usuário não liberou "${rawMode}".]\n\n` : "";
       const cont = resumed ? "[continuei a conversa anterior com o Gemini; use nova_conversa: true para um assunto novo]\n\n" : "";
-      return text((ctx.treeWorker ? "" : prefix + lightNote + cont + modeNote) + capReply(out));
+      return text((ctx.treeWorker ? "" : prefix + lightNote + cont + modeNote) + partial);
     }
     if (json && json.status && json.status !== "SUCCESS") {
-      return text(`${modeNote}O agy terminou com status ${json.status}.${out ? `\n\n${out}` : ""}\n${errTail}`.trim(), true);
+      return text(`${modeNote}O agy terminou com status ${json.status}.${partial ? `\n\n${partial}` : ""}\n${errTail}`.trim(), true);
     }
     if (r.code === 0) return text(`${modeNote}O agy terminou sem nenhuma resposta (código 0, saída vazia). Trate como falha: nada foi confirmado.\n${errTail}`.trim(), true);
     const hint = /auth|login|sign in|credential/i.test(all) ? "\n\nO agy parece nao estar logado. Peca ao usuario para conectar o Gemini no Apotheosys." : "";
-    return text(`agy saiu com codigo ${r.code}.\n${modeNote}${out}\n${errTail}${hint}`.trim(), true);
+    return text(`agy saiu com codigo ${r.code}.\n${modeNote}${partial}\n${errTail}${hint}`.trim(), true);
   } finally {
     [...spills, settingsFile].forEach((f) => {
       if (!f) return;

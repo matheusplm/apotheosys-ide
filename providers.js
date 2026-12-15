@@ -123,7 +123,9 @@ const PROVIDERS = {
       const r = await run(exe, ['login', 'status'], 20000, undefined, ctx && ctx.env);
       if (r.missing) return { status: 'missing', detail: 'Falta instalar o Codex CLI (programa de terminal da OpenAI)' };
       const text = `${r.out}\n${r.err}`;
-      if (/not logged in/i.test(text) || !/logged in/i.test(text)) return { status: 'disconnected', detail: 'Não conectado' };
+      if (/not logged in/i.test(text)) return { status: 'disconnected', detail: 'Não conectado' };
+      if (r.timedOut) return { status: 'disconnected', detail: 'O Codex demorou para verificar o login. Use Procurar de novo.' };
+      if (r.code !== 0 || !/logged in/i.test(text)) return { status: 'missing', detail: 'O Codex CLI não iniciou corretamente. Reinstale ou confira o caminho configurado.' };
       const how = (text.match(/logged in (?:using|with) ([^\r\n]+)/i) || [])[1] || 'ChatGPT';
       const cached = ctx && ctx.cachedModels && ctx.cachedModels.length ? ctx.cachedModels : null;
       const live = await fetchGptModels(exe, ctx && ctx.env);
@@ -266,11 +268,9 @@ async function fetchGeminiUsage(exe, env) {
 }
 
 // ---------- instalação pelo botão, sem precisar de administrador ----------
-// Claude: instalador oficial, que grava na pasta do usuário (~/.local/bin). Codex: npm -g; sem
-// permissão na pasta global do npm (Linux/WSL sem sudo), tenta de novo em ~/.local. Antigravity:
-// só pelo site. Cada passo traz o comando para a pessoa rodar na mão se tudo falhar.
 const NO_PERMISSION = /EACCES|EPERM|permission denied|access is denied|acesso negado|operation not permitted/i;
 const GPT_PACKAGES = ['@openai/codex'];
+const CODEX_INSTALL_URL = 'https://chatgpt.com/codex/install.sh';
 
 function installSteps(id, platform, home) {
   const win = platform === 'win32';
@@ -280,9 +280,13 @@ function installSteps(id, platform, home) {
       : [{ cmd: 'bash', args: ['-c', 'curl -fsSL https://claude.ai/install.sh | bash'], manual: 'curl -fsSL https://claude.ai/install.sh | bash' }];
   }
   if (id === 'gpt') {
-    const steps = [{ cmd: 'npm', args: ['install', '-g', ...GPT_PACKAGES], manual: `npm install -g ${GPT_PACKAGES.join(' ')}` }];
-    if (!win) steps.push({ cmd: 'npm', args: ['install', '-g', '--prefix', path.join(home, '.local'), ...GPT_PACKAGES], manual: `npm install -g --prefix ~/.local ${GPT_PACKAGES.join(' ')}`, onlyIfNoPermission: true });
-    return steps;
+    if (win) return [{ cmd: 'npm', args: ['install', '-g', ...GPT_PACKAGES], manual: `npm install -g ${GPT_PACKAGES.join(' ')}` }];
+    if (platform === 'linux' || platform === 'darwin') return [{
+      cmd: 'sh',
+      args: ['-c', 'script=$(mktemp) || exit 1; trap \'rm -f -- "$script"\' EXIT; curl -fsSL "$1" -o "$script" && sh "$script"', 'codex-install', CODEX_INSTALL_URL],
+      env: { CODEX_NON_INTERACTIVE: '1', CODEX_INSTALL_DAEMON_ONLY: '0', CODEX_INSTALL_DEFER_SELECTION: '0', CODEX_INSTALL_DIR: path.join(home, '.local', 'bin') },
+      manual: `curl -fsSL ${CODEX_INSTALL_URL} | sh`,
+    }];
   }
   return [];
 }

@@ -179,8 +179,11 @@ const CASES = [
         throw new Error('a busca por hash completo não usou a resolução direta');
       }
       await graph.onMessage({ type: 'setFilters', filters: { search: '' } });
+      await graph.onMessage({ type: 'setFilters', filters: { branch: 'refs/heads/main' } });
+      if (graph.graphPage.data.status.branch !== 'main') throw new Error('filtrar o histórico alterou a branch em uso');
+      await graph.onMessage({ type: 'setFilters', filters: { branch: '__ALL__' } });
       const branchCommit = graph.graphPage.data.commits.find((commit) => commit.refs.some((ref) => ref.type === 'branch' && ref.name === 'feature/grafo'));
-      await graph.onMessage({ type: 'checkoutBranch', refs: branchCommit.refs.filter((ref) => ref.type === 'branch') });
+      await graph.onMessage({ type: 'checkoutBranch', repo: graph.currentRepo, refs: branchCommit.refs.filter((ref) => ref.type === 'branch') });
       await waitFor(() => graph.graphPage.data.status.branch === 'feature/grafo', 10000, 'checkout da branch no Git Graph');
     },
   ],

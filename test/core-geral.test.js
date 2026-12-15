@@ -1736,10 +1736,34 @@ test('resultado em segundo plano que o líder não buscou chega à síntese', as
   const finishing = p.finishDelegatedTurn(engine, { stopReason: 'end_turn' });
   assert.equal(p.agentsRunning(), 1);
   assert.deepEqual(prompts, []);
-  p.onDelegatedAgent({ ...event, status: 'completed', result: 'O caso de teste passou.' });
+  p.onDelegatedAgent({ ...event, status: 'completed', result: `O caso de teste passou.\n${'x'.repeat(30000)}\nFim do relatório.` });
   assert.equal((await finishing).stopReason, 'end_turn');
   assert.equal(prompts.length, 1);
   assert.match(prompts[0], /O caso de teste passou\./);
+  assert.match(prompts[0], /Fim do relatório\./);
+  assert.ok(prompts[0].length < 12500);
+});
+
+test('síntese interrompida preserva o relatório e contabiliza as chamadas já feitas uma vez', async () => {
+  const { p, engine } = providerWithRunningAgents();
+  const report = { id: 'ponte', role: 'Claude', task: 'Testar', status: 'done', bridgeJob: 'ponte', bridgeResult: 'Testes passaram.' };
+  p.agySubs = [];
+  p.agentLog = new Map([[report.id, report]]);
+  p.turnAgentIds = new Set([report.id]);
+  p.agentAutonomousUsage = { input: 4 };
+  engine.prompt = async () => ({ stopReason: 'cancelled', usage: { input: 2 } });
+  const interrupted = await p.finishDelegatedTurn(engine, { stopReason: 'end_turn', usage: { input: 10 } });
+  assert.equal(interrupted.stopReason, 'cancelled');
+  assert.equal(interrupted.usage.input, 16);
+  assert.equal(report.bridgeSummarized, undefined);
+
+  engine.prompt = async (blocks) => {
+    assert.match(blocks[0].text, /Testes passaram/);
+    return { stopReason: 'end_turn', usage: { input: 5 } };
+  };
+  const resumed = await p.finishDelegatedTurn(engine, { ...interrupted, stopReason: 'end_turn' });
+  assert.equal(resumed.usage.input, 21);
+  assert.equal(report.bridgeSummarized, true);
 });
 
 test('frente Gemini falha antes de iniciar e o orquestrador retoma o worktree uma só vez', async () => {
@@ -1782,6 +1806,7 @@ test('recuperação não repete frente já substituída e respeita bloqueio, cot
     p.onDelegatedAgent({ ...event, status: 'delivered' });
   };
   delivered({ ...base, id: 'locked', status: 'failed', recovery: { ...base.recovery, failureCode: 'APO_WORKTREE_DENIED' } });
+  delivered({ ...base, id: 'budget', status: 'failed', recovery: { ...base.recovery, failureCode: 'APO_AGENT_BUDGET' } });
   delivered({ ...base, id: 'limited', status: 'failed', quota: { key: 'gemini' } });
   delivered({ ...base, id: 'original', taskKey: 'same-task', status: 'failed' });
   delivered({ ...base, id: 'done', kind: 'claude', taskKey: 'same-task', status: 'completed' });
@@ -1899,12 +1924,21 @@ function providerWithQuotaRecovery() {
 }
 
 test('cota: retoma a espera no mesmo pedido, com arquivos e anexo, usando uma só reserva', async () => {
-  const { p, engine, posts, prompts, blocks, failed, calls, exhausted } = providerWithQuotaRecovery();
-  const running = p.finishTurnAfterSubagentQuota(engine, { stopReason: 'end_turn' }, blocks, blocks[0].text);
+  const { p, engine, reserve, posts, prompts, blocks, failed, calls, exhausted } = providerWithQuotaRecovery();
+  const resume = reserve.prompt;
+  reserve.prompt = async (...args) => ({ ...await resume(...args), usage: { input: 5 } });
+  p.agentAutonomousUsage = { input: 3 };
+  const running = p.finishTurnAfterSubagentQuota(engine, { stopReason: 'end_turn', engine: 'agy', usage: { input: 10 } }, blocks, blocks[0].text);
   assert.ok(p.agentHold);
   p.onSubagents([failed]);
   p.onSubagents([failed]);
-  assert.equal((await running).stopReason, 'end_turn');
+  const result = await running;
+  assert.equal(result.stopReason, 'end_turn');
+  assert.equal(result.usage.input, 18);
+  assert.deepEqual(result.usage.byEngine, {
+    agy: { tokens: 13, cacheRead: 0 },
+    claude: { tokens: 5, cacheRead: 0 },
+  });
   assert.deepEqual([...exhausted], ['gemini']);
   assert.deepEqual(prompts, []);
   assert.equal(calls.length, 1);

@@ -36,7 +36,7 @@ const CATALOG = [
     name: 'Codex / OpenAI (conta ChatGPT)',
     auth: 'cli',
     summary: 'GPT pelo Codex CLI com a conta do ChatGPT.',
-    install: ['Instale: npm install -g @openai/codex', 'Entre com: codex login', 'Confira com: codex login status'],
+    install: [process.platform === 'win32' ? 'Instale: npm install -g @openai/codex' : 'Instale: curl -fsSL https://chatgpt.com/codex/install.sh | sh', 'Entre com: codex login', 'Confira com: codex login status'],
     verify: { exe: 'codex', args: ['login', 'status'], okPattern: 'logged in', badPattern: 'not logged in' },
     secretName: null,
     engine: 'O engine GPT usa o Codex CLI nativo com a conta do ChatGPT.',

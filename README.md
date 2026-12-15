@@ -73,13 +73,13 @@ Na página de [Releases](../../releases/latest):
 |---|---|---|
 | **Claude** | [Claude Code](https://claude.com/claude-code) (extensão ou CLI `claude`), logado | assinatura Claude (Pro ou Max) |
 | **Gemini** | [Antigravity](https://antigravity.google) CLI (`agy`), logado | conta Google (planos do Google AI dão mais cota) |
-| **GPT** | [Codex CLI](https://developers.openai.com/codex/cli): `npm install -g @openai/codex` | conta do ChatGPT |
+| **GPT** | [Codex CLI](https://learn.chatgpt.com/docs/codex/cli), pelo botão Instalar no Apotheosys | conta do ChatGPT |
 
 Basta uma para começar. Com duas ou mais, o modo unificado divide o trabalho e troca sozinho quando uma cota acaba.
 
 ### VS Code conectado ao WSL
 
-Instale a extensão no destino **WSL** da janela remota e o Codex dentro da mesma distribuição (`npm install -g @openai/codex`). Confira `codex --version` e `codex login status` em um terminal WSL; o login do Windows e o do Linux podem ter estados diferentes. O GPT usa `codex exec --json`, sem precisar do adaptador `codex-acp`.
+Instale a extensão no destino **WSL** da janela remota e use o botão **Instalar** do Codex dentro da mesma distribuição. A IDE usa o instalador nativo da OpenAI e encontra `~/.local/bin/codex` mesmo antes de reiniciar o shell. Para instalar manualmente no WSL, rode `curl -fsSL https://chatgpt.com/codex/install.sh | sh`. Confira `~/.local/bin/codex --version` e `~/.local/bin/codex login status`. O login do Windows e o do Linux podem ter estados diferentes. O GPT usa `codex exec --json`, sem precisar do adaptador `codex-acp`.
 
 Use caminhos Linux nos pedidos, por exemplo `/home/usuario/projeto`. Se uma unidade Windows aponta para a raiz dessa distribuição, é possível traduzir referências antigas configurando, nas configurações remotas:
 

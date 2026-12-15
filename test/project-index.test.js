@@ -11,12 +11,48 @@ const { chunkText, maskSecrets, symbolsOf } = require('../lib/project-index/chun
 const os = require('node:os');
 const { dataDir, endpoint, inside, profileId, profileDir, ensureProfileDir } = require('../lib/project-index/paths');
 const { ProjectIndexManager, formatContextNote, worthSearching, relevantHit, relevantHits } = require('../lib/project-index/manager');
+const { IndexClient } = require('../lib/project-index/client');
 const { termsIn } = require('../lib/project-index/indexer');
 const { queryTerms, exactNames } = require('../lib/project-index/store');
 const { UnigramTokenizer } = require('../lib/project-index/tokenizer');
 const { searchSkills } = require('../knowledge');
 
 const ROOT = path.join(__dirname, '..');
+
+test('o índice ignora uma abertura pendente se a sessão encerrou', async () => {
+  const manager = Object.create(ProjectIndexManager.prototype);
+  let resolveOpen;
+  const requests = [];
+  Object.assign(manager, {
+    started: true, enabled: () => true, roots: () => ['/repo-a', '/repo-b'], exclude: () => [],
+    statuses: new Map(), timers: new Map(), disposables: [],
+    client: {
+      call(method, params) {
+        requests.push(params.root);
+        return new Promise(resolve => { resolveOpen = resolve; });
+      },
+      dispose() {},
+    },
+  });
+  const opening = manager.openAll();
+  manager.dispose();
+  resolveOpen({ state: 'pronto' });
+  await opening;
+  assert.deepEqual(requests, ['/repo-a']);
+  assert.equal(manager.statuses.size, 0);
+  assert.equal(manager.poll, undefined);
+});
+
+test('o cliente encerrado durante a descoberta não inicia outro worker', async () => {
+  const client = new IndexClient({ dataDir: os.tmpdir() });
+  let resolveDiscovery;
+  client.tryInfo = () => new Promise(resolve => { resolveDiscovery = resolve; });
+  client.startWorker = () => assert.fail('o worker iniciou após o encerramento');
+  const connecting = client.connect();
+  client.dispose();
+  resolveDiscovery(false);
+  await assert.rejects(connecting, /cliente do índice encerrado/);
+});
 
 test('índice: dependências, gerados, binários e credenciais ficam fora', () => {
   for (const p of ['node_modules/x/a.js', 'dist/app.js', '.env', '.env.production', 'config/secrets.yml', 'keys/server.pem', 'id_rsa',

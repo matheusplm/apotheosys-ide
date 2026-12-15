@@ -38,6 +38,7 @@
   const el = {
     repo: $('gg-repo'),
     branch: $('gg-branch'),
+    checkout: $('gg-checkout'),
     search: $('gg-search'),
     clearSearch: $('gg-clear-search'),
     tRemotes: $('gg-t-remotes'),
@@ -56,6 +57,7 @@
     compareClear: $('gg-compare-clear'),
     headInfo: $('gg-head-info'),
     statsInfo: $('gg-stats-info'),
+    progress: $('gg-progress'),
     history: $('gg-history'),
     rows: $('gg-rows'),
     loadMoreWrap: $('gg-load-more-wrap'),
@@ -73,6 +75,9 @@
 
   let toastTimer = null;
   let searchTimer = null;
+  let checkoutWorking = false;
+  let branchOptions = '';
+  let renderedBranch = state.filters.branch;
 
   function laneColor(idx) {
     return LANE_COLORS[Math.abs(Number(idx) || 0) % LANE_COLORS.length];
@@ -216,33 +221,39 @@
 
     const detached = d.status.branch === '(detached)';
     const currentBranch = d.status.branch || 'HEAD';
+    el.checkout.disabled = checkoutWorking;
     const currentFilter = detached ? 'Histórico do HEAD' : `Branch atual (${currentBranch})`;
     const opts = [
-      `<option value="__ALL__"${state.filters.branch === '__ALL__' ? ' selected' : ''}>Todas as branches</option>`,
-      `<option value="__CURRENT__"${state.filters.branch === '__CURRENT__' ? ' selected' : ''}>${U.esc(currentFilter)}</option>`,
+      '<option value="__ALL__">Histórico de todas as branches</option>',
+      `<option value="__CURRENT__">${U.esc(currentFilter)}</option>`,
     ];
     if (d.branches && d.branches.length) {
       opts.push('<optgroup label="Locais">');
       for (const b of d.branches) {
-        opts.push(`<option value="${U.esc(b.name)}"${state.filters.branch === b.name ? ' selected' : ''}>${b.isHead ? '* ' : ''}${U.esc(b.name)}</option>`);
+        opts.push(`<option value="refs/heads/${U.esc(b.name)}">${b.isHead ? '* ' : ''}${U.esc(b.name)}</option>`);
       }
       opts.push('</optgroup>');
     }
     if (d.remoteBranches && d.remoteBranches.length && state.filters.showRemotes) {
       opts.push('<optgroup label="Remotas">');
-      for (const rb of d.remoteBranches.slice(0, 60)) {
-        opts.push(`<option value="${U.esc(rb.name)}"${state.filters.branch === rb.name ? ' selected' : ''}>${U.esc(rb.name)}</option>`);
+      for (const rb of d.remoteBranches) {
+        opts.push(`<option value="refs/remotes/${U.esc(rb.name)}">${U.esc(rb.name)}</option>`);
       }
       opts.push('</optgroup>');
     }
     if (d.tags && d.tags.length) {
       opts.push('<optgroup label="Tags">');
-      for (const t of d.tags.slice(0, 40)) {
-        opts.push(`<option value="${U.esc(t.name)}"${state.filters.branch === t.name ? ' selected' : ''}>${U.esc(t.name)}</option>`);
+      for (const t of d.tags) {
+        opts.push(`<option value="refs/tags/${U.esc(t.name)}">${U.esc(t.name)}</option>`);
       }
       opts.push('</optgroup>');
     }
-    el.branch.innerHTML = opts.join('');
+    const options = opts.join('');
+    if (options !== branchOptions) {
+      el.branch.innerHTML = options;
+      branchOptions = options;
+    }
+    if (el.branch.value !== state.filters.branch) el.branch.value = state.filters.branch;
 
     for (const [button, pressed] of [[el.tRemotes, state.filters.showRemotes], [el.tStashes, state.filters.showStashes], [el.tFirst, state.filters.firstParent]]) {
       button.classList.toggle('on', !!pressed);
@@ -642,7 +653,7 @@
       if (rType === 'branch' || rType === 'remote' || (rType === 'head' && !detachedHead)) {
         items.push({ header: `Branch: ${rName}` });
         if (rType !== 'head') {
-          items.push({ id: 'ref-checkout', label: branchCheckoutLabel([{ type: rType, name: rName }]), run: () => vscode.postMessage({ type: 'checkout', ref: rName, refType: rType }) });
+          items.push({ id: 'ref-checkout', label: branchCheckoutLabel([{ type: rType, name: rName }]), run: () => requestCheckout({ type: 'checkout', ref: rName, refType: rType }) });
           items.push({ id: 'ref-merge', label: `Merge "${rName}" na atual`, run: () => vscode.postMessage({ type: 'merge', ref: rName }) });
           items.push({ id: 'ref-rebase', label: `Rebase atual sobre "${rName}"`, run: () => vscode.postMessage({ type: 'rebase', ref: rName }) });
         }
@@ -655,7 +666,7 @@
         items.push({ sep: true });
       } else if (rType === 'tag') {
         items.push({ header: `Tag: ${rName}` });
-        items.push({ id: 'tag-checkout', label: `Abrir tag "${rName}" (HEAD desanexado)`, run: () => vscode.postMessage({ type: 'checkout', ref: rName, refType: 'tag' }) });
+        items.push({ id: 'tag-checkout', label: `Abrir tag "${rName}" (HEAD desanexado)`, run: () => requestCheckout({ type: 'checkout', ref: rName, refType: 'tag' }) });
         items.push({ id: 'tag-del', label: `Excluir tag "${rName}"`, danger: true, run: () => vscode.postMessage({ type: 'deleteTag', name: rName }) });
         items.push({ sep: true });
       }
@@ -681,10 +692,10 @@
     items.push({ header: `Commit ${commit.shortHash}` });
     const branches = checkoutBranches(commit);
     if (!refTarget && branches.length) {
-      items.push({ id: 'c-branch-checkout', label: branchCheckoutLabel(branches), run: () => vscode.postMessage({ type: 'checkoutBranch', refs: branches }) });
+      items.push({ id: 'c-branch-checkout', label: branchCheckoutLabel(branches), run: () => requestCheckout({ type: 'checkoutBranch', refs: branches }) });
     }
     items.push({ id: 'c-branch', label: 'Criar branch a partir daqui...', run: () => vscode.postMessage({ type: 'createBranch', startPoint: commit.hash }) });
-    items.push({ id: 'c-checkout', label: 'Abrir commit (HEAD desanexado)', run: () => vscode.postMessage({ type: 'checkout', ref: commit.hash, refType: 'commit' }) });
+    items.push({ id: 'c-checkout', label: 'Abrir commit (HEAD desanexado)', run: () => requestCheckout({ type: 'checkout', ref: commit.hash, refType: 'commit' }) });
     items.push({ id: 'c-tag', label: 'Criar tag aqui...', run: () => vscode.postMessage({ type: 'createTag', hash: commit.hash }) });
     items.push({ sep: true });
     items.push({ id: 'c-cherry', label: 'Cherry-pick na branch atual', run: () => vscode.postMessage({ type: 'cherryPick', hash: commit.hash }) });
@@ -712,8 +723,16 @@
     vscode.postMessage({ type: 'setFilters', filters: state.filters });
   }
 
-  el.repo.addEventListener('change', () => vscode.postMessage({ type: 'selectRepo', repo: el.repo.value }));
+  function requestCheckout(message) {
+    if (state.data && !checkoutWorking) vscode.postMessage({ ...message, repo: state.data.repo.path });
+  }
+
+  el.repo.addEventListener('change', () => {
+    hideCtxMenu();
+    vscode.postMessage({ type: 'selectRepo', repo: el.repo.value });
+  });
   el.branch.addEventListener('change', () => applyFilterUpdate({ branch: el.branch.value, limit: 150 }));
+  el.checkout.addEventListener('click', () => requestCheckout({ type: 'pickCheckoutBranch' }));
 
   el.search.addEventListener('input', () => {
     const val = el.search.value;
@@ -730,7 +749,11 @@
     applyFilterUpdate({ search: '', limit: 150 });
   });
 
-  el.tRemotes.addEventListener('click', () => applyFilterUpdate({ showRemotes: !state.filters.showRemotes }));
+  el.tRemotes.addEventListener('click', () => {
+    const showRemotes = !state.filters.showRemotes;
+    const branch = !showRemotes && state.filters.branch.startsWith('refs/remotes/') ? '__ALL__' : state.filters.branch;
+    applyFilterUpdate({ showRemotes, branch });
+  });
   el.tStashes.addEventListener('click', () => applyFilterUpdate({ showStashes: !state.filters.showStashes }));
   el.tFirst.addEventListener('click', () => applyFilterUpdate({ firstParent: !state.filters.firstParent }));
 
@@ -845,7 +868,7 @@
       const a = actionBtn.dataset.a;
       if (a === 'copyHash') return vscode.postMessage({ type: 'copy', text: actionBtn.dataset.hash, label: 'Hash copiado.' });
       if (a === 'jumpCommit') return selectCommit(actionBtn.dataset.hash, false);
-      if (a === 'checkoutBranch' && state.details) return vscode.postMessage({ type: 'checkoutBranch', refs: checkoutBranches(state.details) });
+      if (a === 'checkoutBranch' && state.details) return requestCheckout({ type: 'checkoutBranch', refs: checkoutBranches(state.details) });
       if (a === 'createBranch') return vscode.postMessage({ type: 'createBranch', startPoint: actionBtn.dataset.hash });
       if (a === 'cherryPick') return vscode.postMessage({ type: 'cherryPick', hash: actionBtn.dataset.hash });
       if (a === 'revert') return vscode.postMessage({ type: 'revert', hash: actionBtn.dataset.hash });
@@ -972,8 +995,14 @@
     const m = ev.data;
     if (!m || typeof m !== 'object' || !m.type) return;
     switch (m.type) {
+      case 'checkoutState':
+        checkoutWorking = Boolean(m.working);
+        el.checkout.disabled = checkoutWorking || !state.data;
+        el.checkout.textContent = checkoutWorking ? 'Trocando branch…' : 'Trocar branch…';
+        return;
       case 'loading':
         graphLoading = Boolean(m.loading);
+        el.progress.hidden = !graphLoading;
         if (!graphLoading) loadingMore = false;
         el.loadMore.disabled = graphLoading || loadingMore;
         el.history.setAttribute('aria-busy', String(graphLoading));
@@ -982,11 +1011,13 @@
       case 'graphData': {
         const oldRepo = state.data?.repo?.path;
         const sameRepo = oldRepo && oldRepo === m.data?.repo?.path;
+        const branchChanged = m.filters && renderedBranch !== m.filters.branch;
         const top = el.history.scrollTop;
         const oldRows = state.data?.commits || [];
         const topHash = oldRows[Math.floor(top / ROW_H)]?.hash;
         state.repos = m.repos || [];
         state.filters = m.filters || state.filters;
+        renderedBranch = state.filters.branch;
         const patch = sameRepo ? m.rowsPatch : null;
         if (patch) {
           state.data = {
@@ -996,7 +1027,7 @@
         } else {
           state.data = m.data;
         }
-        if ((oldRepo && !sameRepo) || (state.selectedHash === 'UNCOMMITTED' && !state.data?.status?.totalChanges)) {
+        if (m.resetScroll || (oldRepo && !sameRepo) || (state.selectedHash === 'UNCOMMITTED' && !state.data?.status?.totalChanges)) {
           state.selectedHash = state.compareFrom = state.compareTo = state.details = null;
           state.detailsLoading = false;
           state.detailsError = '';
@@ -1007,13 +1038,14 @@
         el.loadMore.disabled = graphLoading;
         renderToolbarMeta();
         renderRows(patch);
-        const nextTop = sameRepo && topHash ? (state.data?.commits || []).findIndex((commit) => commit.hash === topHash) : -1;
+        const nextTop = sameRepo && !m.resetScroll && !branchChanged && topHash ? (state.data?.commits || []).findIndex((commit) => commit.hash === topHash) : -1;
         el.history.scrollTop = nextTop >= 0 ? nextTop * ROW_H + top % ROW_H : 0;
         return;
       }
 
       case 'empty':
         state.data = null;
+        el.checkout.disabled = true;
         state.selectedHash = state.compareFrom = state.compareTo = state.details = null;
         state.detailsLoading = false;
         state.detailsError = '';

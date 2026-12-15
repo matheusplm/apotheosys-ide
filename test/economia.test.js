@@ -89,7 +89,7 @@ test('pontes: resposta com teto, gasto registrado e contexto só marcado depois 
     const lib = await import('../mcp/lib/server.mjs');
     const long = 'a'.repeat(70000);
     const capped = lib.capReply(long);
-    assert.ok(capped.length < 61000);
+    assert.ok(capped.length <= 12000);
     assert.match(capped, /resposta cortada: 70000 caracteres/);
     assert.equal(lib.capReply('curta'), 'curta');
     lib.recordUsage({ engine: 'claude', model: 'haiku', input: 1000, output: 200, cacheRead: 5000 });
@@ -122,6 +122,15 @@ test('conversa: o gasto dos agentes das pontes entra no total, separado por IA',
     // turno só de agentes (o orquestrador não informou uso) também conta
     store.record(s, { type: 'turnEnd', engine: 'claude', agents: { gpt: { tokens: 500 } } });
     assert.equal(s.spend.byEngine['gpt (agentes)'].tokens, 500);
+    assert.equal(s.spend.turns, 2);
+    store.record(s, { type: 'turnEnd', engine: 'claude', usage: {
+      input: 125, cacheRead: 10,
+      byEngine: { agy: { tokens: 110, cacheRead: 10 }, claude: { tokens: 25, cacheRead: 0 } },
+    } });
+    assert.equal(s.spend.tokens, 1150 + 23000 + 500 + 135);
+    assert.equal(s.spend.turns, 3);
+    assert.deepEqual(s.spend.byEngine.agy, { tokens: 110, cacheRead: 10, turns: 1 });
+    assert.deepEqual(s.spend.byEngine.claude, { tokens: 1175, cacheRead: 1000, turns: 2 });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

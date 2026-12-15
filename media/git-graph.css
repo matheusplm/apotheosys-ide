@@ -43,6 +43,8 @@ body.gg-page:is(.vscode-light, .vscode-high-contrast-light) {
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .gg-select,
@@ -64,7 +66,17 @@ body.gg-page:is(.vscode-light, .vscode-high-contrast-light) {
 }
 
 .gg-select {
-  max-width: 210px;
+  max-width: min(100%, 210px);
+  min-width: 0;
+}
+
+.gg-checkout {
+  border-color: var(--focus);
+  white-space: nowrap;
+}
+
+.gg-progress {
+  color: var(--muted);
 }
 
 .gg-search-wrap {
@@ -171,6 +183,7 @@ body.gg-page:is(.vscode-light, .vscode-high-contrast-light) {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
   padding: 6px 12px;
   border-bottom: 1px solid var(--border);
@@ -186,6 +199,8 @@ body.gg-page:is(.vscode-light, .vscode-high-contrast-light) {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .gg-stats-info {

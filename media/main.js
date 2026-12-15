@@ -228,7 +228,7 @@
       ctxAuditBtnEl.id = 'ctxAuditBtn';
       ctxAuditBtnEl.hidden = true;
       ctxAuditBtnEl.title = 'Saúde do contexto e auditoria do último turno';
-      barEl.insertBefore(ctxAuditBtnEl, usageEl || sendBtn || null);
+      (barEl.querySelector('.bar-actions') || barEl).insertBefore(ctxAuditBtnEl, usageEl || sendBtn || null);
     }
 
     return { auditPop: auditPopEl, wtBar: wtBarEl, queueBar: queueBarEl, ctxAuditBtn: ctxAuditBtnEl };
@@ -789,6 +789,9 @@
   }
 
   function toolCall(u) {
+    if (u.name === 'read_file' && AGENT_KINDS[u.kind]) {
+      u = { ...u, kind: 'read', title: u.title || u.rawInput?.Path || u.args?.Path };
+    }
     let t = tools.get(u.toolCallId);
     const created = !t;
     if (!t) {
@@ -838,6 +841,7 @@
     }
     renderTool(t);
     if (AGENT_KINDS[t.data.kind]) flowMgr.agentNode(t, u.toolCallId);
+    else if (/^(read|search)$/.test(t.data.kind)) flowMgr.setLocalPhase(turn?._flow, 'procurando no projeto');
     finalizePending();
     const grp = t.node.parentElement && t.node.parentElement.classList.contains('tg-body') ? t.node.parentElement.parentElement : null;
     if (grp) updateToolGroup(grp);
@@ -1922,6 +1926,13 @@
   }
 
   const POPS = [picker, usagePop, accountsPop, auditPop].filter(Boolean);
+  function fitComposerMenus() {
+    if (!composerEl) return;
+    const space = Math.floor(composerEl.getBoundingClientRect().top) - 8;
+    composerEl.style.setProperty('--menu-space', `${Math.max(0, space)}px`);
+  }
+  if (composerEl && typeof ResizeObserver === 'function') new ResizeObserver(fitComposerMenus).observe(composerEl);
+  window.addEventListener('resize', fitComposerMenus);
   function syncAriaExpanded() {
     if (modelBtn) modelBtn.setAttribute('aria-expanded', picker && !picker.hidden ? 'true' : 'false');
     if (usageEl) usageEl.setAttribute('aria-expanded', usagePop && !usagePop.hidden ? 'true' : 'false');
@@ -1953,8 +1964,10 @@
       if (ae && ae !== document.body) lastTriggerEl = ae;
     }
     if (settingsEl) settingsEl.hidden = true;
+    hidePopup();
     POPS.forEach((x) => x !== p && (x.hidden = true));
     p.hidden = false;
+    fitComposerMenus();
     syncAriaExpanded();
     if (p === picker) {
       renderPicker();
@@ -2051,6 +2064,7 @@
     switch (u.sessionUpdate) {
       case 'agent_message_chunk':
         chunk('text', u.content);
+        flowMgr.setLocalPhase(turn?._flow, 'preparando a resposta');
         flowMgr.gateReply(turn?._flow, u.content?.type === 'text' ? u.content.text : '');
         return;
       case 'agent_thought_chunk':
@@ -2521,6 +2535,7 @@
   }
 
   function renderSlashList() {
+    if (POPS.some((p) => !p.hidden)) closeAllPops(false);
     slashIdx = Math.max(0, Math.min(slashIdx, slashItems.length - 1));
     slashEl.innerHTML = '';
     slashItems.forEach((c, i) => {
@@ -2544,6 +2559,7 @@
       slashEl.appendChild(it);
     });
     slashEl.hidden = false;
+    fitComposerMenus();
     if (input) input.setAttribute('aria-expanded', 'true');
     highlightSlashItem();
   }

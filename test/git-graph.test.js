@@ -197,6 +197,7 @@ test('checkout do grafo segue branches e só desanexa o HEAD por commit ou tag e
 
     const hash = await runGit(dir, ['rev-parse', 'HEAD']);
     await runGit(dir, ['tag', 'grafo-local']);
+    assert.ok((await gitData.getGraphRefs(dir)).branches.some(b => b.name === 'grafo-local'));
     await runGit(dir, ['tag', 'v1.0.0']);
     await runGit(dir, ['update-ref', 'refs/remotes/origin/main', hash]);
     await assert.rejects(gitData.checkoutRef(dir, 'origin/main', 'remote'));
@@ -213,6 +214,45 @@ test('checkout do grafo segue branches e só desanexa o HEAD por commit ou tag e
   } finally {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
+});
+
+test('o filtro usa a referência exata quando uma branch com acento também é nome de tag', async (t) => {
+  const dir = await createTempRepo();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const name = 'feature/revisão';
+  const tagged = await runGit(dir, ['rev-parse', 'HEAD']);
+  await runGit(dir, ['tag', name]);
+  await runGit(dir, ['branch', name]);
+  await gitData.checkoutRef(dir, name);
+  await runGit(dir, ['commit', '--allow-empty', '-m', 'commit só da branch']);
+  const refs = await gitData.getGraphRefs(dir);
+  assert.ok(refs.branches.some(b => b.name === name && b.isHead));
+  assert.ok(refs.tags.some(tag => tag.name === name));
+  const branch = await gitData.getGraphData(dir, { branch: `refs/heads/${name}` });
+  assert.equal(branch.commits[0].subject, 'commit só da branch');
+  const tag = await gitData.getGraphData(dir, { branch: `refs/tags/${name}` });
+  assert.equal(tag.commits[0].hash, tagged);
+  await assert.rejects(gitData.getGraphData(dir, { branch: '--all' }), /Referência inválida/);
+});
+
+test('checkout protege alterações locais e a branch que está em outro worktree', async (t) => {
+  const dir = await createTempRepo();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const file = path.join(dir, 'README.md');
+  await runGit(dir, ['switch', '-c', 'feature/checkout']);
+  fs.writeFileSync(file, 'Conteúdo da branch\n');
+  await runGit(dir, ['commit', '-am', 'altera o README']);
+  await gitData.checkoutRef(dir, 'main');
+
+  fs.writeFileSync(file, 'Rascunho local\n');
+  await assert.rejects(gitData.checkoutRef(dir, 'feature/checkout'), /would be overwritten/);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'Rascunho local\n');
+  assert.equal(await runGit(dir, ['branch', '--show-current']), 'main');
+
+  const linkedWorktree = path.join(dir, 'worktree-de-teste');
+  await runGit(dir, ['worktree', 'add', linkedWorktree, 'feature/checkout']);
+  await assert.rejects(gitData.checkoutRef(dir, 'feature/checkout'), /already (?:checked out|used by worktree)/);
+  assert.equal(await runGit(dir, ['branch', '--show-current']), 'main');
 });
 
 test('discoverRepos acha repositorios aninhados e repoForFile escolhe o mais interno', async () => {

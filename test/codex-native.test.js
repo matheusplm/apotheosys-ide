@@ -73,12 +73,12 @@ test('ponte transmite a árvore separada dos recibos e não retoma a mesma threa
       const done = pending.get(r.id); if (done) { pending.delete(r.id); done(r); }
     }
   });
-  const call = () => new Promise(resolve => {
+  const call = (resume = false) => new Promise(resolve => {
     const id = ++seq; pending.set(id, resolve);
-    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'ask_gpt', arguments: { prompt: 'Implemente as partes independentes.', mode: 'plan', com_contexto: false, escalar: false } } }) + '\n');
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'ask_gpt', arguments: { prompt: 'Implemente as partes independentes.', mode: 'plan', com_contexto: false, escalar: false, ...(resume ? { nova_conversa: false } : {}) } } }) + '\n');
   });
   assert.equal((await call()).result.isError, false);
-  const replies = await Promise.all([call(), call()]);
+  const replies = await Promise.all([call(true), call(true)]);
   assert.ok(replies.every(r => !r.result.isError));
   const calls = fs.readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse);
   assert.equal(calls.filter(c => c.args.includes('resume')).length, 1);
@@ -161,12 +161,12 @@ test('ponte GPT não repete tarefa após rejeição de aprovação nem pede novo
       if (pending.has(r.id)) { pending.get(r.id)(r); pending.delete(r.id); }
     }
   });
-  const call = (prompt = 'implemente o ajuste', mode = 'edit') => new Promise(resolve => {
+  const call = (prompt = 'implemente o ajuste', mode = 'edit', resume = false) => new Promise(resolve => {
     const id = ++seq; pending.set(id, resolve);
-    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'ask_gpt', arguments: { prompt, mode, escalar: false } } }) + '\n');
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'ask_gpt', arguments: { prompt, mode, escalar: false, ...(resume ? { nova_conversa: false } : {}) } } }) + '\n');
   });
   assert.equal((await call()).result.isError, false);
-  const failed = (await call()).result;
+  const failed = (await call(undefined, undefined, true)).result;
   assert.equal(failed.isError, true);
   assert.match(failed.content[0].text, /Falha de aprovação/);
   assert.doesNotMatch(failed.content[0].text, /Peça ao usuário para conectar/);

@@ -10,7 +10,7 @@ const vm = require('vm');
 function harness() {
   const made = [];
   function fakeEl(tag) {
-    const store = { children: [], dataset: {}, style: {}, attrs: {}, tag, listeners: {} };
+    const store = { children: [], dataset: {}, style: { setProperty() {} }, attrs: {}, tag, listeners: {} };
     const cls = new Set();
     const target = function () {};
     const p = new Proxy(target, {
@@ -325,6 +325,16 @@ test('rolagem: arrastar a barra devagar (mais de 1 s parado) não briga com o us
   } finally {
     D.now = realNow;
   }
+});
+
+test('abrir o seletor de modelos fecha a lista de comandos do chat', () => {
+  const h = harness();
+  const { modelBtn, picker, slash } = h.byId;
+  picker.hidden = true;
+  slash.hidden = false;
+  modelBtn.dispatch('click', { stopPropagation() {} });
+  assert.equal(picker.hidden, false);
+  assert.equal(slash.hidden, true);
 });
 
 test('fila: mensagem que a IDE mandou para a fila sai do meio da conversa', () => {

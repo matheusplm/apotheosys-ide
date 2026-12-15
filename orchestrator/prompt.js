@@ -305,7 +305,7 @@ function orchestratorPrompt({ cwd, lead: rawLead, member, helpers: rawHelpers = 
     if (lead === 'claude' || lead === 'gpt')
       routes.push(
         `- Leitura pesada vai para o Gemini com ${restricted(modelPolicy, 'gemini') ? 'um modelo leve permitido' : 'peso "leve"'}. Use a ponte para localizar trechos relevantes em arquivos, logs, JSON e diffs grandes. ` +
-          'Peça a resposta já resumida, com caminhos e linhas; chamadas seguidas continuam a mesma conversa (nova_conversa: true ao mudar de assunto). Sua cota fica para decidir e editar.'
+          'Peça a resposta resumida, com caminhos e linhas. As pontes iniciam uma sessão nova. Use nova_conversa: false somente para continuar a mesma frente de trabalho. Sua cota fica para decidir e editar.'
       );
   }
   if (lead === 'gemini' && native)
@@ -373,6 +373,8 @@ ${routingSection(routing, hasHelpers, team)}
 - Antes de editar: se a investigação não resolveu uma escolha que muda o código, a abordagem ou a entrega, peça uma confirmação breve com as opções encontradas (ex.: "A) ajustar o índice existente, B) criar outro"). Escolhas que não mudam a entrega: decida e informe.
 - Conversa, pergunta ou ajuste pontual em 1 arquivo já localizado (no máximo 1 a 2 leituras): faça você mesmo, sem agente.
 - Achar onde um nome, função ou texto aparece no projeto: uma busca sua com a ferramenta de busca, sem agente.
+- Quando o pedido identifica outro projeto, localize esse projeto primeiro dentro das pastas permitidas. Use o workspace aberto como alvo apenas se ele corresponder à referência.
+- Em entregas de investigação, diferencie o que foi localizado, o que foi conferido nos arquivos e o que foi executado. Informe o que ficou pendente quando a execução fizer parte do pedido ou for necessária para confirmar o estado.
 ${triageBody}
 
 ## Pacote de contexto (sempre que delegar)

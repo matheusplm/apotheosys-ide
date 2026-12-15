@@ -55,6 +55,28 @@ test('conversa sem mensagem do usuário não é salva', () => {
   assert.equal(store.list().length, 0);
 });
 
+test('a sessão guarda saltos de contexto na ordem em que aconteceram, com um teto por turno', (t) => {
+  const dir = tmpDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new SessionStore(dir);
+  const session = store.create();
+  const sample = (used, at) => store.record(session, { type: 'update', update: { sessionUpdate: 'usage_update', used, size: 200000, at } });
+  store.record(session, { type: 'user', text: 'investigue' });
+  sample(2000, 1);
+  store.record(session, { type: 'update', update: { sessionUpdate: 'tool_call_update', toolCallId: 'read', status: 'completed' } });
+  sample(22000, 2);
+  sample(23000, 3);
+  assert.deepEqual(session.events.slice(1).map(e => e.update.at || e.update.toolCallId), [1, 'read', 3]);
+
+  for (let i = 0; i < 30; i++) sample(30000 + i * 5000, 4 + i);
+  store.record(session, { type: 'turnEnd', stopReason: 'end_turn' });
+  sample(3000, 34);
+  store.save(session);
+  const samples = store.load(session.id).events.filter(e => e.update?.sessionUpdate === 'usage_update');
+  assert.equal(samples.length, 25);
+  assert.deepEqual([samples[0].update.at, samples.at(-2).update.at, samples.at(-1).update.at], [1, 33, 34]);
+});
+
 test('reconstrói o índice quando ele falta', () => {
   const dir = tmpDir();
   const a = new SessionStore(dir);
@@ -69,12 +91,16 @@ test('respeita o teto de tamanho', () => {
   const store = new SessionStore(tmpDir());
   const s = store.create({ cwd: 'x' });
   store.record(s, { type: 'user', text: 'grande' });
+  store.record(s, { type: 'update', update: { sessionUpdate: 'usage_update', used: 5000, size: 200000 } });
+  store.record(s, { type: 'update', update: { sessionUpdate: 'usage_update', used: 120000, size: 200000 } });
   const big = 'x'.repeat(50000);
   for (let i = 0; i < 120; i++) store.record(s, { type: 'update', update: { sessionUpdate: 'tool_call', toolCallId: `t${i}`, title: big } });
   store.save(s);
   const size = fs.statSync(store.file(s.id)).size;
   assert.ok(size <= 3 * 1024 * 1024, `ficou com ${size} bytes`);
-  assert.ok(store.load(s.id).events.some((e) => e.type === 'user'));
+  const events = store.load(s.id).events;
+  assert.ok(events.some((e) => e.type === 'user'));
+  assert.deepEqual(events.filter(e => e.update?.sessionUpdate === 'usage_update').map(e => e.update.used), [5000, 120000]);
 });
 
 test('48 turnos sobrevivem à compactação e registram qual versão participou da sessão', () => {
