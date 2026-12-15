@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.23.0
+
+- A porta de entrada responde dúvidas gerais e usa trechos recentes da conversa para preparar pedidos que dependem do projeto.
+- A IDE cria um índice local por perfil para encontrar arquivos, símbolos e trechos úteis. A busca textual funciona enquanto a semântica é preparada em segundo plano.
+- O orquestrador recebe trechos relevantes e carrega skills sob demanda. Os agentes recebem as instruções aplicáveis à tarefa delegada.
+- Os instaladores incluem o modelo local e removem o cache do índice na desinstalação.
+
 ## 2.22.4
 
 - Quando uma frente delegada falha, o orquestrador faz uma rodada de recuperação no mesmo pedido. Ele recebe o objetivo, o worktree, os arquivos e a causa da falha para retomar apenas a parte pendente.

@@ -671,4 +671,22 @@ class AgentsStore {
   }
 }
 
-module.exports = { RulesStore, MemoryStore, SkillsStore, AgentsStore, tokens, normTag, normalize, parseFrontmatter, readJson, writeJson, slugify, yamlString, bm25, expand, MEMORY_TYPES, projectDir };
+// Busca de skills por nome e descrição (o índice das skills é só o cabeçalho do SKILL.md).
+// Prefixo de 5 letras aproxima flexões do português ("publicar"/"publicação").
+function searchSkills(list, query, { limit = 8 } = {}) {
+  const stem = (w) => (w.length > 5 ? w.slice(0, 5) : w);
+  const words = expand(tokens(query));
+  if (!words.length) return [];
+  const stems = new Set(words.map(stem));
+  const docs = list.map((x) => [...tokens(x.name), ...tokens(String(x.name || '').replace(/[-_]+/g, ' ')), ...tokens(x.description)].map(stem));
+  const scores = bm25(docs, [...stems]);
+  const wanted = normalize(query);
+  return list
+    .map((skill, i) => ({ skill, score: scores[i] + (skill.name && wanted.includes(normalize(skill.name)) ? 5 : 0) }))
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map((x) => x.skill);
+}
+
+module.exports = { searchSkills, RulesStore, MemoryStore, SkillsStore, AgentsStore, tokens, normTag, normalize, parseFrontmatter, readJson, writeJson, slugify, yamlString, bm25, expand, MEMORY_TYPES, projectDir };

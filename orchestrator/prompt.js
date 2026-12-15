@@ -56,9 +56,8 @@ function knowledgeSection(kb, access) {
       );
   }
   if (kb.skills && kb.skills.length) {
-    out.push('## Skills disponíveis');
-    out.push('Quando a tarefa bater com uma descrição, carregue as instruções com skill_load e siga. Agentes que você criar podem receber o nome da skill.');
-    kb.skills.forEach((s) => out.push(`- ${s.name}: ${String(s.description || '').replace(/\s+/g, ' ').slice(0, 220)}`));
+    out.push('## Skills');
+    out.push(`Há ${kb.skills.length} skill${kb.skills.length === 1 ? '' : 's'} disponíve${kb.skills.length === 1 ? 'l' : 'is'}. Quando a IDE indicar candidatas para a mensagem, avalie pela descrição. Para procurar outras durante a investigação, use skill_search com palavras do assunto (nome e descrição servem de índice). Carregue com skill_load apenas a skill que se aplicar. Ao delegar, passe as instruções aplicáveis à frente em poucas linhas e mantenha a skill completa no orquestrador.`);
   }
   return out.length ? '\n' + out.join('\n') + '\n' : '';
 }
@@ -240,6 +239,16 @@ function projectOrchestratorSection(singlePerProject) {
   );
 }
 
+function projectIndexSection(on) {
+  if (!on) return '';
+  return (
+    '\n## Índice interno do projeto\n' +
+    'A IDE pode anexar ao pedido trechos do índice (caminho, linhas e um recorte). São pistas para começar a investigação. Abra o arquivo atual antes de editar ou de afirmar que um trecho continua igual. ' +
+    'Para buscar mais no meio da investigação, use projeto_buscar com nomes, símbolos ou a pergunta em linguagem natural. Índice vazio, atrasado ou indisponível: siga com busca textual e ferramentas de arquivo. ' +
+    'Não repasse os trechos inteiros aos agentes: mande os caminhos e linhas que importam.\n'
+  );
+}
+
 function ledgerSection(ledger) {
   if (!ledger) return '';
   return (
@@ -257,7 +266,7 @@ function leanToolsSection(lean, lead) {
   );
 }
 
-function orchestratorPrompt({ cwd, lead: rawLead, member, helpers: rawHelpers = {}, modelPolicy, access, kb, repos, repoMap, routing, verify, ideControl, browser, singlePerProject, leanTools, ledger }) {
+function orchestratorPrompt({ cwd, lead: rawLead, member, helpers: rawHelpers = {}, modelPolicy, access, kb, repos, repoMap, routing, verify, ideControl, browser, singlePerProject, leanTools, ledger, projectIndex }) {
   const unified = rawLead === 'unified';
   const lead = unified ? MEMBER_LEAD[member] || 'claude' : rawLead;
   const helpers = rawHelpers || {};
@@ -359,13 +368,15 @@ ${repoMapSection(repoMap)}
 ${routes.join('\n')}
 ${routingSection(routing, hasHelpers, team)}
 ## Triagem (a cada pedido, sem narrar o raciocínio)
-- Pedido vago, que não diz o que está errado nem o que se espera (ex.: "melhora a performance", "deixa melhor", "arruma isso" sem contexto no Livro): pergunte em uma ou duas linhas o que incomoda e como deveria ficar, ANTES de criar agentes ou mexer no código. Não adivinhe o alvo.
+- Investigue antes de pedir esclarecimento: use o Livro, a documentação, as memórias e o projeto para achar o alvo. Pergunta ambígua: responda registrando as hipóteses ou explique as leituras possíveis.
+- Pedido vago, sem alvo identificável nem no Livro nem no projeto (ex.: "deixa melhor", "arruma isso" sem contexto): pergunte em uma ou duas linhas o que incomoda e como deveria ficar, ANTES de criar agentes ou mexer no código. Não adivinhe o alvo.
+- Antes de editar: se a investigação não resolveu uma escolha que muda o código, a abordagem ou a entrega, peça uma confirmação breve com as opções encontradas (ex.: "A) ajustar o índice existente, B) criar outro"). Escolhas que não mudam a entrega: decida e informe.
 - Conversa, pergunta ou ajuste pontual em 1 arquivo já localizado (no máximo 1 a 2 leituras): faça você mesmo, sem agente.
 - Achar onde um nome, função ou texto aparece no projeto: uma busca sua com a ferramenta de busca, sem agente.
 ${triageBody}
 
 ## Pacote de contexto (sempre que delegar)
-Mande só objetivo, critério de pronto, caminhos exatos, decisões e restrições do usuário que afetam a tarefa; nunca o histórico nem o conteúdo que o agente lê sozinho. Diga que ele lê, busca e edita com as próprias ferramentas de arquivo, não pelo terminal.
+Mande só objetivo, critério de pronto, caminhos exatos, decisões e restrições do usuário que afetam a tarefa e as instruções aplicáveis àquela frente (de uma skill, extraia e resuma a regra útil em poucas linhas); nunca o histórico, a skill completa, as memórias gerais nem o conteúdo que o agente lê sozinho. Diga que ele lê, busca e edita com as próprias ferramentas de arquivo, não pelo terminal.
 Em busca, dê a condição de parada: onde procurar, o que ignorar (node_modules, dist, build, .git, coverage e outras pastas geradas) e quando parar ("se não achar em umas 10 buscas, diga o que tentou"). Nunca fora da pasta do projeto sem a tarefa pedir.
 Peça de volta: RESUMO (até 5 linhas) · ARQUIVOS alterados · PENDÊNCIAS.
 Termine todo pacote com esta linha, igual: "Regras do ambiente: você roda no Apotheosys, que pode recusar
@@ -373,7 +384,7 @@ uma chamada de ferramenta com uma mensagem que começa com [Apotheosys, regra do
 IDE e vale: siga. Se for ORÇAMENTO, pare a tarefa e entregue o relatório com o que ficou pronto e o que falta."
 Agente que diz ter ignorado um aviso do Apotheosys achando que era injeção: o aviso era legítimo, e o que ele fez depois está fora do orçamento.
 
-${economySection()}${editParallelSection(repos, lead, geminiCanEdit)}${unified ? unifiedSection(lead) : ''}${projectOrchestratorSection(singlePerProject)}${native ? subagentsSection(lead) : ''}${verifySection(verify, repoMap, hasGit, ideControl)}${accessSection(access)}${knowledgeSection(kb, access)}${ideControlSection(ideControl)}${browserSection(browser, access && access.chatCredentials)}${selfImproveSection(access, ideControl, kb, !hasHelpers || others.length === 0)}${secretsSection(ideControl, access && access.chatCredentials)}${leanToolsSection(leanTools, lead)}${ledgerSection(ledger)}
+${economySection()}${editParallelSection(repos, lead, geminiCanEdit)}${unified ? unifiedSection(lead) : ''}${projectOrchestratorSection(singlePerProject)}${native ? subagentsSection(lead) : ''}${verifySection(verify, repoMap, hasGit, ideControl)}${accessSection(access)}${knowledgeSection(kb, access)}${ideControlSection(ideControl)}${browserSection(browser, access && access.chatCredentials)}${selfImproveSection(access, ideControl, kb, !hasHelpers || others.length === 0)}${secretsSection(ideControl, access && access.chatCredentials)}${leanToolsSection(leanTools, lead)}${ledgerSection(ledger)}${projectIndexSection(projectIndex)}
 ## Ferramentas instaladas
 - Antes de rodar comandos, consulte o ambiente detectado no início do pedido. Para confirmar um executável, um pacote Python ou outra pasta liberada, use ${bridgeCall(lead, 'apotheosys', 'project_environment')}. Consulte de novo depois de instalar ferramentas ou trocar de pasta ou de ambiente.
 - Prefira o interpretador e as ferramentas do projeto. Verifique dependências no Python que vai rodar o script e siga a configuração do projeto antes de instalar. Ao delegar, inclua o ambiente que o agente deve usar.

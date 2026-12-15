@@ -3,7 +3,7 @@
   "displayName": "Apotheosys",
   "description": "Central de IAs no VS Code: Claude, Gemini e GPT orquestrando agentes juntos, com regras, memória, skills e limites de uso.",
   "publisher": "matheus-local",
-  "version": "2.22.4",
+  "version": "2.23.0",
   "icon": "media/logo.png",
   "license": "MIT",
   "private": true,
@@ -118,6 +118,14 @@
       {
         "command": "apotheosys.diagnostics",
         "title": "Apotheosys: Gerar diagnóstico"
+      },
+      {
+        "command": "apotheosys.indexStatus",
+        "title": "Apotheosys: Estado do índice do projeto"
+      },
+      {
+        "command": "apotheosys.indexRebuild",
+        "title": "Apotheosys: Reconstruir índice do projeto"
       },
       {
         "command": "apotheosys.spendReport",
@@ -554,6 +562,22 @@
           "minimum": 5,
           "maximum": 120,
           "description": "Ritmo mais rápido da leitura de uso, em segundos, com a IA trabalhando sem parar. Trabalhando: o dobro. Parado, a leitura vai desacelerando (1, 5, 15 min) até parar depois de 30 min."
+        },
+        "apotheosys.index.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Índice interno do projeto: busca local por texto, símbolos e significado nos arquivos rastreados pelo Git, para mandar à IA só os trechos que ajudam no pedido. Roda em segundo plano, sem rede e sem conta; os dados ficam numa pasta de cache desta máquina e são recriáveis."
+        },
+        "apotheosys.index.exclude": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Padrões glob (relativos ao projeto) que o índice interno ignora, além de files.exclude, search.exclude, dependências, artefatos gerados, binários e arquivos de credenciais."
+        },
+        "apotheosys.index.autoContext": {
+          "type": "boolean",
+          "default": true,
+          "description": "Anexa ao pedido os trechos do índice interno que têm relação clara com ele. Desligado, o orquestrador ainda pode consultar o índice quando precisar."
         },
         "apotheosys.livro.enabled": {
           "type": "boolean",

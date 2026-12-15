@@ -186,6 +186,8 @@ test('padrões de fábrica do benchmark: pedido vago pergunta, busca de nome é 
   for (const level of ['ask', 'auto', 'full']) {
     const p = orchestratorPrompt({ cwd: '/repo', lead: 'claude', helpers: { gemini: true }, access: { level } });
     assert.match(p, /Pedido vago[\s\S]*pergunte[\s\S]*ANTES de criar agentes/);
+    assert.match(p, /Investigue antes de pedir esclarecimento/);
+    assert.match(p, /Antes de editar[\s\S]*confirmação breve com as opções encontradas/);
     assert.match(p, /Achar onde um nome[\s\S]*sem agente/);
     if (level === 'full') {
       assert.doesNotMatch(p, /espere o OK do usuário/);
@@ -194,6 +196,18 @@ test('padrões de fábrica do benchmark: pedido vago pergunta, busca de nome é 
     assert.doesNotMatch(p, /achar onde algo é usado no projeto todo/);
     assert.doesNotMatch(p, DASH_RE);
   }
+});
+
+test('índice interno e skills: trechos são pistas, busca sob demanda e pacote enxuto', () => {
+  const on = orchestratorPrompt({ cwd: '/repo', lead: 'claude', helpers: { gemini: true }, access: { level: 'auto' }, projectIndex: true, kb: { skills: [{ name: 'a', description: 'b' }] } });
+  assert.match(on, /## Índice interno do projeto/);
+  assert.match(on, /Abra o arquivo atual antes de editar/);
+  assert.match(on, /projeto_buscar/);
+  assert.match(on, /skill_search/);
+  assert.doesNotMatch(on, /- a: b/);
+  assert.match(on, /nunca o histórico, a skill completa, as memórias gerais/);
+  const off = orchestratorPrompt({ cwd: '/repo', lead: 'claude', helpers: { gemini: true }, access: { level: 'auto' } });
+  assert.doesNotMatch(off, /Índice interno do projeto/);
 });
 
 test('pontes: o orquestrador é orientado a dizer o motivo de cada agente', () => {

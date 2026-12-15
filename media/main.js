@@ -1642,6 +1642,7 @@
       auditItemsHtml('Memórias', memData) +
       auditItemsHtml('Skills', skillsData);
     if (audit.summary) h += `<div class="us-hint">${esc(audit.summary)}</div>`;
+    if (audit.index) h += `<div class="us-hint">Índice do projeto: ${esc(audit.index)}</div>`;
     h += '</div>';
 
     auditPop.innerHTML = h;
@@ -1802,7 +1803,12 @@
       const sel = o.value === orchestrator;
       const q = quotaFor(o.value);
       const out = q && q.exhausted;
-      const desc = out ? `Sem cota agora${q.untilText ? ', volta ' + q.untilText : ''}` : o.description || '';
+      const guidance = {
+        'gpt:gpt-6-luna': 'Tarefas pontuais com escopo claro. Comece no Baixo.',
+        'gpt:gpt-6.2-sol': 'Padrão para código. Use Baixo no dia a dia e Médio quando o problema exigir mais investigação.',
+        'gpt:gpt-6.3-astra': 'Investigações difíceis e decisões de arquitetura.',
+      };
+      const desc = out ? `Sem cota agora${q.untilText ? ', volta ' + q.untilText : ''}` : guidance[o.value] || o.description || '';
       const it = el(
         'button',
         'pk-item' + (sel ? ' sel' : '') + (out ? ' out' : ''),

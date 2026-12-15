@@ -1,0 +1,12 @@
+[
+  { "q": "configura o pagamento com Stripe no checkout do e-commerce" },
+  { "q": "onde fica o componente React do carrinho de compras?" },
+  { "q": "migra as tabelas do Postgres para o MySQL usando Flyway" },
+  { "q": "ajusta o layout da tela de login do app Android em Kotlin" },
+  { "q": "qual a receita de bolo de cenoura com cobertura de chocolate?" },
+  { "q": "configura o ingress do Kubernetes com certificado TLS do cert-manager" },
+  { "q": "otimiza as queries do Django ORM na listagem de produtos" },
+  { "q": "cria um endpoint GraphQL para consultar pedidos de delivery" },
+  { "q": "o envio de SMS pelo Twilio está falhando no cadastro de clientes" },
+  { "q": "how do I train the YOLO model on the drone images dataset?" }
+]

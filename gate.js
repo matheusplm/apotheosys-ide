@@ -3,12 +3,24 @@ const { classify, forcedEngine, PROJECT_LOOKUP } = require('./engines/unified');
 const { initialHistory, expandHistory, historyText } = require('./lib/gate-context');
 const { isLimitError } = require('./limits');
 
-const ROUTES = ['subir', 'orquestrar', 'melhorar', 'perguntar'];
+const ROUTES = ['responder', 'subir', 'orquestrar', 'melhorar', 'perguntar'];
 const CONTEXT_ROUTE = 'buscar_contexto';
 const MAX_LOOKUPS = 2;
 const DISCOVERY_REQUEST = /\b(?:pesquis(?:a|e|ar)|procur(?:a|e|ar)|busc(?:a|ar)|busque|descobr(?:e|ir)|localiz(?:a|e|ar)|encontr(?:a|e|ar)|investig(?:a|ue|ar)|vai\s+atr[aá]s|d[aá]\s+uma\s+olhada|olh[ae]\s+(?:no|na)\s+(?:hist[oó]rico|conversa|workspace|projeto))\b/gi;
 const DISCOVERY_NEGATION = /\b(?:n[aã]o|sem)\s+(?:(?:precisa|precise|quero|pode|deve|deveria|fa[zç]a)\s+(?:de\s+)?)?$/i;
 const LOCATABLE_DETAIL = /\b(?:caminho\s+(?:do|da|de)\s+(?:projeto|pasta|arquivo|reposit[oó]rio|emulador|script)|(?:em\s+)?qual\s+(?:arquivo|pasta|diret[oó]rio|reposit[oó]rio)|comando\s+(?:para|de)\s+(?:rodar|executar|iniciar|abrir)|onde\s+(?:(?:ele|ela)\s+)?(?:est[aá]|fica))\b/i;
+
+// "do nosso projeto", "no código", "esse arquivo": a resposta depende de evidência local
+const PROJECT_EVIDENCE = new RegExp([
+  String.raw`\b(?:(?:d|n)[oa]s?|deste|desta|desse|dessa|neste|nesta|nesse|nessa|aqui\s+n[oa]s?)\s+(?:(?:nosso|nossa|meu|minha)\s+)?(?:projeto|reposit[oó]rio|repo|c[oó]digo|sistema|app|aplicativo|banco(?:\s+de\s+dados)?|workspace|branch|arquivo|pasta|m[oó]dulo|tela|servidor|api|backend|frontend|schema|tabela|migra[cç][aã]o)\b`,
+  String.raw`\b(?:nosso|nossa|meu|minha|esse|essa|este|esta)\s+(?:projeto|reposit[oó]rio|repo|c[oó]digo|sistema|app|aplicativo|banco|workspace|branch|arquivo|pasta|m[oó]dulo|fun[cç][aã]o|classe|componente|tela|servidor|api|tabela|schema)\b`,
+  String.raw`\b(?:aqui|nele|nela)\b[^.?!]{0,40}\b(?:projeto|c[oó]digo|arquivo|reposit[oó]rio)\b`,
+  String.raw`(?:^|\s)@[\w.-]+\/|[\w-]+\/[\w.-]+\.[a-z0-9]{1,6}\b`,
+].join('|'), 'i');
+
+function dependsOnProject(text) {
+  return PROJECT_EVIDENCE.test(String(text || ''));
+}
 
 function requestsDiscovery(text) {
   const source = String(text || '');
@@ -90,22 +102,30 @@ function needsResolution(text, recent) {
     !/^(?:o que|como|qual|quais|quando|por que|explic[ae]|revis[ae]|implement[ae]|corrig[ae]|atualiz[ae]|ger[ae])\b/i.test(request);
 }
 
+function canStartNewQuestion(text) {
+  const request = String(text || '').trim();
+  return /\?$|^(?:agora\s+)?(?:me\s+)?explic[ae]\b/i.test(request) &&
+    !/(?<!\p{L})(?:isso|isto|aquilo|esse|essa|este|esta|aquele|aquela|ele|ela|dele|dela|nele|nela|anterior|acima|aqui|aí)(?!\p{L})/iu.test(request);
+}
+
 function gatePrompt(text, recent, engines, options = {}) {
   const eng = (engines || []).filter((e) => ENGINE_HINT[e]);
-  const last = options.context ?? historyText(initialHistory((recent || []).slice(-2)));
+  const last = options.context ?? historyText(initialHistory(recent, 2));
   const routes = [...ROUTES, ...(options.canLookUp ? [CONTEXT_ROUTE] : [])];
   return (
-    'Você revisa o pedido antes que chegue ao orquestrador de uma IDE. Sua tarefa é preparar o pedido para ele. Avalie clareza e completude, inclusive em implementação, revisão e continuação. Escolha uma rota:\n' +
-    '- "perguntar": falta uma decisão ou informação do usuário que muda a entrega. Faça uma pergunta objetiva no campo "resposta". Não pergunte o que pode ser descoberto lendo o projeto.\n' +
-    '- "melhorar": reorganize requisitos dispersos ou torne mais explícito o que já se deduz do texto. Em "prompt", devolva somente o pedido final, conciso, no idioma do usuário. Preserve todos os requisitos, limites, referências, trechos literais e menções. Não invente detalhes nem amplie o escopo. Se já estiver claro, encaminhe o original.\n' +
+    'Você é a porta de entrada da IDE: responde dúvidas gerais e prepara os pedidos sobre o projeto para o orquestrador. Identifique o objetivo, o alvo, as restrições e o resultado esperado. Use os trechos disponíveis para esclarecer referências. Deixe a execução e a escolha de skills com o orquestrador. Escolha uma rota:\n' +
+    '- "responder": dúvida geral e autossuficiente, que não depende do projeto, de arquivos, de anexos nem de mensagens anteriores. Exemplos: "quanto é 1+1?", "agora me explica como funciona um índice no PostgreSQL?". Escreva em "resposta" a resposta completa, direta e no idioma do usuário. Se a resposta depende do projeto (por exemplo "do nosso projeto", uma tabela, um arquivo ou uma tela do sistema), não use esta rota.\n' +
+    '- "perguntar": somente para um pedido avulso e incompleto, sem relação identificável com a conversa nem com o projeto. Faça uma pergunta curta no campo "resposta". Não pergunte o que pode ser descoberto lendo o projeto. Se existe um objetivo sobre o projeto que dá para investigar, use "melhorar" com a melhor interpretação e liste as dúvidas como itens a verificar.\n' +
+    '- "melhorar": revisão breve de um pedido sobre o projeto. Em "prompt", devolva somente o pedido final, conciso, no idioma do usuário. Preserve todos os requisitos, a intenção, o escopo, limites, nomes, referências, trechos literais e menções. Acrescente as verificações pertinentes e as incertezas como itens a verificar, sem inventar detalhes nem ampliar o escopo. "Do nosso projeto" pede evidência local: peça para conferir a definição e o uso real no código antes de concluir, sem incluir mudanças que o usuário não pediu.\n' +
     '- "subir": pedido já claro e pequeno, que o orquestrador pode executar diretamente.\n' +
-    '- "orquestrar": pedido já claro para o fluxo normal, inclusive tarefas grandes. Tamanho, falta de nomes de arquivos e detalhes descobríveis no projeto não são motivo para perguntar ou reescrever.\n' +
+    '- "orquestrar": pedido já claro e completo para o fluxo normal, inclusive tarefas grandes; a revisão não tem o que acrescentar e o texto segue intacto. Tamanho, falta de nomes de arquivos e detalhes descobríveis no projeto não são motivo para perguntar ou reescrever.\n' +
+    'Um pedido completo pode mudar de assunto: não force a ligação com a conversa anterior.\n' +
     'Quando o usuário pede “pesquisa aí”, “continua” ou faz uma referência curta, descubra pelo contexto a que projeto, trabalho ou artefato ele se refere. Use "melhorar" para transformar isso em um pedido autônomo. Se a conversa mencionar um simulador feito para testar um aplicativo, nomeie o aplicativo mencionado e peça ao orquestrador para localizar o simulador e verificar como executá-lo. Inclua o caminho ou o nome exato somente se houver evidência nos trechos. Encaminhe detalhes que ainda precisam ser verificados como itens de pesquisa.\n' +
     (options.canLookUp ? '- "buscar_contexto": use apenas se os trechos disponíveis não resolverem uma referência importante. Em "consulta", informe palavras-chave específicas ou deixe vazio para receber algumas mensagens anteriores. A IDE fará uma busca limitada e pedirá nova decisão com os trechos encontrados.\n' : '') +
     (options.mustResolve ? 'Este pedido depende das mensagens anteriores. Escreva uma solicitação concreta e autocontida em "melhorar" quando o objetivo puder ser reconstruído. Se uma referência ainda for incerta, descreva as pistas confirmadas e o que o orquestrador precisa encontrar.\n' : '') +
     (options.lookupNote ? `${options.lookupNote}\n` : '') +
     (options.hasAttachments ? 'O orquestrador receberá os anexos, que você não está vendo. Encaminhe quando a informação possa estar neles.\n' : '') +
-    (recent?.at(-1)?.gateClarification ? 'A porta já pediu esclarecimento. Incorpore a resposta do usuário sem repetir a pergunta. Trate as hipóteses das perguntas anteriores como hipóteses.\n' : '') +
+    (recent?.at(-1)?.gateClarification ? 'A porta já pediu esclarecimento. Se a mensagem responde à pergunta anterior, incorpore a resposta sem repetir a pergunta e trate as hipóteses anteriores como hipóteses. Uma nova dúvida autossuficiente pode ser respondida diretamente.\n' : '') +
     (eng.length
       ? 'Escolha o campo "orquestrador" entre ' + eng.map((e) => `"${e}" (${ENGINE_HINT[e]})`).join(', ') + ' se houver motivo para escolher.\n' : '') +
     `Responda só com JSON: {"rota":"${routes.join('|')}","resposta":"","prompt":""${options.canLookUp ? ',"consulta":""' : ''}${eng.length ? ',"orquestrador":"' + eng.join('|') + '"' : ''}}\n\n` +
@@ -125,7 +145,7 @@ function parseGate(j, engines) {
   const want = String(j.orquestrador || j.orchestrator || '').toLowerCase().trim();
   const engine = (engines || []).includes(want) ? want : null;
   const answer = typeof j.resposta === 'string' ? j.resposta.trim() : '';
-  if (rota === 'perguntar') return answer ? { route: rota, answer, engine: null } : { route: 'orquestrar', answer: '', engine: null };
+  if (rota === 'perguntar' || rota === 'responder') return answer ? { route: rota, answer, engine: null } : { route: 'orquestrar', answer: '', engine: null };
   if (rota === 'melhorar') {
     const prompt = typeof j.prompt === 'string' ? j.prompt.trim() : '';
     return prompt ? { route: rota, prompt, answer: '', engine } : { route: 'orquestrar', answer: '', engine };
@@ -142,7 +162,9 @@ function reviewFailureReason(error) {
   if (/sem JSON|invalid JSON/i.test(message)) return 'O modelo respondeu fora do formato da revisão.';
   if (/não conectado|nenhuma IA disponível|nenhuma IA conectada|\bENOENT\b/i.test(message)) return 'O provedor selecionado está indisponível para a revisão.';
   if (/unauthori[sz]ed|authentication|not logged in|login required/i.test(message)) return 'O provedor pediu autenticação.';
-  if (/model[^\n]{0,100}(?:not found|not available|not supported|unsupported|unknown)|(?:unknown|unsupported|invalid) model/i.test(message)) return 'O provedor recusou o modelo selecionado para a revisão.';
+  if (/model[^\n]{0,100}(?:not found|not available|not supported|not recognized|unsupported|unknown)|(?:unknown|unsupported|invalid) model/i.test(message)) return 'O provedor recusou o modelo selecionado para a revisão.';
+  if (/unknown (?:flag|option)|unrecognized arguments|flag provided but not defined/i.test(message)) return 'O CLI instalado recusou um parâmetro da revisão.';
+  if (/invalid.*settings|settings.*(?:invalid|parse error|validation failed)/i.test(message)) return 'O CLI recusou as configurações usadas na revisão.';
   return 'O provedor falhou durante a revisão. O erro técnico está no canal de saída Apotheosys.';
 }
 
@@ -167,8 +189,14 @@ function withTimeout(promise, ms, controller) {
 }
 
 async function runGate(ask, exes, text, recent, engines, timeoutMs, controller = new AbortController(), options = {}) {
-  const history = initialHistory(recent);
-  const mustResolve = needsResolution(text, recent);
+  const pendingClarification = !!recent?.at(-1)?.gateClarification;
+  const safeDirectAnswer = !options.hasAttachments && !dependsOnProject(text) && !requestsDiscovery(text);
+  const newQuestion = pendingClarification && safeDirectAnswer && canStartNewQuestion(text);
+  const mustResolve = !newQuestion && needsResolution(text, recent);
+  // dúvida geral começa só com a última troca; continuação começa com as mensagens recentes
+  const history = initialHistory(recent, mustResolve ? undefined : 2);
+  // a porta não vê anexos nem o projeto: uma resposta direta só vale para pergunta autossuficiente
+  const canAnswer = safeDirectAnswer && !mustResolve && (!pendingClarification || newQuestion);
   const projectHints = new Set();
   const searched = new Set();
   let lookups = 0;
@@ -226,6 +254,9 @@ async function runGate(ask, exes, text, recent, engines, timeoutMs, controller =
         return contextualHandoff('A porta reuniu o pedido e as referências recentes para a investigação.', result.engine);
       }
       if (questionReason) return { route: 'orquestrar', answer: '', engine: null, reason: questionReason, ...(lookups ? { lookups } : {}) };
+      if (result.route === 'responder' && !canAnswer) {
+        return { route: 'orquestrar', answer: '', engine: result.engine, reason: 'A pergunta depende do projeto, de um anexo ou da conversa. O orquestrador vai responder com evidências.', ...(lookups ? { lookups } : {}) };
+      }
       if (result.route === CONTEXT_ROUTE) return { route: 'orquestrar', answer: '', engine: null, ...(lookups ? { lookups } : {}) };
       return lookups ? { ...result, lookups } : result;
     }
@@ -250,4 +281,4 @@ function pendingNote(list) {
 const HINT_SUBIR = '[Apotheosys: a porta de entrada achou este pedido pequeno e claro. Faça direto, sem plano e sem criar agentes. Se na verdade for maior do que parece, trate como de costume.]';
 const HINT_INVESTIGAR = '[Apotheosys: comece pelas referências que a porta reuniu. Investigue primeiro com as ferramentas autorizadas. Use o histórico disponível e o projeto aberto para localizar arquivos, testes e ferramentas mencionados. Procure evidências antes de pedir caminhos, comandos ou informações que a IDE pode descobrir. Em caso de ambiguidade, faça o levantamento em leitura e pergunte somente pela decisão que ainda impedir o avanço. As perguntas anteriores da porta são hipóteses, não requisitos confirmados.]';
 
-module.exports = { TIMEOUT_MS, withTimeout, reviewFailureReason, autoEffort, parseModel, shouldGate, gatePrompt, parseGate, runGate, pendingNote, clarificationContext, requestsDiscovery, HINT_SUBIR, HINT_INVESTIGAR, ROUTES };
+module.exports = { TIMEOUT_MS, withTimeout, reviewFailureReason, autoEffort, parseModel, shouldGate, gatePrompt, parseGate, runGate, pendingNote, clarificationContext, requestsDiscovery, dependsOnProject, HINT_SUBIR, HINT_INVESTIGAR, ROUTES };

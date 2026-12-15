@@ -51,6 +51,7 @@ const { HubView } = require('./hub-view');
 const { RulesStore, MemoryStore, SkillsStore, AgentsStore, normalize } = require('./knowledge');
 const { quickAI, validateRulePrompt, tagMemoryPrompt, draftSkillPrompt } = require('./ai-quick');
 const gate = require('./gate');
+const { ProjectIndexManager } = require('./lib/project-index/manager');
 const { projectContext: gateProjectContext } = require('./lib/gate-context');
 const AUTO_EFFORT = { rapido: 'low', construcao: 'medium', critico: 'high' };
 const workStatus = require('./work-status');
@@ -5246,12 +5247,14 @@ class ApotheosysProvider {
       singlePerProject: this.singlePerProjectEnabled(),
       leanTools: c.get('tools.lean', true) !== false,
       ledger: c.get('livro.enabled', true) !== false,
+      projectIndex: !!(projectIndexManager && projectIndexManager.enabled()),
     });
     this.lastSystemPromptLen = systemPrompt.length + policyNote.length;
     const addDirsEnv = bridgeAccess.dirs.join('|');
     const apoServerEnv = {
       APO_CWD: cwd,
       APO_STORAGE: this.kbDir,
+      APO_INDEX_DATA: projectIndexManager && projectIndexManager.enabled() ? projectIndexManager.dataDir : '',
       APO_HAS_PROJECT: hasProj ? '1' : '0',
       APO_ACCESS: bridgeAccess.level,
       APO_ADD_DIRS: addDirsEnv,
@@ -5432,6 +5435,7 @@ class ApotheosysProvider {
             singlePerProject: this.singlePerProjectEnabled(),
             leanTools: c.get('tools.lean', true) !== false,
       ledger: c.get('livro.enabled', true) !== false,
+            projectIndex: !!(projectIndexManager && projectIndexManager.enabled()),
           }) + policyNote),
         resume: resumeFrom && resumeFrom.sessionId,
         history: this.transcript,
@@ -7944,6 +7948,7 @@ class ApotheosysProvider {
       this.lastRepoMap = kbCwd ? focusedMap || buildRepoMap(kbCwd) : null;
       const environment = await projectEnvironmentNote(focusedDir || cwd, { project: Boolean(kbCwd), projectRoot: kbCwd });
       const matchedMemories = this.memoryMatches(promptText);
+      const indexContext = kbCwd && projectIndexManager ? await projectIndexManager.contextFor(kbCwd, promptText) : null;
       const repoMapSummary = this.lastRepoMap ? `${this.lastRepoMap.name} (${this.lastRepoMap.sizeTier}, ~${this.lastRepoMap.approxFiles} arquivos)` : '';
       this.turnAudit = {
         rules: activeRules.map((r) => r.text),
@@ -7951,6 +7956,7 @@ class ApotheosysProvider {
         skills: activeSkills.map((s) => s.name),
         repoMap: repoMapSummary,
         summary: repoMapSummary ? `Mapa do projeto: ${repoMapSummary}` : '',
+        index: indexContext && indexContext.hits ? `${indexContext.hits} trecho${indexContext.hits === 1 ? '' : 's'} do índice (${indexContext.chars} caracteres, ${indexContext.ms} ms)` : indexContext && indexContext.dropped ? `nenhum trecho com relação clara com o pedido (${indexContext.dropped} descartado${indexContext.dropped === 1 ? '' : 's'})` : '',
       };
       this.postContextStats();
 
@@ -8004,7 +8010,8 @@ class ApotheosysProvider {
         if (clarification) notes.push(`[Apotheosys: histórico do pedido encaminhado pela porta. Use a troca abaixo se a mensagem atual continua o pedido. Perguntas da porta não são requisitos confirmados pelo usuário.]\n${clarification}`);
         if (turnDiagnostics) notes.push(`[Apotheosys: registro operacional desta conversa. Use este registro para interpretar referências à falha anterior e descreva os fatos registrados.]\n${turnDiagnostics}`);
         if (focusedMap) notes.push('[Apotheosys: o arquivo anexado pertence ao pacote abaixo:\n' + formatRepoMap(focusedMap) + ']');
-        if (activeSkills.length) notes.push('[Apotheosys: skills candidatas para este pedido: ' + activeSkills.map((s) => s.name).join(', ') + '. Use skill_load se a descrição se aplicar.]');
+        if (activeSkills.length) notes.push('[Apotheosys: skills candidatas para este pedido. Use skill_load se a descrição se aplicar.]\n' +
+          activeSkills.map(s => `- ${s.name} · ${String(s.description || '').replace(/\s+/g, ' ').slice(0, 220)}`).join('\n'));
         if (this.handoff) {
           const ht = this.handoffText(text);
           if (ht) notes.push(ht);
@@ -8019,6 +8026,7 @@ class ApotheosysProvider {
         if (xn) notes.push(xn);
         const mn = this.memoryNote(text, matchedMemories);
         if (mn) notes.push(mn);
+        if (indexContext && indexContext.note) notes.push(indexContext.note);
         const credentials = this.credentialPolicyNote();
         const modelLimits = this.modelPolicyNote();
         if (modelLimits) notes.push(modelLimits);
@@ -8280,9 +8288,10 @@ class ApotheosysProvider {
   gateConfig() {
     const value = String(config().get('gate.model', '') || '').trim();
     const parsed = gate.parseModel(value);
-    const opt = parsed ? this.gateOptions().find((o) => o.value === value) : null;
+    const model = parsed?.provider === 'claude' ? parsed.model : parsed ? value : '';
+    const opt = parsed ? this.gateOptions().find((o) => o.value === model) : null;
     const effort = String(config().get('gate.effort', 'auto') || 'auto');
-    return { enabled: !!parsed, model: parsed ? value : '', ...(parsed || {}), name: (opt && opt.name) || (parsed && parsed.model) || '', option: opt, effort };
+    return { enabled: !!parsed, provider: parsed?.provider, model, name: opt?.name || parsed?.model || '', option: opt, effort };
   }
 
   // Porta de entrada (ver gate.js). Devolve true quando ela mesma respondeu o pedido.
@@ -8290,7 +8299,7 @@ class ApotheosysProvider {
     this.turnText = answer;
     this.lastTurnStop = 'end_turn';
     this.post({ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: answer } } });
-    this.transcript.push({ role: 'user', text }, { role: 'assistant', text: answer, ...(clarification ? { gateClarification: true } : {}) });
+    this.transcript.push({ role: 'user', text }, { role: 'assistant', text: answer, ...(clarification ? { gateClarification: true } : engine === 'gate' ? { gateAnswer: true } : {}) });
     if (this._activeRequester === this) this._selfTurnRecorded = true;
     if (this.transcript.length > 60) this.transcript = this.transcript.slice(-60);
     this.recordLedger(text, answer, provider || engine, { skipSummary: true });
@@ -8427,6 +8436,12 @@ class ApotheosysProvider {
     if (r.engine) {
       this.gateEngine = { claude: 'claude', gpt: 'codex', gemini: 'agy' }[r.engine] || null;
       if (this.gateEngine) this.output.appendLine(`[porta] orquestrador escolhido: ${r.engine}`);
+    }
+    if (r.route === 'responder') {
+      // resposta direta: encerra o caminho aqui, registrada como resposta da porta, sem chamar o orquestrador
+      status('answered', { answer: r.answer });
+      this.finishQuickAnswer(text, r.answer, `Porta de entrada · ${cfg.name}`, 'gate', cfg.provider);
+      return true;
     }
     if (r.reason) this.gateHint = gate.HINT_INVESTIGAR;
     else if (r.route === 'subir' && !this.gateHint) this.gateHint = gate.HINT_SUBIR;
@@ -8908,6 +8923,8 @@ ${isEditor ? '' : '<div id="tabstrip" class="tabstrip" role="tablist" aria-label
 }
 
 let activeProvider = null;
+// índice interno do projeto: um por janela, compartilhado pelas abas de chat
+let projectIndexManager = null;
 
 let ideWindowIdPromise = null;
 function ownIdeWindowId() {
@@ -8965,6 +8982,21 @@ function activate(context) {
   provider.pruneLedgerPointers();
   provider.noteVersionOnActivate();
   provider.scheduleUpdateCheck();
+  // cada perfil da IDE tem worker e bancos próprios: a pasta de dados (user-data-dir) mais um id
+  // guardado no estado do perfil, que muda de um perfil para outro
+  let indexProfileId = context.globalState.get('apotheosys.index.profileId');
+  if (typeof indexProfileId !== 'string' || !indexProfileId) {
+    indexProfileId = require('crypto').randomUUID();
+    context.globalState.update('apotheosys.index.profileId', indexProfileId);
+  }
+  projectIndexManager = new ProjectIndexManager({
+    vscode,
+    extensionPath: context.extensionPath,
+    version: context.extension.packageJSON.version,
+    profile: { storage: context.globalStorageUri.fsPath, id: indexProfileId },
+    log: (line) => provider.output.appendLine(line),
+  });
+  projectIndexManager.start(context);
   provider
     .refreshProviders()
     .then(() => {
@@ -9011,6 +9043,13 @@ function activate(context) {
     gitStatusBar,
     versionStatusBar,
     vscode.commands.registerCommand('apotheosys.focus', () => vscode.commands.executeCommand(VIEW_ID + '.focus')),
+    vscode.commands.registerCommand('apotheosys.indexStatus', async () => {
+      const summary = projectIndexManager && projectIndexManager.enabled() ? projectIndexManager.summary() : null;
+      const text = summary ? `Índice interno do projeto: ${summary.text}. ${summary.detail}` : 'O índice interno está desligado ou o projeto aberto não é um repositório Git.';
+      const action = await vscode.window.showInformationMessage(text, ...(summary ? ['Reconstruir índice'] : []));
+      if (action === 'Reconstruir índice') await projectIndexManager.rebuild();
+    }),
+    vscode.commands.registerCommand('apotheosys.indexRebuild', () => (projectIndexManager ? projectIndexManager.rebuild() : undefined)),
     vscode.commands.registerCommand('apotheosys.gitGraph', () => provider.gitGraphPanel.show()),
     vscode.commands.registerCommand('apotheosys.reviewChanges', onActive(async (p) => p.openTurnReview())),
     vscode.commands.registerCommand('apotheosys.diagnostics', () =>
@@ -9074,6 +9113,8 @@ function activate(context) {
 }
 
 function deactivate() {
+  projectIndexManager?.dispose();
+  projectIndexManager = null;
   const p = activeProvider;
   activeProvider = null;
   if (p && typeof p.dispose === 'function') return p.dispose();

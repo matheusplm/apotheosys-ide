@@ -2099,14 +2099,25 @@ test('porta de entrada: pergunta quando falta um requisito, e encaminha pedidos 
   assert.equal(await p.tryGate('implementa o login com google nas telas de auth e atualiza os testes', [], {}), false);
   assert.equal(asks.length, before + 1);
   assert.match(asks.at(-1).prompt, /implementa o login com google/);
+  // resposta direta sobre o projeto vira investigação do orquestrador
+  p.transcript = [];
   p.gateAsk = async () => ({ rota: 'responder', resposta: 'chute sem olhar o projeto' });
-  assert.equal(await p.tryGate('ideias '.repeat(100), [], {}), false);
-  assert.equal(p.gateHint, null);
-  assert.deepEqual(steps(), ['checking', 'perguntar', 'checking', 'subir', 'checking', 'orquestrar', 'checking', 'orquestrar', 'checking', 'orquestrar']);
+  assert.equal(await p.tryGate('O índice da tabela `users` do nosso projeto cobre a busca por e-mail?', [], {}), false);
+  assert.equal(p.gateHint, require('../gate').HINT_INVESTIGAR);
+  // dúvida geral: a porta responde, registra como resposta dela e encerra sem o orquestrador
+  p.gateHint = null;
+  p.gateAsk = async () => ({ rota: 'responder', resposta: '2' });
+  const endsBefore = posts.filter((m) => m.type === 'turnEnd').length;
+  assert.equal(await p.tryGate('quanto é 1+1?', [], {}), true);
+  assert.equal(posts.filter((m) => m.type === 'turnEnd').length, endsBefore + 1);
+  assert.deepEqual(p.transcript.slice(-2), [{ role: 'user', text: 'quanto é 1+1?' }, { role: 'assistant', text: '2', gateAnswer: true }]);
+  assert.deepEqual(p.gatePending.at(-1), { user: 'quanto é 1+1?', answer: '2' });
+  assert.equal(posts.findLast((m) => m.update?.state === 'answered').update.answer, '2');
+  assert.deepEqual(steps(), ['checking', 'perguntar', 'checking', 'subir', 'checking', 'orquestrar', 'checking', 'orquestrar', 'checking', 'orquestrar', 'checking', 'answered']);
   // pedido interno e comando pulam
   assert.equal(await p.tryGate('/compactar', [], {}), false);
   assert.equal(await p.tryGate('segue', [], { agentFollowUp: true }), false);
-  assert.equal(steps().length, 10);
+  assert.equal(steps().length, 12);
   p.gateAsk = async () => { throw new Error('x'); };
   // porta quebrada (sem Claude, cota...): segue para o orquestrador sem travar o pedido
   p.gateTier = null;
@@ -2269,21 +2280,23 @@ test('porta de entrada no modo "todas as IAs": ela escolhe o orquestrador entre 
   assert.doesNotMatch(asks[2], /"orquestrador"/);
 });
 
-test('porta de entrada no Gemini: usa o modelo escolhido, e o esforço auto muda com o pedido', async () => {
+test('porta de entrada no Gemini: lê o modelo salvo sem cortar o identificador e aplica o esforço auto', async (t) => {
   const asks = [];
+  t.mock.method(vscodeMock.workspace, 'getConfiguration', () => ({
+    get: (key, fallback) => key === 'gate.model' ? 'gemini:gemini-4-hydrogen' : fallback,
+  }));
   const p = Object.assign(Object.create(ApotheosysProvider.prototype), {
     transcript: [],
     output: { appendLine() {} },
     post() {},
-    gateConfig: () => ({ enabled: true, model: 'gemini:gemini-flash', provider: 'gemini', name: 'Flash', effort: 'auto' }),
-    gateOptions: () => [{ value: 'gemini:gemini-flash', efforts: ['low', 'medium', 'high'] }],
+    gateOptions: () => [{ value: 'gemini:gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', efforts: ['low', 'medium', 'high'] }],
     quickAiExes: async () => ({}),
     gateAsk: async (_, exes) => (asks.push(exes), { rota: 'orquestrar' }),
   });
   await p.tryGate('oi', [], {});
   await p.tryGate('me explica por que o céu é azul?', [], {});
   assert.deepEqual(asks[0].order, ['gemini']);
-  assert.equal(asks[0].geminiModel, 'gemini-flash');
+  assert.equal(asks[0].geminiModel, 'gemini-4-hydrogen');
   assert.deepEqual(asks.map((x) => x.effort), ['low', 'medium']);
 });
 

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { resolveToolchain } from './toolchain.mjs';
 import { installerNames } from './artifact-names.mjs';
 import { recordInstaller, verifyExtension } from './artifact-extension.mjs';
+import { prepareIndexRuntime, verifyIndexRuntime } from '../../scripts/index-runtime.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -83,6 +84,10 @@ if (!skipApply) {
 }
 
 syncBuiltInExtensions();
+// modelo e runtime do índice interno da plataforma alvo, fixados por versão e SHA-256
+const indexRuntime = path.join(appDir, 'extensions', 'apotheosys', 'index-runtime');
+await prepareIndexRuntime({ target: indexRuntime, platform: 'win32', arch });
+verifyIndexRuntime(indexRuntime, { platform: 'win32', arch });
 syncProductAndChecksums();
 const extension = await verifyExtension(path.join(appDir, 'extensions', 'apotheosys'));
 

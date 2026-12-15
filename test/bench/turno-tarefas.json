@@ -1,0 +1,10 @@
+[
+  { "q": "Onde a porta de entrada decide se responde direto ou encaminha o pedido para o orquestrador? Explique a regra.", "files": ["gate.js"], "keywords": ["canAnswer|dependsOnProject|responder"] },
+  { "q": "Como o relatório de gasto calcula os tokens processados e o aproveitamento do cache de cada pedido?", "files": ["spend-report.js"], "keywords": ["cache"] },
+  { "q": "Se a IDE fechar no meio de uma tarefa, onde o turno em andamento é gravado e como ele é retomado?", "files": ["inflight.js"], "keywords": ["retom|continu"] },
+  { "q": "Qual o limite de saída devolvida à IA quando ela roda um comando com segredo, e onde ele é aplicado?", "files": ["secure-exec.js"], "keywords": ["\\d"] },
+  { "q": "Como o roteador aprende a taxa de acerto de cada IA por tier?", "files": ["router-learning.js"], "keywords": ["tier"] },
+  { "q": "Como o instalador do Linux confere os binários nativos antes de gerar o tarball?", "files": ["installer-linux.mjs"], "keywords": ["nativ|\\.node|binári"] },
+  { "q": "Onde um erro sem tratamento no host da extensão vira aviso no chat?", "files": ["error-guard.js"], "keywords": ["uncaught|unhandled|aviso"] },
+  { "q": "Onde fica a integração com o Stripe no checkout e como eu configuro a chave da API dele?", "files": [], "keywords": ["n[ãa]o (existe|h[áa]|encontr|tem)|nenhum|inexistente|não está"], "unrelated": true }
+]

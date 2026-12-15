@@ -7,12 +7,13 @@ import { serve, runChild, clampTimeout, text, accessLevel, proc, resolveCwd } fr
 const require = createRequire(import.meta.url);
 const http = require("node:http");
 const { readFileSync } = require("node:fs");
-const { MemoryStore, SkillsStore, RulesStore, MEMORY_TYPES } = require("../knowledge.js");
+const { MemoryStore, SkillsStore, RulesStore, MEMORY_TYPES, searchSkills } = require("../knowledge.js");
 const { ToolStore, McpStore } = require("../toolsmith.js");
 const { WorktreeManager } = require("../worktrees.js");
 const aiCatalog = require("../ai-catalog.js");
 const { Ledger } = require("../lib/ledger.js");
 const { inspectProjectEnvironment } = require("../lib/project-environment.js");
+const { IndexClient } = require("../lib/project-index/client.js");
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CWD = process.env.APO_CWD || process.cwd();
@@ -82,7 +83,22 @@ const ON = {
   ai: () => flag("APO_SELF"),
   worktrees: () => Boolean(worktrees) && ["edits", "auto", "full"].includes(accessLevel()),
   projectHub: () => HAS_PROJECT && Boolean(IDE_URL) && Boolean(IDE_TOKEN),
+  index: () => HAS_PROJECT && Boolean(process.env.APO_INDEX_DATA),
 };
+
+// índice interno: só conversa com o worker que a IDE já iniciou, nunca inicia outro
+let indexClient = null;
+async function searchIndex(query, limit) {
+  indexClient ||= new IndexClient({ dataDir: process.env.APO_INDEX_DATA, spawnWorker: false });
+  const result = await indexClient.call("search", { root: CWD, query, limit }, 4000);
+  const hits = result?.results || [];
+  if (!hits.length) {
+    const state = result?.state && result.state !== "pronto" ? ` (estado do índice: ${result.state})` : "";
+    return `Nenhum trecho do índice para essa consulta${state}. Siga com busca textual e ferramentas de arquivo.`;
+  }
+  const head = `Trechos do índice (worktree ${result.worktree}${result.semantic ? ", com busca semântica" : ""}). Abra o arquivo atual antes de editar ou de afirmar que um trecho continua igual.`;
+  return [head, ...hits.map((h) => `- ${h.path}:${h.startLine}-${h.endLine} (${(h.via || []).join(", ")})\n${h.text.split("\n").map((l) => "  " + l).join("\n")}`)].join("\n");
+}
 const autoApprove = () => ["auto", "full"].includes(accessLevel());
 const scopeOf = (s) => (s === "project" && HAS_PROJECT ? "project" : "global");
 
@@ -185,12 +201,32 @@ function toolList() {
         },
       });
   }
-  if (ON.skills())
+  if (ON.index())
     out.push({
-      name: "skill_load",
-      description: "Carrega as instruções completas de uma skill da lista que você recebeu. Use quando a tarefa bater com a descrição da skill.",
-      inputSchema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] },
+      name: "projeto_buscar",
+      description: "Busca no índice interno do projeto aberto (texto, símbolos, rotas e semântica). Devolve caminhos, linhas e recortes curtos. Use para localizar código durante a investigação; abra o arquivo atual antes de editar.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          consulta: { type: "string", description: "Nomes exatos, símbolos, rotas ou a pergunta em linguagem natural." },
+          limite: { type: "number", description: "Quantos trechos (1 a 12, padrão 6)." },
+        },
+        required: ["consulta"],
+      },
     });
+  if (ON.skills())
+    out.push(
+      {
+        name: "skill_search",
+        description: "Procura skills pelo nome e pela descrição. Devolve só nome e descrição; carregue a que se aplicar com skill_load.",
+        inputSchema: { type: "object", properties: { consulta: { type: "string", description: "Palavras do assunto da tarefa." } }, required: ["consulta"] },
+      },
+      {
+        name: "skill_load",
+        description: "Carrega as instruções completas de uma skill indicada pela IDE ou achada com skill_search. Use quando a tarefa bater com a descrição da skill.",
+        inputSchema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] },
+      }
+    );
   if (ON.self()) {
     out.push(
       {
@@ -447,6 +483,20 @@ ${st}` : `Ainda sem estado registrado (${led.count()} entradas). Use conversa_bu
       const m = memory.save(cwd, { text: a.text, tags: a.tags, context: a.context, scope: scopeOf(a.scope), source: "ia", type: a.type, confidence: a.confidence });
       return text(m.merged ? "Já existia uma memória parecida; atualizei ela." : "Memória guardada.");
     }
+    case "projeto_buscar": {
+      if (!ON.index()) return text("O índice interno está desligado. Use busca textual e ferramentas de arquivo.", true);
+      try {
+        return text(await searchIndex(String(a.consulta || a.query || "").slice(0, 2000), Math.max(1, Math.min(12, Number(a.limite) || 6))));
+      } catch (error) {
+        return text(`Índice indisponível agora (${error.message}). Siga com busca textual e ferramentas de arquivo.`);
+      }
+    }
+    case "skill_search": {
+      if (!ON.skills()) return text("As skills estão desligadas pelo usuário.", true);
+      const found = searchSkills(skills.list(cwd, [...disabledSkills]).filter((s) => s.enabled), String(a.consulta || a.query || ""));
+      if (!found.length) return text("Nenhuma skill bate com essa consulta. Siga sem skill ou tente outras palavras do assunto.");
+      return text(found.map((s) => `- ${s.name}: ${String(s.description || "").replace(/\s+/g, " ").slice(0, 240)}`).join("\n"));
+    }
     case "skill_load": {
       if (!ON.skills()) return text("As skills estão desligadas pelo usuário.", true);
       if (disabledSkills.has(a.name)) return text(`A skill "${a.name}" está desligada pelo usuário.`, true);
@@ -559,6 +609,6 @@ ${st}` : `Ainda sem estado registrado (${led.count()} entradas). Use conversa_bu
 }
 
 // conjunto enxuto (APO_TOOLSET=core, no Gemini e no GPT): as mais usadas + "apotheosys_outras" para o resto
-const CORE = ["project_environment", "conversa_estado", "conversa_buscar", "conversa_ler", "conversa_arquivo", "memory_search", "memory_save", "skill_load", "rule_add", "tool_run", "worktree_create", "worktree_diff", "project_chat_notify"];
+const CORE = ["project_environment", "conversa_estado", "conversa_buscar", "conversa_ler", "conversa_arquivo", "memory_search", "memory_save", "projeto_buscar", "skill_search", "skill_load", "rule_add", "tool_run", "worktree_create", "worktree_diff", "project_chat_notify"];
 
 serve({ name: "apotheosys", tools: toolList, maxConcurrent: 4, call, core: { names: CORE, dispatcher: "apotheosys_outras" } });

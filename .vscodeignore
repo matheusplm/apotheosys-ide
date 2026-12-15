@@ -13,3 +13,5 @@ ESTUDO_E_MELHORIAS.md
 .codex/**
 .aws/**
 .env*
+index-runtime/**
+.index-runtime-cache/**

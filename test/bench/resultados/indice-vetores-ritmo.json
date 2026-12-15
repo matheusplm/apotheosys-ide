@@ -1,0 +1,1187 @@
+{
+  "repositorio": "M:\\Code\\Pessoal\\apotheosys-vscode",
+  "arquivos": 215,
+  "trechos": 3138,
+  "vetores": 3134,
+  "indice_mb": 18,
+  "runtime_mb": 160.4,
+  "texto_pronto_ms": 1028,
+  "arquivos_atualizados": 215,
+  "carga_do_modelo_ms": 372,
+  "vetores_gerados": 3134,
+  "vetores_ms": 799738,
+  "vetores_por_s": 3.92,
+  "cpu_nucleos_durante_vetores": 0.97,
+  "prioritarios": {
+    "arquivos": [
+      "gate.js",
+      "lib/ledger.js"
+    ],
+    "prontos_em_s": 11.7
+  },
+  "ritmo": {
+    "ociosa": {
+      "segundos": 30.5,
+      "trechos_por_s": 3.94,
+      "cpu_nucleos": 0.99
+    },
+    "em_uso": {
+      "segundos": 31.9,
+      "trechos_por_s": 1.76,
+      "cpu_nucleos": 0.45
+    }
+  },
+  "pico_ram_mb": 416.2,
+  "atualizacao_pequeno_diff_ms": 1329,
+  "busca_ms": {
+    "mediana": 26,
+    "max": 51
+  },
+  "evolucao": [
+    {
+      "etapa": "só texto",
+      "segundos": 1.3,
+      "vetores": 0,
+      "de": 3134,
+      "top1": 7,
+      "top3": 13,
+      "mrr": 0.646
+    },
+    {
+      "etapa": "10% dos vetores",
+      "segundos": 101.7,
+      "vetores": 320,
+      "de": 3134,
+      "top1": 6,
+      "top3": 12,
+      "mrr": 0.536
+    },
+    {
+      "etapa": "25% dos vetores",
+      "segundos": 225.8,
+      "vetores": 784,
+      "de": 3134,
+      "top1": 7,
+      "top3": 9,
+      "mrr": 0.536
+    },
+    {
+      "etapa": "50% dos vetores",
+      "segundos": 423.2,
+      "vetores": 1568,
+      "de": 3134,
+      "top1": 5,
+      "top3": 9,
+      "mrr": 0.455
+    },
+    {
+      "etapa": "75% dos vetores",
+      "segundos": 615.7,
+      "vetores": 2352,
+      "de": 3134,
+      "top1": 7,
+      "top3": 12,
+      "mrr": 0.583
+    },
+    {
+      "etapa": "vetores completos",
+      "segundos": 803.4,
+      "vetores": 3134,
+      "de": 3134,
+      "top1": 10,
+      "top3": 14,
+      "mrr": 0.729
+    }
+  ],
+  "indice": {
+    "top1": 10,
+    "top3": 14,
+    "top6": 14,
+    "mrr": 0.729
+  },
+  "busca_textual": {
+    "top1": 3,
+    "top3": 9,
+    "top6": 12,
+    "mrr": 0.4
+  },
+  "nota": {
+    "filtro_atual": {
+      "similarity": 0.84,
+      "coverage": 0.5,
+      "matched": 2,
+      "arquivo_certo_na_nota": 14,
+      "de": 16,
+      "sem_relacao_sem_nota": 0,
+      "de_sem_relacao": 10,
+      "contexto_medio": 2142
+    },
+    "sem_filtro": {
+      "arquivo_certo_na_nota": 14,
+      "de": 16,
+      "sem_relacao_sem_nota": 0,
+      "de_sem_relacao": 10,
+      "contexto_medio": 2159
+    },
+    "grade": [
+      {
+        "similarity": 0.8,
+        "coverage": 0.4,
+        "arquivo_certo_na_nota": 14,
+        "de": 16,
+        "sem_relacao_sem_nota": 0,
+        "de_sem_relacao": 10,
+        "contexto_medio": 2159
+      },
+      {
+        "similarity": 0.8,
+        "coverage": 0.5,
+        "arquivo_certo_na_nota": 14,
+        "de": 16,
+        "sem_relacao_sem_nota": 0,
+        "de_sem_relacao": 10,
+        "contexto_medio": 2142
+      },
+      {
+        "similarity": 0.8,
+        "coverage": 0.6,
+        "arquivo_certo_na_nota": 14,
+        "de": 16,
+        "sem_relacao_sem_nota": 0,
+        "de_sem_relacao": 10,
+        "contexto_medio": 2142
+      },
+      {
+        "similarity": 0.8,
+        "coverage": 0.7,
+        "arquivo_certo_na_nota": 14,
+        "de": 16,
+        "sem_relacao_sem_nota": 0,
+        "de_sem_relacao": 10,
+        "contexto_medio": 2142
+      },
+      {
+        "similarity": 0.82,
+        "coverage": 0.4,
+        "arquivo_certo_na_nota": 14,
+        "de": 16,
+        "sem_relacao_sem_nota": 0,
+        "de_sem_relacao": 10,
+        "contexto_medio": 2159
+      },
+      {
+        "similarity": 0.82,
+        "coverage": 0.5,
+        "arquivo_certo_na_nota": 14,
+        "de": 16,
+        "sem_relacao_sem_nota": 0,
+        "de_sem_relacao": 10,
+        "contexto_medio": 2142
+      },
+      {
+        "similarity": 0.82,
+        "coverage": 0.6,
+        "arquivo_certo_na_nota": 14,
+        "de": 16,
+        "sem_relacao_sem_nota": 0,
+        "de_sem_relacao": 10,
+        "contexto_medio": 2142
+      },
+      {
+        "similarity": 0.82,
+        "coverage": 0.7,
+        "arquivo_certo_na_nota": 14,
+        "de": 16,
+        "sem_relacao_sem_nota": 0,
+        "de_sem_relacao": 10,
+        "contexto_medio": 2142
+      },
+      {
+        "similarity": 0.84,
+        "coverage": 0.4,
+        "arquivo_certo_na_nota": 14,
+        "de": 16,
+        "sem_relacao_sem_nota": 0,
+        "de_sem_relacao": 10,
+        "contexto_medio": 2159
+      },
+      {
+        "similarity": 0.84,
+        "coverage": 0.5,
+        "arquivo_certo_na_nota": 14,
+        "de": 16,
+        "sem_relacao_sem_nota": 0,
+        "de_sem_relacao": 10,
+        "contexto_medio": 2142
+      },
+      {
+        "similarity": 0.84,
+        "coverage": 0.6,
+        "arquivo_certo_na_nota": 14,
+        "de": 16,
+        "sem_relacao_sem_nota": 0,
+        "de_sem_relacao": 10,
+        "contexto_medio": 2142
+      },
+      {
+        "similarity": 0.84,
+        "coverage": 0.7,
+        "arquivo_certo_na_nota": 14,
+        "de": 16,
+        "sem_relacao_sem_nota": 0,
+        "de_sem_relacao": 10,
+        "contexto_medio": 2142
+      },
+      {
+        "similarity": 0.86,
+        "coverage": 0.4,
+        "arquivo_certo_na_nota": 14,
+        "de": 16,
+        "sem_relacao_sem_nota": 2,
+        "de_sem_relacao": 10,
+        "contexto_medio": 2069
+      },
+      {
+        "similarity": 0.86,
+        "coverage": 0.5,
+        "arquivo_certo_na_nota": 14,
+        "de": 16,
+        "sem_relacao_sem_nota": 2,
+        "de_sem_relacao": 10,
+        "contexto_medio": 2004
+      },
+      {
+        "similarity": 0.86,
+        "coverage": 0.6,
+        "arquivo_certo_na_nota": 12,
+        "de": 16,
+        "sem_relacao_sem_nota": 2,
+        "de_sem_relacao": 10,
+        "contexto_medio": 1937
+      },
+      {
+        "similarity": 0.86,
+        "coverage": 0.7,
+        "arquivo_certo_na_nota": 12,
+        "de": 16,
+        "sem_relacao_sem_nota": 2,
+        "de_sem_relacao": 10,
+        "contexto_medio": 1838
+      },
+      {
+        "similarity": 0.88,
+        "coverage": 0.4,
+        "arquivo_certo_na_nota": 14,
+        "de": 16,
+        "sem_relacao_sem_nota": 6,
+        "de_sem_relacao": 10,
+        "contexto_medio": 2057
+      },
+      {
+        "similarity": 0.88,
+        "coverage": 0.5,
+        "arquivo_certo_na_nota": 14,
+        "de": 16,
+        "sem_relacao_sem_nota": 8,
+        "de_sem_relacao": 10,
+        "contexto_medio": 1930
+      },
+      {
+        "similarity": 0.88,
+        "coverage": 0.6,
+        "arquivo_certo_na_nota": 11,
+        "de": 16,
+        "sem_relacao_sem_nota": 8,
+        "de_sem_relacao": 10,
+        "contexto_medio": 1631
+      },
+      {
+        "similarity": 0.88,
+        "coverage": 0.7,
+        "arquivo_certo_na_nota": 11,
+        "de": 16,
+        "sem_relacao_sem_nota": 9,
+        "de_sem_relacao": 10,
+        "contexto_medio": 1418
+      }
+    ]
+  },
+  "perguntas": [
+    {
+      "q": "onde a porta de entrada decide se responde direto ou encaminha o pedido?",
+      "file": "gate.js",
+      "index": 2,
+      "grep": 8,
+      "top": [
+        {
+          "path": "media/chat/flow-graph.js",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8825,
+          "termos": "6/7"
+        },
+        {
+          "path": "gate.js",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.882,
+          "termos": "5/7"
+        },
+        {
+          "path": "CHANGELOG.md",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8621,
+          "termos": "5/7"
+        }
+      ]
+    },
+    {
+      "q": "como o relatório de gasto mede os tokens processados e o cache de cada pedido?",
+      "file": "spend-report.js",
+      "index": 1,
+      "grep": 2,
+      "top": [
+        {
+          "path": "spend-report.js",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.9005,
+          "termos": "7/8"
+        },
+        {
+          "path": "spend-report.js",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8877,
+          "termos": "7/8"
+        },
+        {
+          "path": "CHANGELOG.md",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8904,
+          "termos": "6/8"
+        }
+      ]
+    },
+    {
+      "q": "onde fica o registro do Livro da conversa com o estado vivo?",
+      "file": "lib/ledger.js",
+      "index": 1,
+      "grep": 5,
+      "top": [
+        {
+          "path": "lib/ledger.js",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8636,
+          "termos": "6/6"
+        },
+        {
+          "path": "extension.js",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8757,
+          "termos": "4/6"
+        },
+        {
+          "path": "CHANGELOG.md",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.865,
+          "termos": "5/6"
+        }
+      ]
+    },
+    {
+      "q": "como a previsão de cota calcula se a janela de 5h acaba antes de renovar?",
+      "file": "quota-forecast.js",
+      "index": 1,
+      "grep": 3,
+      "top": [
+        {
+          "path": "quota-forecast.js",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8923,
+          "termos": "7/8"
+        },
+        {
+          "path": "test/quota-forecast.test.js",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8792,
+          "termos": "5/8"
+        },
+        {
+          "path": "test/quota-forecast.test.js",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8863,
+          "termos": "3/8"
+        }
+      ]
+    },
+    {
+      "q": "se a IDE fechar no meio de uma tarefa, onde o turno em andamento é gravado para continuar depois?",
+      "file": "inflight.js",
+      "index": 1,
+      "grep": 6,
+      "top": [
+        {
+          "path": "inflight.js",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8856,
+          "termos": "8/9"
+        },
+        {
+          "path": "extension.js",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8872,
+          "termos": "6/9"
+        },
+        {
+          "path": "extension.js",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8744,
+          "termos": "2/9"
+        }
+      ]
+    },
+    {
+      "q": "qual parte faz a faxina de regras e skills criadas pela IA?",
+      "file": "kb-hygiene.js",
+      "index": 2,
+      "grep": 10,
+      "top": [
+        {
+          "path": "test/kb-hygiene.test.js",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.889,
+          "termos": "6/8"
+        },
+        {
+          "path": "kb-hygiene.js",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8808,
+          "termos": "6/8"
+        },
+        {
+          "path": "mcp/apotheosys-server.mjs",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8605,
+          "termos": "5/8"
+        }
+      ]
+    },
+    {
+      "q": "como o roteador aprende a taxa de acerto de cada IA por tier?",
+      "file": "router-learning.js",
+      "index": 1,
+      "grep": 2,
+      "top": [
+        {
+          "path": "router-learning.js",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8957,
+          "termos": "6/7"
+        },
+        {
+          "path": "extension.js",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8844,
+          "termos": "5/7"
+        },
+        {
+          "path": "extension.js",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8797,
+          "termos": "3/7"
+        }
+      ]
+    },
+    {
+      "q": "onde um erro sem tratamento no host da extensão vira aviso no chat?",
+      "file": "error-guard.js",
+      "index": 1,
+      "grep": 1,
+      "top": [
+        {
+          "path": "error-guard.js",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8998,
+          "termos": "7/7"
+        },
+        {
+          "path": "test/error-guard.test.js",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8795,
+          "termos": "5/7"
+        },
+        {
+          "path": "test/integration/run.js",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.867,
+          "termos": "3/7"
+        }
+      ]
+    },
+    {
+      "q": "como o aviso de versão nova consulta a última release publicada no GitHub?",
+      "file": "updates.js",
+      "index": null,
+      "grep": 3,
+      "top": [
+        {
+          "path": ".github/workflows/release.yml",
+          "via": [
+            "símbolo",
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8812,
+          "termos": "5/8"
+        },
+        {
+          "path": ".github/workflows/atualizar-banner-perfil.yml",
+          "via": [
+            "símbolo",
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8776,
+          "termos": "3/8"
+        },
+        {
+          "path": "CHANGELOG.md",
+          "via": [
+            "símbolo",
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.9009,
+          "termos": "7/8"
+        }
+      ]
+    },
+    {
+      "q": "qual o limite de saída devolvida à IA quando ela roda um comando com segredo?",
+      "file": "lib/secure-exec.js",
+      "index": 1,
+      "grep": 16,
+      "top": [
+        {
+          "path": "lib/secure-exec.js",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8675,
+          "termos": "4/7"
+        },
+        {
+          "path": "README.md",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.865,
+          "termos": "5/7"
+        },
+        {
+          "path": "CHANGELOG.md",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8657,
+          "termos": "3/7"
+        }
+      ]
+    },
+    {
+      "q": "como o instalador do Linux confere os binários nativos antes de gerar o tarball?",
+      "file": "ide/scripts/installer-linux.mjs",
+      "index": 3,
+      "grep": 6,
+      "top": [
+        {
+          "path": "docs/RELEASE.md",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.884,
+          "termos": "6/8"
+        },
+        {
+          "path": "ide/README.md",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8817,
+          "termos": "4/8"
+        },
+        {
+          "path": "ide/README.md",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8754,
+          "termos": "5/8"
+        }
+      ]
+    },
+    {
+      "q": "relevantSkills",
+      "file": "extension.js",
+      "index": 1,
+      "grep": 1,
+      "top": [
+        {
+          "path": "extension.js",
+          "via": [
+            "símbolo",
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8682,
+          "termos": "1/1"
+        },
+        {
+          "path": "extension.js",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8629,
+          "termos": "1/1"
+        },
+        {
+          "path": "media/side.js",
+          "via": [
+            "semântica"
+          ],
+          "similaridade": 0.86,
+          "termos": "0/1"
+        }
+      ]
+    },
+    {
+      "q": "parseGate",
+      "file": "gate.js",
+      "index": 1,
+      "grep": 2,
+      "top": [
+        {
+          "path": "gate.js",
+          "via": [
+            "símbolo",
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8741,
+          "termos": "1/1"
+        },
+        {
+          "path": "test/gate.test.js",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8631,
+          "termos": "1/1"
+        },
+        {
+          "path": "test/gate.test.js",
+          "via": [
+            "texto"
+          ],
+          "similaridade": 0,
+          "termos": "1/1"
+        }
+      ]
+    },
+    {
+      "q": "onde o prompt do orquestrador explica a economia de contexto e o uso das ferramentas de arquivo?",
+      "file": "orchestrator/prompt.js",
+      "index": 3,
+      "grep": 3,
+      "top": [
+        {
+          "path": "CHANGELOG.md",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.862,
+          "termos": "7/8"
+        },
+        {
+          "path": "test/core-geral.test.js",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8643,
+          "termos": "4/8"
+        },
+        {
+          "path": "CHANGELOG.md",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8581,
+          "termos": "6/8"
+        }
+      ]
+    },
+    {
+      "q": "how does the release notes script collect the changelog sections of unpublished versions?",
+      "file": "ide/scripts/release-notes.mjs",
+      "index": 1,
+      "grep": 1,
+      "top": [
+        {
+          "path": "ide/scripts/release-notes.mjs",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8591,
+          "termos": "4/8"
+        },
+        {
+          "path": "ide/scripts/release-notes.mjs",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.859,
+          "termos": "4/8"
+        },
+        {
+          "path": "docs/RELEASE.md",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8562,
+          "termos": "5/8"
+        }
+      ]
+    },
+    {
+      "q": "onde ficam os testes do benchmark de decisão do roteamento?",
+      "file": "test/bench/decisao.js",
+      "index": null,
+      "grep": 13,
+      "top": [
+        {
+          "path": ".github/workflows/testes.yml",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8556,
+          "termos": "1/5"
+        },
+        {
+          "path": "media/main.js",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8575,
+          "termos": "2/5"
+        },
+        {
+          "path": ".github/workflows/testes.yml",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.848,
+          "termos": "1/5"
+        }
+      ]
+    }
+  ],
+  "sem_relacao": [
+    {
+      "q": "configura o pagamento com Stripe no checkout do e-commerce",
+      "top": [
+        {
+          "path": "test/gate.test.js",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.868,
+          "termos": "2/5"
+        },
+        {
+          "path": "git-graph-panel.js",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8505,
+          "termos": "1/5"
+        },
+        {
+          "path": "media/git-graph.js",
+          "via": [
+            "texto"
+          ],
+          "similaridade": 0,
+          "termos": "1/5"
+        }
+      ],
+      "nota": true
+    },
+    {
+      "q": "onde fica o componente React do carrinho de compras?",
+      "top": [
+        {
+          "path": "docs/ARQUITETURA.md",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8542,
+          "termos": "1/5"
+        },
+        {
+          "path": "extension.js",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8596,
+          "termos": "1/5"
+        },
+        {
+          "path": "test/gate.test.js",
+          "via": [
+            "texto"
+          ],
+          "similaridade": 0,
+          "termos": "3/5"
+        }
+      ],
+      "nota": true
+    },
+    {
+      "q": "migra as tabelas do Postgres para o MySQL usando Flyway",
+      "top": [
+        {
+          "path": "test/core-geral.test.js",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8483,
+          "termos": "2/6"
+        },
+        {
+          "path": "orchestrator/prompt.js",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8469,
+          "termos": "1/6"
+        },
+        {
+          "path": "media/git-graph.js",
+          "via": [
+            "semântica"
+          ],
+          "similaridade": 0.8613,
+          "termos": "0/6"
+        }
+      ],
+      "nota": true
+    },
+    {
+      "q": "ajusta o layout da tela de login do app Android em Kotlin",
+      "top": [
+        {
+          "path": "test/core-geral.test.js",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8757,
+          "termos": "3/7"
+        },
+        {
+          "path": "ide/src/apotheosys-workbench/apotheosysLayouts.contribution.ts",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.87,
+          "termos": "1/7"
+        },
+        {
+          "path": "test/gate.test.js",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8615,
+          "termos": "3/7"
+        }
+      ],
+      "nota": true
+    },
+    {
+      "q": "qual a receita de bolo de cenoura com cobertura de chocolate?",
+      "top": [
+        {
+          "path": "media/main.js",
+          "via": [
+            "semântica"
+          ],
+          "similaridade": 0.8423,
+          "termos": "0/5"
+        },
+        {
+          "path": "media/git-graph.js",
+          "via": [
+            "semântica"
+          ],
+          "similaridade": 0.8394,
+          "termos": "0/5"
+        },
+        {
+          "path": "turn-review.js",
+          "via": [
+            "semântica"
+          ],
+          "similaridade": 0.8383,
+          "termos": "0/5"
+        }
+      ],
+      "nota": true
+    },
+    {
+      "q": "configura o ingress do Kubernetes com certificado TLS do cert-manager",
+      "top": [
+        {
+          "path": "extension.js",
+          "via": [
+            "texto"
+          ],
+          "similaridade": 0,
+          "termos": "1/7"
+        },
+        {
+          "path": "ide/scripts/apply-apotheosys.mjs",
+          "via": [
+            "semântica"
+          ],
+          "similaridade": 0.8682,
+          "termos": "0/7"
+        },
+        {
+          "path": "lib/proc.js",
+          "via": [
+            "texto"
+          ],
+          "similaridade": 0,
+          "termos": "1/7"
+        }
+      ],
+      "nota": true
+    },
+    {
+      "q": "otimiza as queries do Django ORM na listagem de produtos",
+      "top": [
+        {
+          "path": "lib/project-environment.js",
+          "via": [
+            "texto"
+          ],
+          "similaridade": 0,
+          "termos": "1/6"
+        },
+        {
+          "path": "media/main.js",
+          "via": [
+            "semântica"
+          ],
+          "similaridade": 0.8716,
+          "termos": "0/6"
+        },
+        {
+          "path": "toolsmith.js",
+          "via": [
+            "texto"
+          ],
+          "similaridade": 0,
+          "termos": "1/6"
+        }
+      ],
+      "nota": true
+    },
+    {
+      "q": "cria um endpoint GraphQL para consultar pedidos de delivery",
+      "top": [
+        {
+          "path": "gate.js",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.87,
+          "termos": "2/6"
+        },
+        {
+          "path": "hub-view.js",
+          "via": [
+            "texto"
+          ],
+          "similaridade": 0,
+          "termos": "1/6"
+        },
+        {
+          "path": "extension.js",
+          "via": [
+            "semântica"
+          ],
+          "similaridade": 0.8841,
+          "termos": "1/6"
+        }
+      ],
+      "nota": true
+    },
+    {
+      "q": "o envio de SMS pelo Twilio está falhando no cadastro de clientes",
+      "top": [
+        {
+          "path": "extension.js",
+          "via": [
+            "texto",
+            "semântica"
+          ],
+          "similaridade": 0.8566,
+          "termos": "1/7"
+        },
+        {
+          "path": "lib/wincred.ps1",
+          "via": [
+            "texto"
+          ],
+          "similaridade": 0,
+          "termos": "1/7"
+        },
+        {
+          "path": "test/integration/suite.js",
+          "via": [
+            "semântica"
+          ],
+          "similaridade": 0.8604,
+          "termos": "0/7"
+        }
+      ],
+      "nota": true
+    },
+    {
+      "q": "how do I train the YOLO model on the drone images dataset?",
+      "top": [
+        {
+          "path": "engines/codex.js",
+          "via": [
+            "texto"
+          ],
+          "similaridade": 0,
+          "termos": "2/6"
+        },
+        {
+          "path": "media/main.js",
+          "via": [
+            "semântica"
+          ],
+          "similaridade": 0.8401,
+          "termos": "1/6"
+        },
+        {
+          "path": "test/fixtures/fake-codex.js",
+          "via": [
+            "texto"
+          ],
+          "similaridade": 0,
+          "termos": "2/6"
+        }
+      ],
+      "nota": true
+    }
+  ]
+}

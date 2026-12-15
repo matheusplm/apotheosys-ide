@@ -44,6 +44,7 @@ test('porta: interpreta a revisão e encaminha respostas fora do formato', () =>
   assert.deepEqual(gate.parseGate({ rota: 'orquestrar', resposta: 'ignorada' }), { route: 'orquestrar', answer: '', engine: null });
   assert.deepEqual(gate.parseGate({ rota: 'melhorar', prompt: ' Corrija o checkout em auth.ts. ' }), { route: 'melhorar', prompt: 'Corrija o checkout em auth.ts.', answer: '', engine: null });
   assert.deepEqual(gate.parseGate({ rota: 'perguntar', resposta: 'Qual fluxo deve usar Google?' }), { route: 'perguntar', answer: 'Qual fluxo deve usar Google?', engine: null });
+  assert.deepEqual(gate.parseGate({ rota: 'responder', resposta: ' 2 ' }), { route: 'responder', answer: '2', engine: null });
   for (const rota of ['responder', 'perguntar', 'melhorar']) assert.equal(gate.parseGate({ rota }).route, 'orquestrar');
   for (const bad of [null, undefined, 'texto', 42, {}, { rota: 'inventada' }, { rota: 5 }]) assert.equal(gate.parseGate(bad).route, 'orquestrar');
 });
@@ -135,4 +136,66 @@ test('porta: lookup de projeto nomeado respeita a raiz liberada e encontra o mob
   const found = await projectContext('simulador do Ponto de Volta', { workspace, projects: [project], directories: [project] });
   assert.equal(found.length, 1);
   assert.ok(found[0].includes(path.join('front', 'mobile-preview')));
+});
+
+test('porta: esclarecimento pendente permite nova dúvida geral e preserva referências do projeto', async () => {
+  const recent = [
+    { role: 'user', text: 'Arruma o preview do app.' },
+    { role: 'assistant', text: 'Qual app?', gateClarification: true },
+  ];
+  const answer = async () => ({ rota: 'responder', resposta: 'Resposta direta.' });
+  for (const question of ['quanto é 1+1?', 'me explica como funciona um índice no PostgreSQL']) {
+    assert.equal((await gate.runGate(answer, {}, question, recent)).route, 'responder');
+  }
+  for (const followUp of ['foi o do Ponto de Volta', 'onde ele fica?', 'qual índice é usado no nosso projeto?']) {
+    assert.notEqual((await gate.runGate(answer, {}, followUp, recent)).route, 'responder');
+  }
+});
+
+test('porta: aceite da etapa 1 (dúvida geral, pergunta do projeto, continuação e frase avulsa)', async () => {
+  // dúvida geral completa: respondida na porta, só com a última troca como contexto
+  const recent = [
+    { role: 'user', text: 'Mensagem antiga sobre deploy.' },
+    { role: 'assistant', text: 'Resposta antiga sobre deploy.' },
+    { role: 'user', text: 'valeu' },
+    { role: 'assistant', text: 'De nada.' },
+  ];
+  let asked = '';
+  const general = await gate.runGate(async (prompt) => ((asked = prompt), { rota: 'responder', resposta: '1+1 = 2.' }), {}, 'quanto é 1+1?', recent);
+  assert.deepEqual(general, { route: 'responder', answer: '1+1 = 2.', engine: null });
+  assert.match(asked, /"responder": dúvida geral e autossuficiente/);
+  assert.doesNotMatch(asked, /deploy/);
+  assert.match(asked, /Usuário: valeu/);
+  const postgres = await gate.runGate(async () => ({ rota: 'responder', resposta: 'Um índice B-tree...' }), {}, 'agora me explica como funciona um índice no PostgreSQL?', recent);
+  assert.equal(postgres.route, 'responder');
+
+  // pergunta sobre o projeto: nunca respondida de cabeça; a revisão segue para o orquestrador
+  const question = 'O índice da tabela `users` do nosso projeto cobre a busca por e-mail?';
+  assert.equal(gate.dependsOnProject(question), true);
+  const guessed = await gate.runGate(async () => ({ rota: 'responder', resposta: 'Sim.' }), {}, question, []);
+  assert.equal(guessed.route, 'orquestrar');
+  assert.match(guessed.reason, /depende do projeto/);
+  const reviewed = await gate.runGate(async () => ({ rota: 'melhorar', prompt: 'Verifique a definição do índice da tabela `users` e a consulta real de busca por e-mail no projeto. Informe se o índice cobre a consulta, sem alterar nada.' }), {}, question, []);
+  assert.equal(reviewed.route, 'melhorar');
+  assert.match(gate.gatePrompt(question, []), /"Do nosso projeto" pede evidência local/);
+
+  // com anexo, a porta não responde o que não viu
+  const attached = await gate.runGate(async () => ({ rota: 'responder', resposta: 'É um gato.' }), {}, 'o que é isso?', [], [], 1000, undefined, { hasAttachments: true });
+  assert.equal(attached.route, 'orquestrar');
+
+  // continuação: começa pelas mensagens recentes e não responde de cabeça
+  const work = [
+    { role: 'user', text: 'Precisamos descobrir por que o checkout falha no Safari.' },
+    { role: 'assistant', text: 'O erro aparece em src/checkout/pay.ts ao chamar o Stripe.' },
+  ];
+  let continued = '';
+  const next = await gate.runGate(async (prompt) => ((continued = prompt), { rota: 'responder', resposta: 'Pesquisei.' }), {}, 'pesquisa aí', work);
+  assert.match(continued, /checkout falha no Safari/);
+  assert.equal(next.route, 'melhorar');
+  assert.match(next.prompt, /pesquisa aí[\s\S]*checkout falha no Safari/);
+
+  // frase avulsa sem alvo: pergunta curta
+  const loose = await gate.runGate(async () => ({ rota: 'perguntar', resposta: 'O que você quer arrumar?' }), {}, 'arruma aquilo', []);
+  assert.deepEqual(loose, { route: 'perguntar', answer: 'O que você quer arrumar?', engine: null });
+  assert.match(gate.gatePrompt('arruma aquilo', []), /pedido avulso e incompleto, sem relação identificável/);
 });

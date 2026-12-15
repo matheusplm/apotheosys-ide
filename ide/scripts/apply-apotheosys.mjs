@@ -206,7 +206,8 @@ function copyExtensionBuiltin() {
 		'.claude',
 		'.agents',
 		'.codex',
-		'.aws'
+		'.aws',
+		'.index-runtime-cache'
 	]);
 
 	fs.rmSync(destDir, { recursive: true, force: true });
@@ -220,7 +221,9 @@ function copyExtensionBuiltin() {
 			if (isRoot && entry.isDirectory() && excludedDirs.has(entry.name)) {
 				continue;
 			}
-			if (entry.isDirectory() && (entry.name === '.git' || entry.name === 'node_modules')) {
+			// o runtime do índice (index-runtime/node_modules) vai junto: é o ONNX Runtime da plataforma
+			const ortModules = entry.name === 'node_modules' && path.basename(srcCurrent) === 'index-runtime' && path.dirname(srcCurrent) === repoRoot;
+			if (entry.isDirectory() && (entry.name === '.git' || (entry.name === 'node_modules' && !ortModules))) {
 				continue;
 			}
 			if (entry.isFile() && entry.name.toLowerCase().endsWith('.vsix')) {
@@ -335,6 +338,77 @@ function replaceOnce(filePath, search, replacement, marker) {
 	}
 	fs.writeFileSync(filePath, content.replace(search, replacement), 'utf8');
 	return 'aplicado';
+}
+
+// O desinstalador encerra o worker do índice interno e apaga só a pasta de dados dele, que é
+// recriável e marcada com .apotheosys-index (o mesmo caminho de lib/project-index/paths.js).
+const UNINSTALL_INDEX_PROC = [
+	'// Apotheosys: encerra os workers do indice interno e apaga so a pasta de dados dele (dados recriaveis)',
+	'procedure ApotheosysKillIndexWorker(InfoFile: String);',
+	'var',
+	'  Pid: String;',
+	'  Content: AnsiString;',
+	'  P, I, ResultCode: Integer;',
+	'begin',
+	'  if not LoadStringFromFile(InfoFile, Content) then',
+	'    exit;',
+	"  P := Pos('\"pid\":', Content);",
+	'  if P = 0 then',
+	'    exit;',
+	'  I := P + 6;',
+	"  Pid := '';",
+	"  while (I <= Length(Content)) and (Content[I] >= '0') and (Content[I] <= '9') do begin",
+	'    Pid := Pid + Content[I];',
+	'    I := I + 1;',
+	'  end;',
+	'  // so encerra se o PID ainda for um processo da IDE (o worker roda com o executavel dela)',
+	"  if Pid <> '' then",
+	"    Exec(ExpandConstant('{sys}\\taskkill.exe'), '/F /FI \"PID eq ' + Pid + '\" /FI \"IMAGENAME eq {#ExeBasename}.exe\"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);",
+	'end;',
+	'',
+	'procedure ApotheosysRemoveProjectIndex();',
+	'var',
+	'  Dir: String;',
+	'  FindRec: TFindRec;',
+	'begin',
+	"  Dir := ExpandConstant('{localappdata}\\Apotheosys\\project-index');",
+	"  ApotheosysKillIndexWorker(Dir + '\\worker.json');",
+	'  // um worker por perfil da IDE',
+	"  if FindFirst(Dir + '\\profiles\\*', FindRec) then begin",
+	'    try',
+	'      repeat',
+	"        if (FindRec.Name <> '.') and (FindRec.Name <> '..') and ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) then",
+	"          ApotheosysKillIndexWorker(Dir + '\\profiles\\' + FindRec.Name + '\\worker.json');",
+	'      until not FindNext(FindRec);',
+	'    finally',
+	'      FindClose(FindRec);',
+	'    end;',
+	'  end;',
+	'  // repositorios, worktrees, conversas e configuracoes ficam fora desta pasta e nao sao tocados',
+	"  if FileExists(Dir + '\\.apotheosys-index') then",
+	'    DelTree(Dir, True, True, True);',
+	'  // a pasta Apotheosys do LOCALAPPDATA sai só se ficou vazia',
+	"  RemoveDir(ExpandConstant('{localappdata}\\Apotheosys'));",
+	'end;',
+	'',
+].join('\n');
+
+function patchUninstallProjectIndex() {
+	const iss = path.join(vscodeDir, 'build', 'win32', 'code.iss');
+	// versão anterior do bloco do índice (um worker só, ou sem limpar a pasta-mãe): troca pelo atual
+	const content = fs.readFileSync(iss, 'utf8');
+	const start = content.search(/\/\/ Apotheosys: encerra (o worker|os workers) do indice interno/);
+	if (start >= 0 && !content.includes(UNINSTALL_INDEX_PROC)) {
+		const end = content.indexOf('procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);', start);
+		if (end < 0) {
+			throw new Error(`Bloco antigo do indice sem fim em ${iss}`);
+		}
+		fs.writeFileSync(iss, content.slice(0, start) + UNINSTALL_INDEX_PROC + '\n' + content.slice(end), 'utf8');
+	}
+	return [
+		replaceOnce(iss, 'procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);', UNINSTALL_INDEX_PROC + '\nprocedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);', 'procedure ApotheosysKillIndexWorker('),
+		replaceOnce(iss, '  if CurUninstallStep <> usUninstall then begin\n    exit;\n  end;\n', '  if CurUninstallStep <> usUninstall then begin\n    exit;\n  end;\n  ApotheosysRemoveProjectIndex();\n', '  ApotheosysRemoveProjectIndex();\n'),
+	].join(', ');
 }
 
 function patchLowMemoryBuild() {
@@ -494,6 +568,8 @@ function main() {
 		'\\resources\\app\\.apotheosys-backup-*'
 	);
 
+	const uninstallIndexPatch = patchUninstallProjectIndex();
+
 	console.log('Patches da Apotheosys IDE aplicados com sucesso:');
 	console.log(`- product.json mesclado (base preservada em ${path.basename(product.basePath)})`);
 	for (const dest of copiedSources) {
@@ -509,6 +585,7 @@ function main() {
 	console.log(`- tema built-in: ${path.relative(vscodeDir, themeDir)}`);
 	console.log(`- build com pouca memoria: ${lowMemoryPatch}`);
 	console.log(`- exclusoes do instalador: ${installerPatch}`);
+	console.log(`- desinstalador remove o indice do projeto: ${uninstallIndexPatch}`);
 	if (icoAsset) {
 		console.log(`- icone aplicado: ${path.relative(ideDir, icoAsset)} -> resources/win32/code.ico`);
 	}

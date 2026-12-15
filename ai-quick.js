@@ -6,6 +6,8 @@ const crypto = require('crypto');
 const { run } = require('./providers');
 const { resolveCommand } = require('./lib/proc');
 const modelPolicy = require('./lib/model-policy');
+const { agyModel } = require('./engines/index');
+const { agyArgs } = require('./lib/agy-args');
 
 function parseCandidate(text) {
   try {
@@ -107,12 +109,13 @@ function readOnlySettingsFile(restrictedModels) {
   ['write_file(*)', 'command(*)'].forEach((r) => !deny.includes(r) && deny.push(r));
   if (restrictedModels && !deny.includes('invoke_subagent(*)')) deny.push('invoke_subagent(*)');
   const file = path.join(os.tmpdir(), `apotheosys-quick-settings-${crypto.randomUUID()}.json`);
-  fs.writeFileSync(file, JSON.stringify({ ...base, permissions: { ...perms, deny } }), { mode: 0o600 });
+  fs.writeFileSync(file, JSON.stringify({ permissions: { ...perms, deny } }), { mode: 0o600 });
   return file;
 }
 
 async function askGemini(exe, prompt, model, effort, restrictedModels, options) {
   const chosen = model || process.env.APO_GEMINI_QUICK_MODEL || (await geminiFastModel(exe)) || '';
+  const modelId = chosen && !String(chosen).startsWith('-') && !/[\r\n\0]/.test(String(chosen)) ? agyModel(chosen, effort) : null;
   // via cmd.exe (shim .cmd) quebra de linha corta o argumento: manda o pedido num arquivo
   let spill = null;
   let body = prompt;
@@ -124,13 +127,16 @@ async function askGemini(exe, prompt, model, effort, restrictedModels, options) 
   let settings = null;
   try {
     settings = readOnlySettingsFile(restrictedModels);
-    const args = ['-p', body, '--output-format', 'text', '--mode', 'plan', '--settings', settings, '--print-timeout', '100s'];
-    if (chosen && !String(chosen).startsWith('-') && !/[\r\n\0]/.test(String(chosen))) args.push('--model', String(chosen));
-    if (effort) args.push('--effort', effort);
+    const args = agyArgs({ mode: 'plan', body, settingsFile: settings, timeout: 100, model: modelId, effort: modelId ? null : effort, sandboxCommands: false });
     const r = await run(exe, args, 130000, undefined, undefined, options);
-    const j = extractJson(r.out);
-    if (!j && r.code !== 0) throw new Error((r.err || r.out || 'sem resposta').trim().slice(-300));
-    return j;
+    const envelope = extractJson(r.out);
+    const framed = envelope && ('conversation_id' in envelope || ('status' in envelope && ('response' in envelope || 'error' in envelope)));
+    const failed = framed && envelope.status && String(envelope.status).toUpperCase() !== 'SUCCESS';
+    if (r.code !== 0 || failed) {
+      const message = framed && typeof envelope.error === 'string' && envelope.error.trim() ? envelope.error : r.err || r.out || 'sem resposta';
+      throw new Error(message.trim().split(/\r?\n/).slice(0, 4).join('\n').slice(0, 500));
+    }
+    return framed ? extractJson(envelope.response) : envelope;
   } finally {
     [spill, settings].forEach((f) => {
       if (!f) return;
@@ -169,6 +175,9 @@ function quickSelection(x, id, preferred) {
   const restricted = modelPolicy.restricted(x.modelPolicy, id);
   // x.effort: quem chama escolheu modelo e esforço (porta de entrada); respeita os dois
   if (!restricted) return { model: preferred || null, ...(x.effort ? { effort: x.effort } : {}) };
+  if (id === 'gemini' && x.geminiModel) {
+    return { ...modelPolicy.resolve(id, preferred, x.effort, x.modelCatalog, x.modelPolicy, { explicitModel: true, explicitEffort: !!x.effort }), restricted };
+  }
   if (x.effort) return { ...modelPolicy.resolve(id, preferred, x.effort, x.modelCatalog, x.modelPolicy), restricted };
   const choices = modelPolicy.filterChoices((x.modelCatalog || []).filter(c => c.value.startsWith(id + ':')), x.modelPolicy, id);
   const light = choices.find(c => /luna|mini|nano|haiku|flash|lite/i.test(c.value)) || choices[0];

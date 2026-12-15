@@ -1,0 +1,18 @@
+[
+  { "q": "onde a porta de entrada decide se responde direto ou encaminha o pedido?", "file": "gate.js" },
+  { "q": "como o relatório de gasto mede os tokens processados e o cache de cada pedido?", "file": "spend-report.js" },
+  { "q": "onde fica o registro do Livro da conversa com o estado vivo?", "file": "lib/ledger.js" },
+  { "q": "como a previsão de cota calcula se a janela de 5h acaba antes de renovar?", "file": "quota-forecast.js" },
+  { "q": "se a IDE fechar no meio de uma tarefa, onde o turno em andamento é gravado para continuar depois?", "file": "inflight.js" },
+  { "q": "qual parte faz a faxina de regras e skills criadas pela IA?", "file": "kb-hygiene.js" },
+  { "q": "como o roteador aprende a taxa de acerto de cada IA por tier?", "file": "router-learning.js" },
+  { "q": "onde um erro sem tratamento no host da extensão vira aviso no chat?", "file": "error-guard.js" },
+  { "q": "como o aviso de versão nova consulta a última release publicada no GitHub?", "file": "updates.js" },
+  { "q": "qual o limite de saída devolvida à IA quando ela roda um comando com segredo?", "file": "lib/secure-exec.js" },
+  { "q": "como o instalador do Linux confere os binários nativos antes de gerar o tarball?", "file": "ide/scripts/installer-linux.mjs" },
+  { "q": "relevantSkills", "file": "extension.js" },
+  { "q": "parseGate", "file": "gate.js" },
+  { "q": "onde o prompt do orquestrador explica a economia de contexto e o uso das ferramentas de arquivo?", "file": "orchestrator/prompt.js" },
+  { "q": "how does the release notes script collect the changelog sections of unpublished versions?", "file": "ide/scripts/release-notes.mjs" },
+  { "q": "onde ficam os testes do benchmark de decisão do roteamento?", "file": "test/bench/decisao.js" }
+]

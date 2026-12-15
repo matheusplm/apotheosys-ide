@@ -10,3 +10,7 @@ ide/dist/
 ide/VSCode-*/
 ide/ApotheosysIDE.exe
 ide/*.log
+
+# índice interno: runtime baixado no build e cache do download
+index-runtime/
+.index-runtime-cache/
