@@ -17,6 +17,7 @@ const { projectEnvironmentNote } = require('./lib/project-environment');
 const { JsonlTail, promptKey } = require('./lib/codex-agents');
 const { truncateMiddle } = require('./lib/secure-exec');
 const { PROVIDERS, run, fetchClaudeUsage, fetchGeminiUsage, fetchGptUsage, groupGptModels, unifiedChoice, installSteps, NO_PERMISSION } = require('./providers');
+const { withModelBenchmark } = require('./lib/model-benchmarks');
 const { UnifiedEngine, classify, forcedEngine } = require('./engines/unified');
 const { modelLabel } = require('./engines/agy-subagents');
 const { Ledger, ledgerUpdatePrompt, applyLedgerUpdate, rehydrationPack } = require('./lib/ledger');
@@ -2905,7 +2906,7 @@ class ApotheosysProvider {
       type: 'session',
       paused: !!(this.session && this.session.paused),
       configOptions: opts,
-      orchestrators: choices,
+      orchestrators: choices.map(withModelBenchmark),
       modelPolicy: this.modelPolicy(),
       modelCatalog: Object.entries(this.providers).map(([id, p]) => ({ id, name: PROVIDERS[id] ? PROVIDERS[id].name : id, status: p.status, models: p.models || [] })),
       orchestrator: choices.length ? this.orchestrator : null,
@@ -8312,7 +8313,8 @@ class ApotheosysProvider {
     const add = (id) => (this.connected(id) ? this.allowedModels(id) : []).forEach((c) => {
       const base = c.value.slice(id.length + 1);
       if (id === 'gemini' && !/^gemini/i.test(base)) return;
-      list.push({ value: id === 'claude' ? base : c.value, name: c.name, provider: id, efforts: c.efforts || [], ids: c.ids, available: true });
+      const { benchmark } = withModelBenchmark(c);
+      list.push({ value: id === 'claude' ? base : c.value, name: c.name, provider: id, efforts: c.efforts || [], ids: c.ids, benchmark, available: true });
     });
     ['claude', 'gemini', 'gpt'].forEach(add);
     let haiku = list.findIndex((o) => o.value === 'haiku');
@@ -8820,6 +8822,7 @@ class ApotheosysProvider {
     const utilsJs = webview.asWebviewUri(vscode.Uri.joinPath(media, 'shared', 'utils.js'));
     const mdJs = webview.asWebviewUri(vscode.Uri.joinPath(media, 'chat', 'markdown.js'));
     const flowJs = webview.asWebviewUri(vscode.Uri.joinPath(media, 'chat', 'flow-graph.js'));
+    const modelPickerJs = webview.asWebviewUri(vscode.Uri.joinPath(media, 'chat', 'model-picker.js'));
     const js = webview.asWebviewUri(vscode.Uri.joinPath(media, 'main.js'));
     const logo = webview.asWebviewUri(vscode.Uri.joinPath(media, 'logo.svg'));
     return `<!DOCTYPE html>
@@ -8851,7 +8854,7 @@ ${isEditor ? '' : '<div id="tabstrip" class="tabstrip" role="tablist" aria-label
   <button id="pauseExecution" type="button" class="linkbtn" hidden title="Interromper e salvar o progresso para retomar depois">Pausar execução</button>
   <div id="slash" hidden></div>
   <div id="accountsPop" class="accounts pop" hidden></div>
-  <div id="picker" class="pop" hidden></div>
+  <div id="picker" class="pop" role="region" aria-label="Seletor de modelos" hidden></div>
   <div id="usagePop" class="pop" hidden></div>
   <div class="box">
     <div id="atts" class="atts" hidden></div>
@@ -8875,6 +8878,7 @@ ${isEditor ? '' : '<div id="tabstrip" class="tabstrip" role="tablist" aria-label
 <script nonce="${nonce}" src="${utilsJs}"></script>
 <script nonce="${nonce}" src="${mdJs}"></script>
 <script nonce="${nonce}" src="${flowJs}"></script>
+<script nonce="${nonce}" src="${modelPickerJs}"></script>
 <script nonce="${nonce}" src="${js}"></script>
 </body>
 </html>`;

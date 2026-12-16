@@ -13,14 +13,54 @@ function run(exe, args, timeoutMs, input, env, options) {
 
 const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const CLAUDE_MODELS = [
-  { id: 'opus', name: 'Opus 5.5', description: 'Para trabalho complexo e o dia a dia' },
-  { id: 'sonnet', name: 'Sonnet 5.5', description: 'Mais eficiente para tarefas simples' },
-  { id: 'claude-fable-5-2', name: 'Fable 5.2', description: 'Para os desafios mais difíceis' },
-  { id: 'haiku', name: 'Haiku 5.5', description: 'O mais rápido, para respostas rápidas' },
+  { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus 5.5', description: 'Para trabalho complexo e o dia a dia' },
+  { value: 'sonnet', resolvedModel: 'claude-sonnet-5-5', displayName: 'Sonnet 5.5', description: 'Mais eficiente para tarefas simples' },
+  { value: 'claude-fable-5-2', resolvedModel: 'claude-fable-5-2', displayName: 'Fable 5.2', description: 'Para os desafios mais difíceis' },
+  { value: 'haiku', resolvedModel: 'claude-haiku-5-5', displayName: 'Haiku 5.5', description: 'O mais rápido, para respostas rápidas' },
 ];
 
 const EFFORT_SUFFIX = /-(minimal|low|medium|high|xhigh|max|ultra)$/;
 const EFFORT_ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+
+function groupClaudeModels(rows) {
+  const models = new Map();
+  for (const row of rows) {
+    if (!row || typeof row.value !== 'string' || !/^[\w.-]+$/.test(row.value)) continue;
+    const id = row.value === 'fable' && row.resolvedModel === 'claude-fable-5-2' ? row.resolvedModel : row.value;
+    const known = CLAUDE_MODELS.find(model => model.value === id && model.resolvedModel === row.resolvedModel);
+    const efforts = EFFORT_ORDER.filter(level => Array.isArray(row.supportedEffortLevels) && row.supportedEffortLevels.includes(level));
+    models.set(id, {
+      value: 'claude:' + id,
+      name: id === 'default' ? 'Claude (padrão do CLI)' : row.displayName || id,
+      description: known?.description || (id === 'default' ? 'Modelo padrão da conta Claude' : 'via Claude Code'),
+      resolvedModel: row.resolvedModel,
+      group: 'Claude',
+      efforts,
+      defaultEffort: efforts.includes('medium') ? 'medium' : efforts[0] || null,
+    });
+  }
+  const defaultModel = models.get('default');
+  models.delete('default');
+  return defaultModel ? [...models.values(), defaultModel] : [...models.values()];
+}
+
+async function fetchClaudeModels(exe, env) {
+  const request = JSON.stringify({ type: 'control_request', request_id: 'model-catalog', request: { subtype: 'initialize' } }) + '\n';
+  const args = [
+    '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+    '--no-session-persistence', '--tools', '', '--strict-mcp-config', '--settings', '{"disableAllHooks":true}',
+  ];
+  const r = await run(exe, args, 8000, request, env);
+  for (const line of r.out.split(/\r?\n/)) {
+    try {
+      const row = JSON.parse(line);
+      if (row.type !== 'control_response' || row.response?.request_id !== 'model-catalog') continue;
+      const models = row.response.response?.models;
+      if (Array.isArray(models)) return groupClaudeModels(models);
+    } catch {}
+  }
+  return [];
+}
 
 function groupAgyModels(rows) {
   const fams = new Map();
@@ -67,19 +107,13 @@ const PROVIDERS = {
       }
       if (!info || !info.loggedIn) return { status: 'disconnected', detail: 'Não conectado' };
       const plan = info.subscriptionType || info.planTier || info.authMethod || '';
+      const live = await fetchClaudeModels(exe, ctx && ctx.env);
       return {
         status: 'connected',
         detail: [plan && plan.charAt(0).toUpperCase() + plan.slice(1), info.email].filter(Boolean).join(' · '),
         plan,
         email: info.email || '',
-        models: CLAUDE_MODELS.map((m) => ({
-          value: 'claude:' + m.id,
-          name: m.name,
-          description: m.description,
-          group: 'Claude',
-          efforts: CLAUDE_EFFORTS,
-          defaultEffort: 'medium',
-        })),
+        models: live.length ? live : groupClaudeModels(CLAUDE_MODELS.map(model => ({ ...model, supportedEffortLevels: CLAUDE_EFFORTS }))),
       };
     },
   },
@@ -401,4 +435,4 @@ async function fetchGptModels(exe, env) {
   return groupGptModels(rows);
 }
 
-module.exports = { PROVIDERS, run, groupAgyModels, groupGptModels, fetchGptModels, fetchClaudeUsage, fetchGeminiUsage, fetchGptUsage, parseClaudeUsage, parseGptRateLimits, codexAppServer, installSteps, NO_PERMISSION, UNIFIED_CHOICE, unifiedChoice };
+module.exports = { PROVIDERS, run, groupClaudeModels, groupAgyModels, groupGptModels, fetchGptModels, fetchClaudeUsage, fetchGeminiUsage, fetchGptUsage, parseClaudeUsage, parseGptRateLimits, codexAppServer, installSteps, NO_PERMISSION, UNIFIED_CHOICE, unifiedChoice };

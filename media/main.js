@@ -7,6 +7,8 @@
   const cssEsc = U.cssEsc || ((s) => String(s == null ? '' : s).replace(/([^\w-])/g, '\\$1'));
   const normText = U.normText || ((s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''));
   const EFF_LABEL = U.EFF_LABEL || { minimal: 'Mínimo', low: 'Baixo', medium: 'Médio', high: 'Alto', xhigh: 'Extra alto', max: 'Máximo' };
+  const ModelPicker = window.ApoModelPicker;
+  const scoreFormat = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 2 });
   const ALLOWED_IMG_MIME = U.ALLOWED_IMG_MIME || new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
   const fmtDur = U.fmtDuration || ((ms) => {
     const s = Math.max(0, Math.round((Number(ms) || 0) / 1000));
@@ -1796,14 +1798,96 @@
   }
 
   function renderPicker() {
-    picker.innerHTML = '<div class="pk-head">Escolha o orquestrador</div>';
+    const previousTop = picker.querySelector('.pk-list')?.scrollTop;
+    const focused = document.activeElement && picker.contains(document.activeElement) ? document.activeElement : null;
+    const previousFocus = focused?.id;
+    const previousChoice = focused?.dataset.choice;
+    const previousSources = picker.querySelector('.pk-sources')?.open;
+    const filters = { sort: 'type', ...state.modelPicker };
+    picker.innerHTML = '';
+    const head = el('div', 'pk-toolbar', '<div class="pk-head">Escolha o orquestrador</div>');
+    const controls = el('div', 'pk-controls');
     const list = el('div', 'pk-list');
-    let group = null;
-    orchestrators.forEach((o) => {
-      if (o.group !== group) {
-        group = o.group;
-        list.appendChild(el('div', 'pk-group', esc(group)));
+    const groups = [...new Set(orchestrators.map(choice => choice.group))];
+    if (!groups.includes(filters.group)) filters.group = '';
+    const groupSelect = pickerSelect('pk-provider', 'Provedor', [['', 'Todos'], ...groups.map(group => [group, group])], filters.group);
+    const effortSelect = pickerSelect('pk-level', 'Comparar esforço', [['', 'Todos'], ...ModelPicker.levels.map(level => [level, EFF_LABEL[level]])], filters.effort || '');
+    const sortSelect = pickerSelect('pk-sort', 'Ordenar por', [['type', 'Tipo'], ['score', 'Maior nota'], ['name', 'Nome (A–Z)']], filters.sort);
+    for (const [key, { field, select }] of [['group', groupSelect], ['effort', effortSelect], ['sort', sortSelect]]) {
+      controls.appendChild(field);
+      select.addEventListener('change', () => {
+        filters[key] = select.value;
+        state.modelPicker = filters;
+        vscode.setState(state);
+        renderPickerList(list, filters);
+        list.scrollTop = 0;
+      });
+    }
+    head.appendChild(controls);
+    const sources = new Map(orchestrators.filter(choice => choice.benchmark).map(choice => [choice.benchmark.kind, choice.benchmark]));
+    if (sources.size) {
+      const details = el('details', 'pk-sources', '<summary id="pk-sources-summary">Fontes das notas /100</summary>');
+      details.open = !!previousSources;
+      const links = el('div', 'pk-source-links');
+      for (const { label, url } of sources.values()) {
+        const link = el('button', 'linkbtn', esc(label));
+        link.type = 'button';
+        link.addEventListener('click', () => post({ type: 'openLink', href: url }));
+        links.appendChild(link);
       }
+      details.appendChild(links);
+      details.appendChild(el('div', 'pk-desc', 'A ordenação compara notas do mesmo benchmark. Ao filtrar um esforço, usa a nota daquele nível. s/d indica falta de medição.'));
+      head.appendChild(details);
+    }
+    picker.appendChild(head);
+    picker.appendChild(list);
+    renderPickerList(list, filters);
+    renderPickerFooter();
+    if (previousTop != null) list.scrollTop = previousTop;
+    else picker.querySelector('.pk-item.sel')?.scrollIntoView({ block: 'nearest' });
+    if (previousFocus) picker.querySelector('#' + cssEsc(previousFocus))?.focus({ preventScroll: true });
+    if (previousChoice) [...list.querySelectorAll('.pk-item')].find(item => item.dataset.choice === previousChoice)?.focus({ preventScroll: true });
+  }
+
+  function pickerSelect(id, caption, options, value) {
+    const field = el('label', 'pk-field', '<span>' + esc(caption) + '</span>');
+    const select = el('select', 'opt');
+    select.id = id;
+    for (const [key, label] of options) {
+      const option = el('option', '', esc(label));
+      option.value = key;
+      select.appendChild(option);
+    }
+    select.value = value;
+    field.appendChild(select);
+    return { field, select };
+  }
+
+  function pickerScores(choice, highlighted) {
+    if (!choice.benchmark) {
+      if (/^unified:|:default$|orchestrator/.test(choice.value)) return '';
+      if (!choice.efforts?.length) return '<div class="pk-desc">Esforço definido pelo provedor</div>';
+      return '<div class="pk-desc">Sem nota publicada para os esforços disponíveis</div>';
+    }
+    const { scores, kind, label, reference } = choice.benchmark;
+    const category = reference ? 'Referência Claude' : { archive: 'Índice anterior', coding: 'Teste de código' }[kind];
+    const parts = ModelPicker.levels.filter(level => choice.efforts?.includes(level)).map(level => {
+      const score = scores[level];
+      const value = Number.isFinite(score) ? scoreFormat.format(score) : 's/d';
+      const title = Number.isFinite(score) ? [`${value}/100`, label, reference].filter(Boolean).join(' · ') : 'Sem medição publicada';
+      return `<span class="pk-score${level === highlighted ? ' active' : ''}" title="${esc(title)}">${esc(EFF_LABEL[level])} <b>${esc(value)}</b></span>`;
+    });
+    return '<div class="pk-scores">' + parts.join('') + (category ? `<span class="pk-score-source" title="${esc(reference || label)}">${esc(category)}</span>` : '') + '</div>';
+  }
+
+  function renderPickerList(list, filters) {
+    list.innerHTML = '';
+    let previousSection;
+    const rows = ModelPicker.modelPickerRows(orchestrators, filters);
+    if (!rows.length) list.appendChild(el('div', 'pk-empty', 'Nenhum modelo disponível com estes filtros.'));
+    for (const { choice: o, section } of rows) {
+      if (section && section !== previousSection) list.appendChild(el('div', 'pk-group', esc(section)));
+      previousSection = section;
       const sel = o.value === orchestrator;
       const q = quotaFor(o.value);
       const out = q && q.exhausted;
@@ -1816,9 +1900,10 @@
       const it = el(
         'button',
         'pk-item' + (sel ? ' sel' : '') + (out ? ' out' : ''),
-        `<div class="pk-text"><div class="pk-name">${esc(o.name)}</div><div class="pk-desc">${esc(desc)}</div></div>${sel ? ICON_CHECK : ''}`
+        `<div class="pk-text"><div class="pk-name">${esc(o.name)}${filters.sort !== 'type' && filters.group !== o.group ? ` <span class="pk-provider-name">${esc(o.group)}</span>` : ''}</div><div class="pk-desc">${esc(desc)}</div>${pickerScores(o, filters.effort)}</div>${sel ? ICON_CHECK : ''}`
       );
       it.type = 'button';
+      it.dataset.choice = o.value;
       if (sel) it.setAttribute('aria-current', 'true');
       it.addEventListener('click', () => {
         closeAllPops(false);
@@ -1830,10 +1915,16 @@
         post({ type: 'setConfig', configId: 'orchestrator', value: o.value });
       });
       list.appendChild(it);
-    });
-    picker.appendChild(list);
-    const gateRow = el('div', 'pk-gate', '<span class="pk-gate-name">Porta de entrada <span class="muted">(revisa o pedido antes)</span></span>');
-    const gateTrack = el('div', 'gate-track');
+    }
+  }
+
+  function renderPickerFooter() {
+    const gateRow = el('div', 'pk-gate');
+    const available = gateOptions.filter(g => g.available);
+    const gateChoices = [['', 'Desligada'], ...available.map(g => [g.value, g.name + (g.recommended ? ' · recomendado' : '')])];
+    if (gateModel && !available.some(g => g.value === gateModel)) gateChoices.push([gateModel, 'Modelo indisponível']);
+    const gate = pickerSelect('pk-gate-model', 'Porta de entrada', gateChoices, gateModel);
+    gateRow.appendChild(gate.field);
     const chip = (track, on, html, title, click) => {
       const b = el('button', 'gate-opt' + (on ? ' on' : ''), html);
       b.type = 'button';
@@ -1843,40 +1934,30 @@
       track.appendChild(b);
       return b;
     };
-    const setGate = (v) => {
-      if (gateModel === v) return;
-      gateModel = v;
+    gate.select.addEventListener('change', () => {
+      gateModel = gate.select.value;
       renderPicker();
-      post({ type: 'setConfig', configId: 'gate', value: v });
-    };
-    chip(gateTrack, !gateModel, 'Desligada', 'Todo pedido vai direto ao orquestrador.', () => setGate(''));
-    gateOptions.forEach((g) => {
-      const b = chip(
-        gateTrack,
-        gateModel === g.value,
-        esc(g.name) + (g.recommended ? ' <span class="gate-rec">★ Recomendado</span>' : ''),
-        g.available ? g.name + ' responde conversa e perguntas simples sem chamar o orquestrador; o resto segue para ele.' : 'Conecte o Claude para usar o ' + g.name + '.',
-        () => g.available && setGate(g.value)
-      );
-      if (!g.available) b.disabled = true;
+      post({ type: 'setConfig', configId: 'gate', value: gateModel });
     });
-    gateRow.appendChild(gateTrack);
     const picked = gateOptions.find((g) => g.value === gateModel);
     if (picked && picked.efforts && picked.efforts.length > 1) {
       gateRow.appendChild(el('span', 'pk-gate-name muted', 'Esforço da porta'));
       const levels = el('div', 'gate-track gate-effort');
       ['auto', ...picked.efforts].forEach((lv) => {
         const label = lv === 'auto' ? 'Auto' : EFF_LABEL[lv] || lv;
-        chip(levels, gateEffort === lv, esc(label), lv === 'auto' ? 'Escolhe o esforço conforme o pedido.' : 'Esforço fixo: ' + label, () => {
+        const score = picked.benchmark?.scores[lv];
+        const badge = Number.isFinite(score) ? ' · ' + scoreFormat.format(score) : '';
+        const title = badge ? [label + badge, picked.benchmark.label, picked.benchmark.reference].filter(Boolean).join(' · ') : label;
+        const button = chip(levels, gateEffort === lv, esc(label + badge), lv === 'auto' ? 'Escolhe o esforço conforme o pedido.' : title, () => {
           if (gateEffort === lv) return;
           gateEffort = lv;
           renderPicker();
           post({ type: 'setConfig', configId: 'gateEffort', value: lv });
         });
+        button.id = 'pk-gate-effort-' + lv;
       });
       gateRow.appendChild(levels);
     }
-    // rodapé fixo: porta de entrada e esforço ficam sempre à vista, sem precisar rolar a lista
     const foot = el('div', 'pk-foot');
     foot.appendChild(gateRow);
     const o = currentOrch();
@@ -1886,6 +1967,7 @@
       const idx = effortAuto ? -1 : o.efforts.indexOf(effort);
       const auto = el('button', 'gate-opt' + (effortAuto ? ' on' : ''), 'Auto');
       auto.type = 'button';
+      auto.id = 'pk-effort-auto';
       auto.title = 'Escolhe o esforço conforme o pedido: baixo para pergunta, médio para construir, alto para revisão e arquitetura.';
       auto.setAttribute('aria-pressed', effortAuto ? 'true' : 'false');
       auto.addEventListener('click', () => {
@@ -1921,8 +2003,6 @@
       foot.appendChild(el('div', 'pk-effort', '<span>Esforço <span class="muted">(automático: o Apotheosys escolhe a IA e o esforço pelo pedido)</span></span>'));
     }
     picker.appendChild(foot);
-    const s = picker.querySelector('.pk-item.sel');
-    if (s) s.scrollIntoView({ block: 'nearest' });
   }
 
   const POPS = [picker, usagePop, accountsPop, auditPop].filter(Boolean);
@@ -1970,6 +2050,7 @@
     fitComposerMenus();
     syncAriaExpanded();
     if (p === picker) {
+      picker.innerHTML = '';
       renderPicker();
       if (!fromHost) {
         const s = picker.querySelector('.pk-item.sel') || picker.querySelector('.pk-item');
@@ -1990,6 +2071,7 @@
   }
   syncAriaExpanded();
   picker.addEventListener('keydown', (e) => {
+    if (!e.target.closest('.pk-item')) return;
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
     const items = [...picker.querySelectorAll('.pk-item')];
     if (!items.length) return;

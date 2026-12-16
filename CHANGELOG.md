@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.24.0
+
+- O seletor de modelos mostra notas de 0 a 100 por esforço, permite filtrar por provedor e esforço e ordenar por tipo, maior nota ou nome.
+- As notas trazem a fonte da avaliação. A ordenação compara modelos dentro do mesmo benchmark e segue os esforços permitidos pela Trava de IAs.
+- O seletor consulta os modelos e esforços oferecidos pelo Claude Code sem enviar um prompt. A escolha da porta de entrada ganhou um menu compacto com as notas por esforço.
+
 ## 2.23.4
 
 - As pontes compartilham um orçamento de 4 milhões de tokens processados por turno, contando o cache. Quando o gasto observado atinge o limite, as frentes em execução param e novas frentes aguardam um novo pedido. O orquestrador recebe o motivo e pode concluir com o que já foi entregue.

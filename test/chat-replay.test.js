@@ -87,7 +87,7 @@ function harness() {
   };
   ctx.window = ctx;
   vm.createContext(ctx);
-  for (const f of ['shared/utils.js', 'chat/markdown.js', 'chat/flow-graph.js', 'main.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'media', f), 'utf8'), ctx, { filename: f });
+  for (const f of ['shared/utils.js', 'chat/markdown.js', 'chat/flow-graph.js', 'chat/model-picker.js', 'main.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'media', f), 'utf8'), ctx, { filename: f });
   const send = (data) => (listeners.message || []).forEach((fn) => fn({ data }));
   const texts = () => made.map((e) => String(e.__store.textContent || '') + String(e.__store.innerHTML || ''));
   return { send, texts, made, byId, ctx, posted };
