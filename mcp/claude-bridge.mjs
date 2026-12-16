@@ -158,10 +158,14 @@ async function askClaude(a, ctx, budget = claudeAgentBudget()) {
     if (limitProtection && Date.now() < limitUntil) return { quota: limitProtection };
     let stopQuota;
     let quota;
+    let liveTokens = 0;
     const watch = watchClaudeAgent(budget, event => {
       quotaNotice(event);
       return !!quota;
-    });
+    }, ctx.turnBudget && (delta => {
+      liveTokens += delta;
+      ctx.turnBudget.add(delta);
+    }));
     try {
       const result = await runChild(CLAUDE, argsFor(resume), {
         cwd,
@@ -187,7 +191,7 @@ async function askClaude(a, ctx, budget = claudeAgentBudget()) {
       const final = parseResult(result.out);
       const usage = final?.usage || watch.partialUsage();
       recordUsage({ engine: 'claude', model: Object.keys(final?.modelUsage || {})[0] || model, input: usage.input_tokens,
-        output: usage.output_tokens, cacheRead: usage.cache_read_input_tokens, cacheWrite: usage.cache_creation_input_tokens, costUsd: final?.total_cost_usd });
+        output: usage.output_tokens, cacheRead: usage.cache_read_input_tokens, cacheWrite: usage.cache_creation_input_tokens, costUsd: final?.total_cost_usd }, ctx, liveTokens);
       return { ...result, final, quota: result.cancelled ? null : quota, partial: watch.lastText() };
     } finally {
       if (stopQuota) activeQuotaStops.delete(stopQuota);
@@ -205,8 +209,9 @@ async function askClaude(a, ctx, budget = claudeAgentBudget()) {
   if (r.cancelled) return text("Cancelado.", true);
   if (r.budget) {
     if (prev && sessions.get(key)?.id === prev.id) sessions.delete(key);
-    ctx.failureCode = 'APO_AGENT_BUDGET';
     const progress = r.partial ? `\n\nÚltimo relato do agente:\n${capReply(r.partial)}` : '';
+    if (r.turnBudget) return text(r.budget + progress, true);
+    ctx.failureCode = 'APO_AGENT_BUDGET';
     return text(`O agente Claude parou no orçamento (${r.budget}). Os arquivos já salvos foram preservados. Confira o que ficou pronto e, se ainda houver trabalho, delegue só a pendência com escopo menor.${progress}`, true);
   }
   if (r.timedOut) return text(`Tempo esgotado (${timeout}s). Os arquivos já salvos foram preservados.`, true);

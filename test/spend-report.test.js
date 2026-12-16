@@ -81,3 +81,11 @@ test('pedido com gasto só dos agentes aparece no relatório', () => {
   assert.equal(t.tokens, 900);
   assert.deepEqual(Object.keys(t.agentSpend), ['gemini (agentes)']);
 });
+
+test('relatório atribui o consumo ao provedor de cada trecho após uma retomada', () => {
+  const s = session('retomada', [{ at: T0, turnEngine: 'claude' }]);
+  s.events.at(-1).usage = { input: 100, byEngine: { agy: { tokens: 50 }, gemini: { tokens: 10 }, claude: { tokens: 40 } } };
+  const r = buildSpendReport([s], { since: T0 - DAY, splitAt: T0 + DAY, until: T0 + 2 * DAY });
+  assert.equal(r.before.tokens, 100);
+  assert.deepEqual(r.before.byEngine, { gemini: { tokens: 60, turns: 1 }, claude: { tokens: 40, turns: 1 } });
+});

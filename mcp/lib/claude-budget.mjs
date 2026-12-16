@@ -12,7 +12,10 @@ export function claudeAgentBudget(env = process.env) {
   };
 }
 
-export function watchClaudeAgent(budget, onQuota) {
+const TOKEN_FIELDS = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'];
+const tokensOf = usage => TOKEN_FIELDS.reduce((count, field) => count + (Number(usage?.[field]) || 0), 0);
+
+export function watchClaudeAgent(budget, onQuota, onTokens) {
   let pending = '';
   let skipping = false;
   let lastText = '';
@@ -38,7 +41,14 @@ export function watchClaudeAgent(budget, onQuota) {
       const message = event.message;
       const usage = message.usage;
       const context = usage ? (usage.input_tokens || 0) + (usage.cache_creation_input_tokens || 0) + (usage.cache_read_input_tokens || 0) : 0;
-      if (usage) messages.set(message.id || Symbol(), usage);
+      if (usage) {
+        const id = message.id || Symbol();
+        const previous = messages.get(id);
+        if (tokensOf(usage) >= tokensOf(previous)) {
+          messages.set(id, usage);
+          onTokens?.(tokensOf(usage) - tokensOf(previous));
+        }
+      }
       let usingTools = false;
       for (const block of message.content || []) {
         if (block.type === 'text' && !event.parent_tool_use_id && block.text?.trim()) lastText = block.text.trim().slice(-2400);

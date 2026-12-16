@@ -4,6 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { runDelegationTree } from './delegation-tree.mjs';
 import { reserveAgentWrites, writeScopes } from './agent-writes.mjs';
+import { openTurnBudget, TURN_BUDGET_CODE } from './turn-budget.mjs';
 
 const require = createRequire(import.meta.url);
 const proc = require("../../lib/proc.js");
@@ -81,9 +82,9 @@ export function capReply(text, max = REPLY_MAX) {
 // ---------- gasto das pontes ----------
 // Cada ponte grava o uso da chamada em APO_USAGE_FILE (uma linha JSON); a extensão soma no turno e
 // no gasto da conversa, por IA. Sem isso o que os agentes gastam ficava invisível.
-export function recordUsage(rec) {
+export function recordUsage(rec, ctx, liveTokens = 0) {
   const file = process.env.APO_USAGE_FILE;
-  if (!file || !rec) return;
+  if (!rec) return;
   const n = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
   const line = {
     at: Date.now(),
@@ -95,7 +96,9 @@ export function recordUsage(rec) {
     cacheWrite: n(rec.cacheWrite),
     costUsd: rec.costUsd == null ? null : n(rec.costUsd),
   };
-  if (!line.input && !line.output && !line.cacheRead && !line.cacheWrite) return;
+  const total = line.input + line.output + line.cacheRead + line.cacheWrite;
+  ctx?.turnBudget?.add(total - liveTokens);
+  if (!file || !total) return;
   try {
     appendFileSync(file, JSON.stringify(line) + "\n");
   } catch {}
@@ -362,22 +365,33 @@ function createRingBuffer(limit) {
 // chamada volta com { budget: motivo } (orçamento do agente estourado)
 const EXIT_GRACE_MS = 2000;
 
+function turnBudgetReason(ctx) {
+  if (!ctx?.turnBudget?.exhausted()) return '';
+  ctx.failureCode = TURN_BUDGET_CODE;
+  return ctx.turnBudget.reason;
+}
+
 export function runChild(command, args, { cwd, env, input, timeoutMs, ctx, maxBytes, onStdout } = {}) {
   return new Promise((done) => {
     if (ctx && ctx.cancelled) return done({ code: -1, out: "", err: "", cancelled: true });
+    const initialBudget = turnBudgetReason(ctx);
+    if (initialBudget) return done({ code: -1, out: '', err: '', budget: initialBudget, turnBudget: true });
     const limit = maxBytes || 4 * 1024 * 1024;
     const outBuf = createRingBuffer(limit);
     const errBuf = createRingBuffer(limit);
     let finished = false;
     let child;
     let timer = null;
+    let budgetPoll;
     let budget = '';
+    let turnBudget = false;
     const finish = (r) => {
       if (finished) return;
       finished = true;
       if (timer) clearTimeout(timer);
+      clearInterval(budgetPoll);
       if (ctx) ctx.untrack(child);
-      done({ out: outBuf.value(), err: errBuf.value(), ...r, ...(budget && !r.cancelled ? { budget } : {}) });
+      done({ out: outBuf.value(), err: errBuf.value(), ...r, ...(budget && !r.cancelled ? { budget, turnBudget } : {}) });
     };
     try {
       child = proc.guardStreams(proc.spawnSafe(command, args, { cwd, env, group: true }));
@@ -403,6 +417,18 @@ export function runChild(command, args, { cwd, env, input, timeoutMs, ctx, maxBy
       clearTimeout(timer);
       timer = setTimeout(() => finish({ code: -1 }), EXIT_GRACE_MS + 1500);
     };
+    const checkBudget = () => {
+      if (finished || budget) return;
+      const reason = turnBudgetReason(ctx);
+      if (reason) {
+        turnBudget = true;
+        stop(reason);
+      }
+    };
+    if (ctx?.turnBudget) {
+      budgetPoll = setInterval(checkBudget, 500);
+      budgetPoll.unref?.();
+    }
     child.stdout.on("data", (d) => {
       outBuf.push(d);
       if (onStdout && !finished) {
@@ -410,6 +436,7 @@ export function runChild(command, args, { cwd, env, input, timeoutMs, ctx, maxBy
           onStdout(d, stop);
         } catch {}
       }
+      if (ctx?.turnBudget) checkBudget();
     });
     child.stderr.on("data", (d) => errBuf.push(d));
     child.on("error", (e) => finish({ code: -1, err: e.message, spawnError: true }));
@@ -652,6 +679,8 @@ export function serve({ name, version, tools, call, maxConcurrent, core, delegat
     try {
       if (ctx.cancelled) return text("Cancelado.", true);
       if (ctx.delegationDeadline && Date.now() >= ctx.delegationDeadline) return text('A frente ficou na fila até o prazo terminar.', true);
+      const reason = turnBudgetReason(ctx);
+      if (reason) return text(reason, true);
       ctx.onStart?.();
       return await call(toolName, args, ctx);
     } catch (e) {
@@ -711,6 +740,7 @@ export function serve({ name, version, tools, call, maxConcurrent, core, delegat
 
   function startJob(toolName, args, progressToken, tree) {
     const { ctx, cancel, silence } = makeCtx(progressToken);
+    ctx.turnBudget = openTurnBudget();
     const job = { id: `t${++jobSeq}-${Date.now().toString(36)}`, tool: toolName, started: Date.now(), done: false, result: null, cancel, silence, ctx };
     job.agentKey = `${process.pid}-${job.id}`;
     job.promptKey = promptKey(args.prompt);

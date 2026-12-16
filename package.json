@@ -3,7 +3,7 @@
   "displayName": "Apotheosys",
   "description": "Central de IAs no VS Code: Claude, Gemini e GPT orquestrando agentes juntos, com regras, memória, skills e limites de uso.",
   "publisher": "matheus-local",
-  "version": "2.23.3",
+  "version": "2.23.4",
   "icon": "media/logo.png",
   "license": "MIT",
   "private": true,
@@ -656,6 +656,12 @@
           "default": 0,
           "minimum": 0,
           "description": "Tempo máximo de cada agente do Claude e do GPT, em minutos, antes de entregar o que fez e o que falta. 0 (padrão) = sem limite."
+        },
+        "apotheosys.agents.budget.turnTokens": {
+          "type": "number",
+          "default": 4000000,
+          "minimum": 0,
+          "description": "Limite compartilhado de tokens processados pelos agentes das pontes em cada turno, incluindo cache. A IDE acompanha o consumo disponível, encerra as frentes em execução ao atingir o teto e libera o orquestrador para consolidar. Use 0 para desligar."
         },
         "apotheosys.unified.claudeViaAntigravity": {
           "type": "boolean",

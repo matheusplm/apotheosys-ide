@@ -281,7 +281,7 @@ async function askGemini(a, ctx) {
     let r = await run(prev && prev.id);
     let resumed = !!prev;
     // conversa antiga sumiu ou não abre: recomeça uma vez do zero em vez de falhar
-    if (prev && timeLeft() >= 1000 && !r.cancelled && !r.timedOut && !r.spawnError && (r.code !== 0 || !parseJsonResult(r.out)) && !LIMIT.test(`${r.out}\n${r.err}`)) {
+    if (prev && timeLeft() >= 1000 && !r.turnBudget && !r.cancelled && !r.timedOut && !r.spawnError && (r.code !== 0 || !parseJsonResult(r.out)) && !LIMIT.test(`${r.out}\n${r.err}`)) {
       conversations.delete(convKey);
       resumed = false;
       r = await run(null);
@@ -292,7 +292,11 @@ async function askGemini(a, ctx) {
     const json = parseJsonResult(r.out);
     if (json && json.usage) {
       const u = json.usage;
-      recordUsage({ engine: "gemini", model: model || "", input: u.input_tokens, output: (u.output_tokens || 0) + (u.thinking_tokens || 0), cacheRead: u.cache_read_tokens });
+      recordUsage({ engine: "gemini", model: model || "", input: u.input_tokens, output: (u.output_tokens || 0) + (u.thinking_tokens || 0), cacheRead: u.cache_read_tokens }, ctx);
+    }
+    if (r.turnBudget) {
+      if (prev && conversations.get(convKey)?.id === prev.id) conversations.delete(convKey);
+      return text(r.budget, true);
     }
     if (!ctx.treeWorker && json && json.conversation_id && /^[\w-]{8,80}$/.test(String(json.conversation_id))) {
       const turns = resumed && prev ? prev.turns + 1 : 1;

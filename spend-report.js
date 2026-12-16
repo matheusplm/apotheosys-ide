@@ -80,6 +80,7 @@ function turnsOf(session) {
           dated: n(e.at) > 0,
           tokens,
           ownTokens,
+          ownSpend: us.byEngine,
           agentSpend,
           cacheRead: n(us.cacheRead) + agentCache,
           output: n(us.output),
@@ -113,8 +114,13 @@ function summarize(turns) {
     b.tokens += tokens;
   };
   for (const t of turns) {
-    // pedidos antigos (sem ownTokens) contam tudo para a IA do pedido
-    add(t.engine, t.ownTokens === undefined ? t.tokens : t.ownTokens);
+    const own = t.ownSpend || { [t.engine]: { tokens: t.ownTokens ?? t.tokens } };
+    const byEngine = new Map();
+    for (const [engine, usage] of Object.entries(own)) {
+      const key = normEngine(engine);
+      byEngine.set(key, (byEngine.get(key) || 0) + n(usage?.tokens));
+    }
+    for (const [key, tokens] of byEngine) add(key, tokens);
     for (const [key, a] of Object.entries(t.agentSpend || {})) add(key, a.tokens);
   }
   const k = turns.length || 1;

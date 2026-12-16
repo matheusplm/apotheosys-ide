@@ -3251,7 +3251,7 @@ class ApotheosysProvider {
       const task = agent.bridgeRecovery;
       if (agent.status !== 'failed' || !task?.goal || settled.has(agent.bridgeTaskKey) ||
           (this.autonomy === 'planejar' && task.mode !== 'plan') || (task.quota && !this.limitsConfig().autoSwitch)) continue;
-      if (['APO_WORKTREE_DENIED', 'APO_AGENT_BUDGET'].includes(task.failureCode) || /permissão negada|permission denied|access denied|o usuário (?:negou|recusou)|bloquead[ao] (?:por|pel[ao]) permiss/i.test((agent.bridgeResult || '').slice(0, 350))) continue;
+      if (['APO_WORKTREE_DENIED', 'APO_AGENT_BUDGET', 'APO_TURN_BUDGET'].includes(task.failureCode) || /permissão negada|permission denied|access denied|o usuário (?:negou|recusou)|bloquead[ao] (?:por|pel[ao]) permiss/i.test((agent.bridgeResult || '').slice(0, 350))) continue;
       pending.set(agent.bridgeTaskKey || agent.id, agent);
     }
     return [...pending.values()];
@@ -7721,14 +7721,14 @@ class ApotheosysProvider {
         const old = Date.now() - 2 * 86400000;
         for (const f of fs.readdirSync(dir)) {
           const full = path.join(dir, f);
-          if (f.endsWith('.json') && fs.statSync(full).mtimeMs < old) fs.unlinkSync(full);
+          if (/\.json(?:\.budget)?$/.test(f) && fs.statSync(full).mtimeMs < old) fs.unlinkSync(full);
         }
       } catch {}
     }
     return this._bridgeCtxFile;
   }
 
-  writeBridgeContext(current) {
+  writeBridgeContext(current, continuation = false) {
     try {
       // turno de outro chat rodando na engine deste (orquestrador único do projeto): vale a conversa de quem pediu
       const src = this._activeRequester && this._activeRequester !== this ? this._activeRequester : this;
@@ -7740,7 +7740,12 @@ class ApotheosysProvider {
       const file = this.bridgeContextFile();
       fs.mkdirSync(path.dirname(file), { recursive: true });
       const id = (src.session && src.session.id) || src.channelId || 'chat';
-      fs.writeFileSync(file, JSON.stringify({ id: String(id), entries }), { mode: 0o600 });
+      if (!continuation || this._bridgeTurnBudget?.channel !== id) {
+        const limit = Math.round(Number(config().get('agents.budget.turnTokens', 4000000))) || 0;
+        const offset = fs.statSync(`${file}.budget`, { throwIfNoEntry: false })?.size || 0;
+        this._bridgeTurnBudget = { id: crypto.randomUUID(), channel: id, limit, offset };
+      }
+      fs.writeFileSync(file, JSON.stringify({ id: String(id), entries, budget: this._bridgeTurnBudget }), { mode: 0o600 });
     } catch (e) {
       this.output.appendLine(`[contexto] não gravei o contexto das consultas: ${e.message}`);
     }
@@ -7748,9 +7753,10 @@ class ApotheosysProvider {
 
   removeBridgeContext() {
     if (!this._bridgeCtxFile) return;
-    try {
-      fs.unlinkSync(this._bridgeCtxFile);
-    } catch {}
+    for (const file of [this._bridgeCtxFile, `${this._bridgeCtxFile}.budget`]) {
+      try { fs.unlinkSync(file); } catch {}
+    }
+    this._bridgeTurnBudget = null;
   }
 
   async prompt(text, attach, label, images, opts) {
@@ -7920,7 +7926,7 @@ class ApotheosysProvider {
       }
       const promptText = this.gateRewrite || text;
       const clarification = !this.gateRewrite && gate.clarificationContext(this.transcript);
-      this.writeBridgeContext(promptText);
+      this.writeBridgeContext(promptText, isVerifyFix || opts?.agentFollowUp);
       this.pickAutoEffort(promptText);
       await this.swapEngine(() => this.ensureEngineModelPolicy());
       await this.syncAutoEffort();

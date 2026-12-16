@@ -875,8 +875,19 @@ test('contexto das consultas: grava a conversa de quem pediu, com o pedido atual
     assert.equal(data.id, 'sess-outro');
     assert.deepEqual(data.entries.map((e) => e.text), ['oi', 'olá', 'pedido novo']);
     assert.equal(data.entries[2].current, true);
+    assert.equal(data.budget.limit, 4000000);
+    const file = p.bridgeContextFile();
+    fs.writeFileSync(file + '.budget', '{}\n');
+    p.writeBridgeContext('uma verificação automática', true);
+    const continuation = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(continuation.budget.id, data.budget.id);
+    p.writeBridgeContext('outro pedido do usuário');
+    const next = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.notEqual(next.budget.id, data.budget.id);
+    assert.equal(next.budget.offset, 3);
     p.removeBridgeContext();
     assert.equal(fs.existsSync(p.bridgeContextFile()), false);
+    assert.equal(fs.existsSync(file + '.budget'), false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -1807,6 +1818,7 @@ test('recuperação não repete frente já substituída e respeita bloqueio, cot
   };
   delivered({ ...base, id: 'locked', status: 'failed', recovery: { ...base.recovery, failureCode: 'APO_WORKTREE_DENIED' } });
   delivered({ ...base, id: 'budget', status: 'failed', recovery: { ...base.recovery, failureCode: 'APO_AGENT_BUDGET' } });
+  delivered({ ...base, id: 'turn-budget', status: 'failed', recovery: { ...base.recovery, failureCode: 'APO_TURN_BUDGET' } });
   delivered({ ...base, id: 'limited', status: 'failed', quota: { key: 'gemini' } });
   delivered({ ...base, id: 'original', taskKey: 'same-task', status: 'failed' });
   delivered({ ...base, id: 'done', kind: 'claude', taskKey: 'same-task', status: 'completed' });

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.23.4
+
+- As pontes compartilham um orçamento de 4 milhões de tokens processados por turno, contando o cache. Quando o gasto observado atinge o limite, as frentes em execução param e novas frentes aguardam um novo pedido. O orquestrador recebe o motivo e pode concluir com o que já foi entregue.
+- O orçamento acompanha o Claude durante a execução e usa a leitura disponível das outras pontes. Ele acompanha o mesmo turno nas retomadas e verificações automáticas. Pode ser ajustado em `apotheosys.agents.budget.turnTokens`.
+- O relatório de gastos divide o consumo do orquestrador por provedor quando uma IA assume o turno de outra.
+
 ## 2.23.3
 
 - Agentes delegados pelas pontes do Claude e do GPT passam a ter limites padrão de 60 chamadas de ferramenta e 120 mil tokens de contexto. A ponte do Claude aplica a proteção durante a execução, preserva os arquivos salvos e devolve o último relato disponível ao atingir o limite.

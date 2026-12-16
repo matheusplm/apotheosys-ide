@@ -155,7 +155,7 @@ async function askGpt(a, ctx) {
   const record = (u, threadId) => {
     const file = threadId && codex.findRollout(threadId);
     const info = file && codex.rolloutInfo(file);
-    if (u) recordUsage({ engine: "gpt", model: (info && info.model) || model || "GPT (padrão do Codex)", input: Math.max(0, (u.input_tokens || 0) - (u.cached_input_tokens || 0)), cacheRead: u.cached_input_tokens, output: u.output_tokens });
+    if (u) recordUsage({ engine: "gpt", model: (info && info.model) || model || "GPT (padrão do Codex)", input: Math.max(0, (u.input_tokens || 0) - (u.cached_input_tokens || 0)), cacheRead: u.cached_input_tokens, output: u.output_tokens }, ctx);
   };
   try {
     const environment = ctx.treeWorker ? '' : await executionEnvironment(cwd);
@@ -194,6 +194,7 @@ async function askGpt(a, ctx) {
         record({ input_tokens: Math.max(0, after.input - b.input), cached_input_tokens: Math.max(0, after.cached - b.cached), output_tokens: Math.max(0, after.output - b.output) });
       }
       let partial = r.watch.lastMessage;
+      if (r.turnBudget) return text(r.budget + (partial ? '\n\n' + capReply(partial) : ''), true);
       if (tid && timeLeft() >= 1000) {
         ctx.progress(`GPT atingiu o orçamento (${why}); pedindo o resumo do que já fez`);
         const wrap = await run(tid, WRAP_UP(why), { steps: 2, ctx: 0 }, 180000);

@@ -367,6 +367,41 @@ test('a ponte Claude conta chamadas distintas e respeita o limite configurado', 
   assert.equal(record.cacheRead, 18000);
 });
 
+test('o orçamento do turno encerra as frentes de outras pontes sem travar o pedido seguinte', async (t) => {
+  const { dir, log, env, events } = setup();
+  const context = path.join(dir, 'context.json');
+  const budgetFile = context + '.budget';
+  const startTurn = (id, offset = 0) => fs.writeFileSync(context, JSON.stringify({ id: 'chat', entries: [], budget: { id, limit: 20000, offset } }));
+  startTurn('first');
+  const shared = { ...env, APO_CONTEXT_FILE: context, APO_CALL_DEADLINE_S: '0', APO_AGENT_STEPS: '0', APO_AGENT_CTX: '0' };
+  const first = session(shared);
+  const second = session(shared);
+  t.after(() => {
+    first.close();
+    second.close();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  });
+  const timeline = () => fs.existsSync(events) ? fs.readFileSync(events, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];
+  const waiting = first.call('ask_claude', { prompt: 'demora:12000', cwd: dir });
+  const until = Date.now() + 5000;
+  while (!timeline().some(e => e.title === 'demora:12000' && e.activity === 'Claude trabalhando') && Date.now() < until) {
+    await new Promise(resolve => setTimeout(resolve, 30));
+  }
+  assert.ok(timeline().some(e => e.title === 'demora:12000' && e.activity === 'Claude trabalhando'));
+  const results = await Promise.all([waiting, second.call('ask_claude', { prompt: 'simular-passos demora:8000', cwd: dir })]);
+  for (const result of results) {
+    assert.equal(result.isError, true);
+    assert.match(result.text, /orçamento deste turno/);
+  }
+  assert.match((await first.call('ask_claude', { prompt: 'demora:7', cwd: dir })).text, /orçamento deste turno/);
+  const usage = fs.readFileSync(budgetFile, 'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(usage.map(record => record.tokens), [10500, 10500]);
+  assert.ok(timeline().filter(e => e.status === 'failed').every(e => e.recovery.failureCode === 'APO_TURN_BUDGET' && !e.quota));
+  startTurn('second', fs.statSync(budgetFile).size);
+  assert.match((await second.call('ask_claude', { prompt: 'demora:5', cwd: dir })).text, /RESUMO: pronto/);
+  assert.equal(fs.readFileSync(log, 'utf8').trim(), 'terminou 5');
+});
+
 test('ask_status cancela a edição e a entrega síncrona também fecha a telemetria', async () => {
   const { dir, log, env, events } = setup();
   const s = session(env);
